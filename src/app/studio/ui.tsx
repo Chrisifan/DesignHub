@@ -61,7 +61,6 @@ export const IconButton = ({
     <button
       type="button"
       className={`icon-button ${className}`.trim()}
-      title={label}
       data-tooltip={label}
       data-tooltip-portal="true"
       aria-label={label}

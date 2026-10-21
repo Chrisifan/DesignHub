@@ -98,15 +98,13 @@
 .home-designer-rail__heading button { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; border: 0; background: transparent; color: var(--primary); font-size: 11px; }
 .home-designer-rail__list { display: flex; gap: 8px; overflow-x: auto; overscroll-behavior-inline: contain; scroll-snap-type: x proximity; scrollbar-width: none; }
 .home-designer-rail__list::-webkit-scrollbar { display: none; }
-.home-designer-card { position: relative; flex: 0 0 168px; gap: 9px; padding: 8px; overflow: hidden; border: 1px solid var(--outline-variant); border-radius: var(--radius-ui); background: color-mix(in srgb, var(--on-surface) 5%, transparent); color: inherit; text-align: left; scroll-snap-align: start; }
+.home-designer-card { position: relative; flex: 0 0 58px; width: 58px; height: 58px; padding: 7px; overflow: visible; border: 1px solid var(--outline-variant); border-radius: var(--radius-ui); background: color-mix(in srgb, var(--on-surface) 5%, transparent); color: inherit; text-align: left; scroll-snap-align: start; }
 .home-designer-card:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--outline-variant)); }
 .home-designer-card.is-selected { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 12%, transparent); }
-.home-designer-card .persona-artwork { flex: 0 0 42px; width: 42px; height: 42px; border-radius: var(--radius-ui); }
-.home-designer-card > span:nth-child(2) { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
-.home-designer-card strong,
-.home-designer-card small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.home-designer-card strong { font-size: 11px; }
-.home-designer-card small { color: var(--on-surface-variant); font-size: 9px; }
+.home-designer-card .persona-artwork { display: block; width: 42px; height: 42px; border-radius: var(--radius-ui); }
+.home-designer-card__tooltip { display: flex; max-width: 280px; flex-direction: column; gap: 3px; }
+.home-designer-card__tooltip strong { font-size: 12px; }
+.home-designer-card__tooltip > span { color: var(--on-surface-variant); }
 .home-designer-card__check { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--primary); color: var(--on-primary); }
 
 .studio-user-menu { position: relative; }

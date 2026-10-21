@@ -1,6 +1,7 @@
 import type { WheelEvent } from 'react';
 
 import type { Locale } from '../i18n';
+import { Tooltip } from './Tooltip';
 import { PersonaArtwork } from './PersonaArtwork';
 import { localize, type PersonaProfile } from './personas';
 import { Icon, t } from './ui';
@@ -34,20 +35,21 @@ export const HomeDesignerRail = ({ locale, profiles, selectedId, onInspect }: Ho
           const name = localize(locale, profile.name);
           const selected = profile.id === selectedId;
           return (
-            <button
-              type="button"
-              className={`home-designer-card ${selected ? 'is-selected' : ''}`}
-              aria-label={t(locale, `查看设计师档案：${name}`, `View designer profile: ${name}`)}
+            <Tooltip
               key={profile.id}
-              onClick={() => onInspect(profile)}
+              asChild
+              content={<span className="home-designer-card__tooltip"><strong>{name}</strong><span>{localize(locale, profile.signature)}</span></span>}
             >
-              <PersonaArtwork personaId={profile.id} profile={profile} locale={locale} crop="avatar" />
-              <span>
-                <strong>{name}</strong>
-                <small>{localize(locale, profile.signature)}</small>
-              </span>
-              {selected ? <span className="home-designer-card__check"><Icon name="check" size={12} /></span> : null}
-            </button>
+              <button
+                type="button"
+                className={`home-designer-card ${selected ? 'is-selected' : ''}`}
+                aria-label={t(locale, `查看设计师档案：${name}`, `View designer profile: ${name}`)}
+                onClick={() => onInspect(profile)}
+              >
+                <PersonaArtwork personaId={profile.id} profile={profile} locale={locale} crop="avatar" />
+                {selected ? <span className="home-designer-card__check"><Icon name="check" size={12} /></span> : null}
+              </button>
+            </Tooltip>
           );
         })}
       </div>
