@@ -7,6 +7,7 @@ import {
   type ButtonHTMLAttributes,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import type { Locale } from '../i18n';
 import type { Artwork } from './types';
 import { Tooltip, type TooltipPlacement } from './Tooltip';
@@ -121,6 +122,8 @@ export const Select = ({
   ariaLabel,
   className = '',
   renderValue,
+  menuWidth,
+  menuClassName = '',
 }: {
   value: string;
   options: readonly SelectOption[];
@@ -129,20 +132,71 @@ export const Select = ({
   ariaLabel?: string;
   className?: string;
   renderValue?: (option: SelectOption | undefined) => ReactNode;
+  menuWidth?: number;
+  menuClassName?: string;
 }) => {
   const [open, setOpen] = useState(false);
+  const [menuPosition, setMenuPosition] = useState<{ left: number; top: number; width: number; maxHeight: number; placement: 'above' | 'below' } | null>(null);
   const [activeIndex, setActiveIndex] = useState(() => Math.max(0, options.findIndex((option) => option.value === value)));
   const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const selected = options.find((option) => option.value === value) ?? options[0];
 
   useEffect(() => {
     if (!open) return undefined;
     const onPointerDown = (event: PointerEvent): void => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      if (!menuPosition) return undefined;
+      const closeTimer = window.setTimeout(() => setMenuPosition(null), 160);
+      return () => window.clearTimeout(closeTimer);
+    }
+    const updatePosition = (): void => {
+      const trigger = rootRef.current?.getBoundingClientRect();
+      if (!trigger) return;
+      const spaceBelow = window.innerHeight - trigger.bottom - 8;
+      const spaceAbove = trigger.top - 8;
+      const placement = spaceBelow < 160 && spaceAbove > spaceBelow ? 'above' : 'below';
+      const availableSpace = placement === 'above' ? spaceAbove : spaceBelow;
+      const width = menuWidth ?? trigger.width;
+      const left = Math.max(8, Math.min(trigger.right - width, window.innerWidth - width - 8));
+      setMenuPosition({
+        left,
+        top: placement === 'above' ? trigger.top : trigger.bottom + 5,
+        width,
+        maxHeight: Math.max(96, Math.min(240, availableSpace)),
+        placement,
+      });
+    };
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [open, menuWidth]);
+
+  useLayoutEffect(() => {
+    const menuElement = menuRef.current;
+    if (!menuPosition || !menuElement || typeof menuElement.showPopover !== 'function') return undefined;
+    if (open) {
+      menuElement.showPopover();
+      return undefined;
+    }
+    const closeTimer = window.setTimeout(() => {
+      if (menuElement.matches(':popover-open')) menuElement.hidePopover();
+    }, 160);
+    return () => window.clearTimeout(closeTimer);
+  }, [open, menuPosition]);
 
   const choose = (option: SelectOption): void => {
     if (option.disabled) return;
@@ -160,6 +214,31 @@ export const Select = ({
       }
     }
   };
+
+  const menu = <div
+    ref={menuRef}
+    className={`ui-menu-surface ui-menu-surface--animated ui-select__menu ${open ? 'is-open' : 'is-closed'} ${menuPosition ? 'ui-select__menu--portal' : ''} ${menuPosition?.placement === 'above' ? 'is-above' : ''} ${menuClassName}`.trim()}
+    popover={menuPosition ? 'manual' : undefined}
+    aria-hidden={open ? undefined : true}
+    role="listbox"
+    style={menuPosition ? { left: menuPosition.left, top: menuPosition.top, width: menuPosition.width, maxHeight: menuPosition.maxHeight } : undefined}
+  >
+    {options.map((option) => (
+      <button
+        type="button"
+        role="option"
+        aria-selected={option.value === value}
+        aria-disabled={option.disabled || undefined}
+        className={`${option.value === value ? 'is-selected' : ''} ${options[activeIndex]?.value === option.value ? 'is-active' : ''}`}
+        key={option.value}
+        disabled={option.disabled}
+        onClick={() => choose(option)}
+      >
+        <span>{option.label}</span>
+        {option.value === value && <Icon name="check" size={14} />}
+      </button>
+    ))}
+  </div>;
 
   return (
     <div
@@ -204,23 +283,7 @@ export const Select = ({
       />
       <span className="ui-select__value" aria-hidden="true">{renderValue ? renderValue(selected) : selected?.label}</span>
       <Icon name="chevron-down" size={15} />
-      <div className={`ui-select__menu ${open ? '' : 'is-closed'}`} role="listbox">
-        {options.map((option) => (
-          <button
-            type="button"
-            role="option"
-            aria-selected={option.value === value}
-            aria-disabled={option.disabled || undefined}
-            className={`${option.value === value ? 'is-selected' : ''} ${options[activeIndex]?.value === option.value ? 'is-active' : ''}`}
-            key={option.value}
-            disabled={option.disabled}
-            onClick={() => choose(option)}
-          >
-            <span>{option.label}</span>
-            {option.value === value && <Icon name="check" size={14} />}
-          </button>
-        ))}
-      </div>
+      {menuPosition ? createPortal(menu, document.body) : menu}
     </div>
   );
 };

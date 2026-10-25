@@ -22,6 +22,49 @@ const longFilename = 'portfolio-reference-2026-final-approved-editorial-grid-mat
 const longNegativeRule = '避免使用会破坏安全边距、信息层级与主体识别度的霓虹渐变、高强度装饰效果以及喧宾夺主的复杂背景纹理';
 const avatarPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64');
 
+test('designer inspector persists default, archive and restore through repository navigation', async ({ page }) => {
+  await gotoTestWorkspace(page);
+  await page.evaluate(async () => {
+    const testHost = window as DesignerWorkflowWindow;
+    const initialState = await testHost.designhub.loadDesignerState?.('library-e2e');
+    if (!initialState) throw new Error('DESIGNER_FIXTURE_STATE_REQUIRED');
+    testHost.designerState = structuredClone(initialState);
+    testHost.designerSaves = [];
+    testHost.designhub.loadDesignerState = async () => structuredClone(testHost.designerState);
+    testHost.designhub.saveDesignerState = async (libraryId, state) => {
+      testHost.designerSaves.push(structuredClone([libraryId, state]));
+      testHost.designerState = structuredClone(state);
+      return true;
+    };
+  });
+  await navigateFromUserMenu(page, '设计师');
+  const repository = page.getByLabel('设计师档案库');
+  await repository.getByRole('button', { name: '清晰商业', exact: true }).click();
+  const inspector = page.getByRole('dialog', { name: '设计师检查器', exact: true });
+  await inspector.getByRole('button', { name: '设默认', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as DesignerWorkflowWindow).designerState.defaultId)).toBe('e2e-commerce');
+  await inspector.getByRole('button', { name: '归档', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => ({
+    defaultId: (window as DesignerWorkflowWindow).designerState.defaultId,
+    status: (window as DesignerWorkflowWindow).designerState.profiles.find((profile) => profile.id === 'e2e-commerce')?.status,
+  }))).toEqual({ defaultId: '', status: 'archived' });
+  await expect(inspector.getByRole('button', { name: '设默认', exact: true })).toBeDisabled();
+  await expect(inspector.getByRole('button', { name: '用于新建', exact: true })).toBeDisabled();
+  await expect(repository.getByRole('button', { name: '清晰商业', exact: true })).toHaveCount(0);
+  await inspector.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.getByRole('button', { name: '已归档', exact: true }).click();
+  await repository.getByRole('button', { name: '清晰商业', exact: true }).click();
+  await inspector.getByRole('button', { name: '恢复', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as DesignerWorkflowWindow).designerState.profiles.find((profile) => profile.id === 'e2e-commerce')?.status)).toBe('published');
+  await inspector.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.getByRole('button', { name: '返回项目', exact: true }).click();
+  await navigateFromUserMenu(page, '设计师');
+  await page.getByRole('button', { name: '全部', exact: true }).click();
+  await repository.getByRole('button', { name: '清晰商业', exact: true }).click();
+  await expect(inspector.getByRole('button', { name: '设默认', exact: true })).toBeEnabled();
+  await expect(inspector.getByRole('button', { name: '归档', exact: true })).toBeEnabled();
+});
+
 for (const viewport of [{ width: 1280, height: 800 }, { width: 720, height: 720 }]) {
   test(`portfolio creation drawer publishes generated artwork at ${viewport.width}px`, async ({ page }, testInfo) => {
     test.setTimeout(60_000);
@@ -30,6 +73,9 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 720, height: 720 
     await page.addInitScript(() => localStorage.setItem('designhub.ui.theme', 'dark'));
     await gotoTestWorkspace(page);
     await navigateFromUserMenu(page, '设计师');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByLabel('设计师档案库')).toBeVisible();
+    await page.getByRole('button', { name: '新建档案', exact: true }).click();
     const initialDrawer = page.getByRole('dialog', { name: '导入作品集分析 · 生成 AI 设计师档案' });
     await expect(initialDrawer).toBeVisible();
     const fixture = await page.evaluate(async (longRule) => {
@@ -312,7 +358,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 720, height: 720 
     await expect(drawer.getByText('已发布。', { exact: true })).toBeVisible();
     await expect(publish).toBeDisabled();
     await expect(page.getByRole('status')).toHaveText('设计师已发布并保存到当前工作区。');
-    // Publishing keeps the review open; closing it exposes the updated home rail.
+    // Publishing keeps the review open; closing it exposes the updated repository.
     await expect(drawer).toBeVisible();
     const saves = await page.evaluate(() => (window as DesignerWorkflowWindow).designerSaves);
     expect(saves).toEqual([['library-e2e', {
@@ -345,6 +391,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 720, height: 720 
     await page.screenshot({ path: testInfo.outputPath('portfolio-published.png'), fullPage: true });
     await drawer.getByRole('button', { name: '关闭', exact: true }).click();
     await expect(drawer).toHaveCount(0);
+    await expect(page.getByLabel('设计师档案库').getByRole('button', { name: '纸间秩序', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '返回项目', exact: true }).click();
 
     const home = page.getByRole('main');
     const publishedCard = home.getByRole('button', { name: '查看设计师档案：纸间秩序', exact: true });

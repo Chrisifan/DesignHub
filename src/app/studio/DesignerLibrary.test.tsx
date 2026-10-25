@@ -20,6 +20,80 @@ const createDeferred = <T,>() => {
   return { promise, resolve };
 };
 
+it("persists default, archive and restore actions across a repository reload", async () => {
+  const profile = { ...personaProfiles[0]!, id: "lifecycle-profile", status: "published" as const, referenceCount: 0 };
+  let stored: DesignerLibraryState = { profiles: [profile], defaultId: "" };
+  const saveDesignerState = vi.fn(async (_libraryId: string, state: DesignerLibraryState) => {
+    stored = structuredClone(state);
+    return true;
+  });
+  const onUseForNew = vi.fn();
+  const onProfilesChange = vi.fn();
+  window.designhub = { loadDesignerState: vi.fn(async () => structuredClone(stored)), saveDesignerState };
+  const view = render(<DesignerLibrary locale="en" notify={vi.fn()} libraryId="lifecycle-workspace" onUseForNew={onUseForNew} onProfilesChange={onProfilesChange} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Paper & Type" }));
+  fireEvent.click(screen.getByRole("button", { name: "Set default" }));
+  await waitFor(() => expect(stored.defaultId).toBe(profile.id));
+
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  await waitFor(() => expect(stored).toMatchObject({ defaultId: "", profiles: [{ id: profile.id, status: "archived" }] }));
+  expect(onProfilesChange).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining({ id: profile.id, status: "archived" })]));
+  expect(screen.getByRole("button", { name: "Set default" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Use for new" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Use for new" }));
+  expect(onUseForNew).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "Paper & Type" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  fireEvent.click(screen.getByRole("button", { name: "Archived" }));
+  fireEvent.click(screen.getByRole("button", { name: "Paper & Type" }));
+  fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+  await waitFor(() => expect(stored).toMatchObject({ defaultId: "", profiles: [{ id: profile.id, status: "published" }] }));
+  expect(onProfilesChange).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining({ id: profile.id, status: "published" })]));
+  view.unmount();
+
+  render(<DesignerLibrary locale="en" notify={vi.fn()} libraryId="lifecycle-workspace" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Paper & Type" }));
+  expect(screen.getByRole("button", { name: "Set default" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Archive" })).toBeEnabled();
+});
+
+it("archives an unreferenced draft and restores it as published", () => {
+  const profile = { ...personaProfiles[0]!, status: "draft" as const, referenceCount: 0 };
+  const onProfilesChange = vi.fn();
+  render(<DesignerLibrary locale="en" notify={vi.fn()} preview initialProfiles={[profile]} onProfilesChange={onProfilesChange} />);
+  fireEvent.click(screen.getByRole("button", { name: "Paper & Type" }));
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  expect(onProfilesChange).toHaveBeenLastCalledWith([expect.objectContaining({ status: "archived" })]);
+  fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+  expect(onProfilesChange).toHaveBeenLastCalledWith([expect.objectContaining({ status: "published" })]);
+});
+
+it.each(["published", "archived"] as const)("prevents %s lifecycle mutations in a read-only workspace", async (status) => {
+  const profile = { ...personaProfiles[0]!, id: "readonly-profile", status };
+  const saveDesignerState = vi.fn(async () => true);
+  window.designhub = { loadDesignerState: vi.fn(async () => ({ profiles: [profile], defaultId: "" })), saveDesignerState };
+  render(<DesignerLibrary locale="en" notify={vi.fn()} libraryId="readonly-lifecycle" readOnly />);
+  await waitFor(() => expect(window.designhub?.loadDesignerState).toHaveBeenCalled());
+  if (status === "archived") fireEvent.click(screen.getByRole("button", { name: "Archived" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Paper & Type" }));
+  const action = screen.getByRole("button", { name: status === "archived" ? "Restore" : "Archive" });
+  expect(action).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Set default" })).toBeDisabled();
+  fireEvent.click(action);
+  expect(saveDesignerState).not.toHaveBeenCalled();
+});
+
+it("clears an archived default received from persisted state", async () => {
+  const profile = { ...personaProfiles[0]!, id: "archived-default", status: "archived" as const };
+  const saveDesignerState = vi.fn(async () => true);
+  window.designhub = { loadDesignerState: vi.fn(async () => ({ profiles: [profile], defaultId: profile.id })), saveDesignerState };
+  render(<DesignerLibrary locale="en" notify={vi.fn()} libraryId="invalid-default" />);
+  await waitFor(() => expect(saveDesignerState).toHaveBeenCalledWith("invalid-default", expect.objectContaining({ defaultId: "" })));
+  fireEvent.click(screen.getByRole("button", { name: "Archived" }));
+  fireEvent.click(screen.getByRole("button", { name: "Paper & Type" }));
+  expect(screen.getByRole("button", { name: "Set default" })).toBeDisabled();
+});
+
 it("opens a selected persona in the inspector drawer and filters the repository", () => {
   render(<DesignerLibrary locale="zh-CN" notify={vi.fn()} preview initialProfiles={personaProfiles} />);
   fireEvent.click(screen.getByRole("button", { name: /纸感排版/ }));
@@ -61,7 +135,7 @@ it("shows complete edit-preview rules through the shared tooltip", () => {
 it("opens new designer creation with portfolio analysis only", () => {
   render(<DesignerLibrary locale="zh-CN" notify={vi.fn()} preview initialProfiles={personaProfiles} />);
 
-  fireEvent.click(screen.getByRole("button", { name: "从作品集创建" }));
+  fireEvent.click(screen.getByRole("button", { name: "新建档案" }));
 
   const dialog = screen.getByRole("dialog", { name: "导入作品集分析 · 生成 AI 设计师档案" });
   expect(within(dialog).queryByRole("textbox", { name: "作品集链接" })).not.toBeInTheDocument();
@@ -78,7 +152,7 @@ it("opens new designer creation with portfolio analysis only", () => {
 it("keeps the portfolio creation drawer at one width", () => {
   render(<DesignerLibrary locale="zh-CN" notify={vi.fn()} preview initialProfiles={personaProfiles} />);
 
-  fireEvent.click(screen.getByRole("button", { name: "从作品集创建" }));
+  fireEvent.click(screen.getByRole("button", { name: "新建档案" }));
 
   const drawer = screen.getByRole("dialog", { name: "导入作品集分析 · 生成 AI 设计师档案" });
   expect(drawer).toHaveClass("ui-drawer--portfolio");
@@ -98,7 +172,7 @@ it("keeps portfolio analysis in the drawer and shows a loading skeleton", async 
   };
   render(<DesignerLibrary locale="zh-CN" notify={vi.fn()} libraryId="workspace-loading" />);
 
-  fireEvent.click(await screen.findByRole("button", { name: "从作品集创建" }));
+  fireEvent.click(await screen.findByRole("button", { name: "新建档案" }));
   fireEvent.click(screen.getByRole("button", { name: "上传作品集文件" }));
   await screen.findByText("Portfolio");
   expect(screen.getByRole("checkbox", { name: "Portfolio" })).toBeChecked();
@@ -134,7 +208,7 @@ it("supports default and use-for-new actions without a direct derivative-creatio
 
 it("requires portfolio rights confirmation before entering candidate review", () => {
   render(<DesignerLibrary locale="zh-CN" notify={vi.fn()} preview initialProfiles={personaProfiles} />);
-  fireEvent.click(screen.getByRole("button", { name: "从作品集创建" }));
+  fireEvent.click(screen.getByRole("button", { name: "新建档案" }));
   fireEvent.click(screen.getByRole("button", { name: "开始分析" }));
   expect(
     screen.getByText("请先确认拥有分析这些来源的权利。"),
@@ -155,7 +229,7 @@ it("selects local portfolio candidates by default and submits after an explicit 
   window.designhub = { inspectPortfolioSources, submitPortfolioSelection };
   render(<DesignerLibrary locale="en" notify={vi.fn()} libraryId="workspace-selected" />);
 
-  fireEvent.click(await screen.findByRole("button", { name: "Create from portfolio" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New profile" }));
   fireEvent.click(screen.getByRole("button", { name: "Upload portfolio files" }));
   await screen.findByText("Cover");
   expect(screen.getByRole("checkbox", { name: "Cover" })).toBeChecked();
@@ -179,7 +253,7 @@ it("keeps an inspected selection available for retry when portfolio submission r
   window.designhub = { inspectPortfolioSources, submitPortfolioSelection };
   render(<DesignerLibrary locale="en" notify={vi.fn()} libraryId="workspace-retry" />);
 
-  fireEvent.click(await screen.findByRole("button", { name: "Create from portfolio" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New profile" }));
   fireEvent.click(screen.getByRole("button", { name: "Upload portfolio files" }));
   await screen.findByText("Retry source");
   fireEvent.click(screen.getByRole("checkbox", { name: /I confirm/ }));
@@ -213,7 +287,7 @@ it("submits a rights-confirmed portfolio analysis task for a workspace designer 
       libraryId="workspace-1"
     />,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "从作品集创建" }));
+  fireEvent.click(await screen.findByRole("button", { name: "新建档案" }));
   fireEvent.click(screen.getByRole("button", { name: "上传作品集文件" }));
   await screen.findByText("Portfolio");
   fireEvent.click(screen.getByRole("checkbox", { name: "我确认拥有分析这些来源的权利" }));
@@ -245,7 +319,7 @@ it("inspects locally chosen portfolio images through the trusted main process", 
   }));
   window.designhub = { inspectPortfolioSources, submitPortfolioSelection };
   render(<DesignerLibrary locale="en" notify={vi.fn()} libraryId="workspace-files" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Create from portfolio" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New profile" }));
   fireEvent.click(screen.getByRole("button", { name: "Upload portfolio files" }));
   const filename = await screen.findByText(longFilename);
   expect(within(screen.getByRole("group", { name: "Portfolio candidates" })).queryByRole("img")).not.toBeInTheDocument();
@@ -270,7 +344,7 @@ it("keeps the current local inspection when the next file picker is cancelled", 
   window.designhub = { inspectPortfolioSources };
   render(<DesignerLibrary locale="en" notify={vi.fn()} libraryId="workspace-cancel" />);
 
-  fireEvent.click(await screen.findByRole("button", { name: "Create from portfolio" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New profile" }));
   fireEvent.click(screen.getByRole("button", { name: "Upload portfolio files" }));
   await screen.findByText("Keep me.png");
   expect(screen.getByRole("checkbox", { name: "Keep me.png" })).toBeChecked();
@@ -303,7 +377,7 @@ it("keeps files, rights, and source selection when returning from analysis", asy
   };
   render(<DesignerLibrary locale="en" notify={vi.fn()} libraryId="workspace-retained" />);
 
-  fireEvent.click(await screen.findByRole("button", { name: "Create from portfolio" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New profile" }));
   fireEvent.click(screen.getByRole("button", { name: "Upload portfolio files" }));
   await screen.findByText("Cover");
   fireEvent.click(screen.getByRole("checkbox", { name: "Detail" }));
@@ -386,7 +460,7 @@ it("renders a completed portfolio candidate as a read-only analysis report", asy
       libraryId="workspace-1"
     />,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "从作品集创建" }));
+  fireEvent.click(await screen.findByRole("button", { name: "新建档案" }));
   fireEvent.click(screen.getByRole("button", { name: "上传作品集文件" }));
   await screen.findByText("Portfolio");
   fireEvent.click(screen.getByRole("checkbox", { name: "我确认拥有分析这些来源的权利" }));
@@ -477,7 +551,7 @@ it("requests artwork for a selected candidate and adopts the managed image befor
   } as typeof window.designhub;
 
   render(<DesignerLibrary locale="zh-CN" notify={vi.fn()} libraryId="workspace-1" />);
-  fireEvent.click(await screen.findByRole("button", { name: "从作品集创建" }));
+  fireEvent.click(await screen.findByRole("button", { name: "新建档案" }));
   fireEvent.click(screen.getByRole("button", { name: "上传作品集文件" }));
   await screen.findByText("作品集");
   fireEvent.click(screen.getByRole("checkbox", { name: "我确认拥有分析这些来源的权利" }));
@@ -572,7 +646,7 @@ it("keeps the review dossier visible when publishing fails", async () => {
   } as typeof window.designhub;
 
   render(<DesignerLibrary locale="en" notify={vi.fn()} libraryId="workspace-publish-failure" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Create from portfolio" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New profile" }));
   fireEvent.click(screen.getByRole("button", { name: "Upload portfolio files" }));
   await screen.findByText("Portfolio");
   fireEvent.click(screen.getByRole("checkbox", { name: /I confirm/ }));
@@ -615,7 +689,7 @@ it("keeps the current Avatar when regeneration fails and replaces it after a suc
   } as typeof window.designhub;
   render(<DesignerLibrary locale="en" notify={vi.fn()} libraryId="workspace-regenerate" />);
 
-  fireEvent.click(await screen.findByRole("button", { name: "Create from portfolio" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New profile" }));
   fireEvent.click(screen.getByRole("button", { name: "Upload portfolio files" }));
   await screen.findByText("Portfolio");
   fireEvent.click(screen.getByRole("checkbox", { name: /I confirm/ }));
@@ -693,7 +767,7 @@ it("enters the artwork step immediately and keeps polling beyond six seconds unt
     } as typeof window.designhub;
 
     render(<DesignerLibrary locale="zh-CN" notify={vi.fn()} libraryId="workspace-artwork-poll" />);
-    fireEvent.click(await screen.findByRole("button", { name: "从作品集创建" }));
+    fireEvent.click(await screen.findByRole("button", { name: "新建档案" }));
     fireEvent.click(screen.getByRole("button", { name: "上传作品集文件" }));
     await screen.findByText("作品集");
     fireEvent.click(screen.getByRole("checkbox", { name: "我确认拥有分析这些来源的权利" }));
@@ -760,7 +834,7 @@ it("does not show fabricated candidates when the completed portfolio task failed
       libraryId="workspace-1"
     />,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "从作品集创建" }));
+  fireEvent.click(await screen.findByRole("button", { name: "新建档案" }));
   fireEvent.click(screen.getByRole("button", { name: "上传作品集文件" }));
   await screen.findByText("Portfolio");
   fireEvent.click(screen.getByRole("checkbox", { name: "我确认拥有分析这些来源的权利" }));
@@ -847,7 +921,7 @@ it("keeps polling a portfolio task that completes after the initial six-second w
       await Promise.resolve();
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "从作品集创建" }));
+      fireEvent.click(screen.getByRole("button", { name: "新建档案" }));
     });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "上传作品集文件" }));
@@ -960,7 +1034,7 @@ it("disables mutation actions in a read-only workspace", async () => {
   );
   await waitFor(() => expect(screen.getByText("暂无设计师档案")).toBeInTheDocument());
   expect(
-    screen.queryByRole("button", { name: "从作品集创建" }),
+    screen.queryByRole("button", { name: "新建档案" }),
   ).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "编辑" })).not.toBeInTheDocument();
 });

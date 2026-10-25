@@ -243,6 +243,20 @@
   touch-action: none;
 }
 
+.neural-presence[data-connected='false'] .neural-presence__canvas {
+  filter: grayscale(1);
+}
+
+.neural-presence[data-connected='false'],
+.neural-presence[data-connected='false']::after {
+  animation: none;
+}
+
+.neural-presence[data-connected='false'] .neural-presence__status i {
+  animation: none;
+  filter: grayscale(1);
+}
+
 .neural-presence__status {
   position: absolute;
   right: 0;

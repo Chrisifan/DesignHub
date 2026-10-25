@@ -4,7 +4,7 @@ Status: accepted, 2026-10-14.
 
 ## Decision
 
-DesignHub V1 uses one project-level image canvas. Imported images, model generations, and image-tool outputs are immutable `ProjectDesign` records. `ProjectMetadata` contains project properties, the brief, a designer snapshot, `ProjectDesign[]`, and `canvasLayout` only.
+DesignHub V1 uses one project-level image canvas. Imported images, model generations, image-tool outputs, and persistent reference images are immutable `ProjectDesign` records. `ProjectDesign.kind` is optional and accepts `design` or `reference`; missing `kind` is treated as `design` for legacy data. `ProjectMetadata` contains project properties, the brief, a designer snapshot, `ProjectDesign[]`, and `canvasLayout` only. Reference records render in a lower, translucent canvas layer and are selectable, but are excluded from export, image tools, and conversation attachments.
 
 `DesignScene` may be constructed transiently for one image-tool request or one-image export. It is not a persisted project API. V1 has no user-visible or persisted document, revision, finalization, Brand Kit, or Workbench model.
 

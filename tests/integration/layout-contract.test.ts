@@ -235,7 +235,7 @@ it('uses a seamless 30/70 conversation-first home without global divider lines',
   expect(homeStyles).not.toMatch(/\.home-conversation__suggestions/);
   expect(homeStyles).not.toMatch(/\.home-conversation__composer/);
   expect(workbenchStyles).not.toMatch(/\.workbench-command-dock/);
-  expect(conversationDockStyles).toMatch(/\.conversation-dock\s*\{[\s\S]*background:[\s\S]*var\(--shell-glass\)/);
+  expect(conversationDockStyles).toMatch(/\.conversation-dock\s*\{[\s\S]*background:[\s\S]*var\(--conversation-glass\)/);
   expect(conversationDockStyles).toMatch(/\.conversation-dock\s*\{[\s\S]*box-shadow:\s*inset/);
   expect(conversationDockStyles).not.toMatch(/box-shadow:[^;]*0\s+14px\s+34px/);
   expect(windowStyles.match(/\.window-bar\s*\{([\s\S]*?)\n\}/u)?.[1] ?? '').toMatch(/border-bottom:\s*0/);
@@ -254,8 +254,8 @@ it('keeps the dot workspace visible through glass controls', () => {
   const homeStyles = readStyle('../../src/app/studio/studio-home.css');
   const dockStyles = readStyle('../../src/app/studio/conversation-dock.css');
 
-  expect(tokens).toMatch(/rgb\(255 255 255 \/ 0\.(?:[0-4]\d)\)/u);
-  expect(tokens).toMatch(/--shell-glass:\s*color-mix\(/u);
+  expect(tokens).toMatch(/--glass-border:\s*color-mix\(in srgb, var\(--on-surface\) 15%, transparent\)/u);
+  expect(tokens).toMatch(/--glass:\s*color-mix\(/u);
   expect(homeStyles).toMatch(/\.studio-home-projects__filters\s*\{[\s\S]*background:\s*color-mix\([^;]*transparent/u);
   expect(homeStyles.match(/\.studio-home-projects__filters button\.is-active\s*\{([^}]*)\}/u)?.[1] ?? '').not.toMatch(/var\(--surface-container-highest\)/u);
   expect(homeStyles.match(/\.home-designer-card\s*\{([^}]*)\}/u)?.[1] ?? '').not.toMatch(/var\(--surface-container\)/u);

@@ -62,7 +62,7 @@ export const Drawer = ({
     const initialFocus = initialFocusSelector
       ? panelRef.current?.querySelector<HTMLElement>(initialFocusSelector)
       : null;
-    (initialFocus ?? panelRef.current?.querySelector<HTMLElement>('button:not(:disabled)'))
+    (initialFocus ?? panelRef.current)
       ?.focus({ preventScroll: true });
 
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -119,6 +119,7 @@ export const Drawer = ({
         open
         className={`ui-dialog ui-dialog--drawer ${className}`}
         role="dialog"
+        tabIndex={-1}
         aria-modal="true"
         aria-labelledby={titleId}
       >

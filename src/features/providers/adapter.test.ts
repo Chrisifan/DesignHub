@@ -59,7 +59,11 @@ describe('OpenAI-compatible provider adapter', () => {
   it('sends non-streaming chat requests without exposing the API key', async () => {
     const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
       expect(url).toBe('https://example.test/v1/chat/completions');
-      expect(init?.headers).toEqual({ authorization: 'Bearer secret-key', 'content-type': 'application/json' });
+      expect(init?.headers).toEqual(expect.objectContaining({
+        authorization: 'Bearer secret-key',
+        'content-type': 'application/json',
+        'x-client-request-id': expect.stringMatching(/^[0-9a-f-]{36}$/u),
+      }));
       expect(JSON.stringify(init?.body)).not.toContain('secret-key');
       return response({ choices: [{ message: { role: 'assistant', content: 'hello' } }], usage: { total_tokens: 4 } });
     });
@@ -101,6 +105,118 @@ describe('OpenAI-compatible provider adapter', () => {
     await adapter.generateImage({ prompt: 'a poster' });
 
     expect(bodies.map((body) => body.model)).toEqual(['chat-model', 'vision-model', 'image-model']);
+  });
+
+  it('logs failed vision requests with gateway correlation details without logging image or prompt data', async () => {
+    const onProviderRequest = vi.fn();
+    const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.get('x-client-request-id')).toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/u));
+      return response({ error: { message: 'upstream timed out' } }, 524, {
+        'cf-ray': 'ray-123',
+        'x-request-id': 'provider-request-456',
+        'retry-after': '120',
+      });
+    });
+    const adapter = createOpenAICompatibleAdapter({
+      baseUrl: 'https://example.test/v1',
+      apiKey: 'private-api-key',
+      models: { 'vision-analysis': 'vision-model' },
+      fetch: fetcher,
+      onProviderRequest,
+    });
+
+    await expect(adapter.analyzeVision({
+      prompt: 'private prompt text',
+      images: [{ base64: 'private-image-bytes', mimeType: 'image/png' }],
+    })).rejects.toMatchObject({ status: 524 });
+
+    expect(onProviderRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/chat/completions',
+      capability: 'vision-analysis',
+      model: 'vision-model',
+      outcome: 'http_error',
+      status: 524,
+      retryAfterSeconds: 120,
+      requestId: expect.stringMatching(/^[0-9a-f-]{36}$/u),
+      responseHeaders: expect.objectContaining({ 'cf-ray': 'ray-123', 'x-request-id': 'provider-request-456' }),
+    }));
+    const logged = JSON.stringify(onProviderRequest.mock.calls[0]?.[0]);
+    expect(logged).not.toContain('private prompt text');
+    expect(logged).not.toContain('private-image-bytes');
+    expect(logged).not.toContain('private-api-key');
+  });
+
+  it('logs the safe shape and provider response id for successful vision responses', async () => {
+    const onProviderRequest = vi.fn();
+    const adapter = createOpenAICompatibleAdapter({
+      baseUrl: 'https://example.test/v1',
+      apiKey: 'secret-key',
+      fetch: vi.fn(async () => response({
+        id: 'provider-response-789',
+        choices: [{ message: { content: 'private model response' } }],
+        usage: { total_tokens: 17 },
+      }, 200, { 'x-request-id': 'request-header-789' })),
+      onProviderRequest,
+    });
+
+    await expect(adapter.analyzeVision({ prompt: 'private prompt', images: [{ base64: 'private-image' }] }))
+      .resolves.toMatchObject({ text: 'private model response' });
+
+    expect(onProviderRequest).toHaveBeenCalledWith(expect.objectContaining({
+      outcome: 'success',
+      status: 200,
+      providerResponseId: 'provider-response-789',
+      responseKeys: ['choices', 'id', 'usage'],
+      choiceCount: 1,
+      contentLength: 'private model response'.length,
+    }));
+    const logged = JSON.stringify(onProviderRequest.mock.calls[0]?.[0]);
+    expect(logged).not.toContain('private model response');
+    expect(logged).not.toContain('private prompt');
+    expect(logged).not.toContain('private-image');
+  });
+
+  it('logs image edit failures with correlation details without logging prompt or image data', async () => {
+    const onProviderRequest = vi.fn();
+    const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get('x-client-request-id')).toMatch(/^[0-9a-f-]{36}$/u);
+      return response({ error: { code: 'upstream_timeout' } }, 524, { 'cf-ray': 'edit-ray', 'x-request-id': 'edit-provider-id' });
+    });
+    const adapter = createOpenAICompatibleAdapter({
+      baseUrl: 'https://example.test/v1', apiKey: 'secret-key', fetch: fetcher, onProviderRequest,
+      models: { 'image-editing': 'edit-model' },
+    });
+
+    await expect(adapter.editImage({ prompt: 'private edit prompt', image: new Blob(['private-image-bytes']) }))
+      .rejects.toMatchObject({ status: 524, providerCode: 'upstream_timeout' });
+
+    expect(onProviderRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/images/edits', capability: 'image-editing', model: 'edit-model', outcome: 'http_error', status: 524,
+      responseHeaders: expect.objectContaining({ 'cf-ray': 'edit-ray', 'x-request-id': 'edit-provider-id' }),
+    }));
+    const logged = JSON.stringify(onProviderRequest.mock.calls[0]?.[0]);
+    expect(logged).not.toContain('private edit prompt');
+    expect(logged).not.toContain('private-image-bytes');
+    expect(logged).not.toContain('secret-key');
+  });
+
+  it('logs successful Responses image edit shape and returned image count', async () => {
+    const onProviderRequest = vi.fn();
+    const adapter = createOpenAICompatibleAdapter({
+      baseUrl: 'https://example.test/v1', apiKey: 'secret-key', imageTransport: 'responses', onProviderRequest,
+      fetch: vi.fn(async () => response({ id: 'edit-response-id', output: [{ type: 'image_generation_call', result: pngBase64 }] }, 200, { 'x-request-id': 'edit-header-id' })),
+    });
+
+    await expect(adapter.editImage({ prompt: 'private edit prompt', image: new Blob(['private-image']) })).resolves.toMatchObject({ images: [{ base64: pngBase64 }] });
+    expect(onProviderRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/responses', capability: 'image-editing', outcome: 'success', status: 200,
+      providerResponseId: 'edit-response-id', imageCount: 1,
+      responseHeaders: expect.objectContaining({ 'x-request-id': 'edit-header-id' }),
+    }));
+    const logged = JSON.stringify(onProviderRequest.mock.calls[0]?.[0]);
+    expect(logged).not.toContain('private edit prompt');
+    expect(logged).not.toContain(pngBase64);
   });
 
   it('parses SSE chat deltas and terminates at [DONE]', async () => {
@@ -219,7 +335,11 @@ describe('OpenAI-compatible provider adapter', () => {
   it('uses a custom Responses endpoint and parses hosted image tool output', async () => {
     const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
       expect(url).toBe('https://gateway.example.test/openai/v1/responses');
-      expect(init?.headers).toEqual({ authorization: 'Bearer secret-key', 'content-type': 'application/json' });
+      expect(init?.headers).toEqual(expect.objectContaining({
+        authorization: 'Bearer secret-key',
+        'content-type': 'application/json',
+        'x-client-request-id': expect.stringMatching(/^[0-9a-f-]{36}$/u),
+      }));
       expect(JSON.parse(String(init?.body))).toEqual({
         model: 'gpt-5.6-terra',
         input: [{ role: 'user', content: [{ type: 'input_text', text: 'A minimal poster' }] }],

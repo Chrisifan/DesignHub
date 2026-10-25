@@ -14,6 +14,7 @@ import { createScene } from '../canvas/scene';
 import { getToolDefinition, type ImageTool, type ToolParams } from '../image-tools/target';
 import { defaultProviderToolCapabilities, validateProviderToolCapability, type ProviderToolCapability } from '../providers/config';
 import { analyzePortfolio, type PortfolioImageSource } from './analyze-portfolio';
+import { parseWatermarkDetectionResponse, type NormalizedWatermarkRegion } from '../image-tools/watermark-detection';
 import { buildDesignContextPrompt, type DesignGenerationContext } from './context';
 import {
   buildGenerationVisualManifest,
@@ -134,6 +135,8 @@ export type PortfolioAnalysisInput = {
   rightsConfirmed: boolean;
 };
 
+export type WatermarkDetectionInput = { projectId: string; sourceAssetId: string; connectionId: string; model?: string };
+
 export type ImageGenerationTestInput = {
   connectionId: string;
   prompt: string;
@@ -231,6 +234,7 @@ export type AgentTaskService = {
   submitImageGeneration: (input: ImageGenerationInput) => Promise<TaskRecord>;
   submitDesignerArtworkGeneration: (input: DesignerArtworkGenerationInput) => Promise<TaskRecord>;
   submitImageEdit: (input: ImageEditSubmissionInput) => Promise<TaskRecord>;
+  detectWatermarks: (input: WatermarkDetectionInput) => Promise<NormalizedWatermarkRegion[]>;
   testConversation: (input: ConversationTestInput) => Promise<ConversationTestResult>;
   testImageGeneration: (input: ImageGenerationTestInput) => Promise<ImageGenerationTestResult>;
   retry: (taskId: string) => Promise<TaskRecord | undefined>;
@@ -1006,6 +1010,22 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
     await executeImageTask(task, resolvedInput, 'edit');
     return task;
   };
+  const detectWatermarks = async (input: WatermarkDetectionInput): Promise<NormalizedWatermarkRegion[]> => {
+    if (!input.projectId.trim() || !input.sourceAssetId.trim() || !input.connectionId.trim()) throw new Error('WATERMARK_DETECTION_BINDING_REQUIRED');
+    const image = await options.loadSourceImage?.({ projectId: input.projectId, assetId: input.sourceAssetId });
+    if (!image) throw new Error('SOURCE_ASSET_MISSING');
+    const adapter = await options.resolveAdapter(input.connectionId);
+    if (!adapter.analyzeVision) throw new Error('VISION_CAPABILITY_UNAVAILABLE');
+    const bytes = new Uint8Array(await image.arrayBuffer());
+    let binary = '';
+    for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+    const response = await adapter.analyzeVision({
+      prompt: 'Use this strict watermark standard: count a mark only when it is a visible overlay added on top of the image, such as semi-transparent or repeated branding, a source label, handle, logo, or text that is visually detached from the photographed/design content. Do not count faces, objects, clothing patterns, decorations, ordinary text that belongs to the artwork, or logos that are part of the original scene. Detect every mark that meets the standard and return only JSON in the exact format {"regions":[{"x":0,"y":0,"width":0,"height":0}]}. Coordinates are normalized from 0 to 1 relative to image width and height. Use a tight rectangle around each individual mark, at most 12 candidates. Return {"regions":[]} when no mark meets the standard.',
+      images: [{ base64: btoa(binary), mimeType: image.type || 'image/png' }],
+      ...(input.model?.trim() ? { model: input.model.trim() } : {}),
+    });
+    return parseWatermarkDetectionResponse(response.text);
+  };
   const testConversation = async (input: ConversationTestInput): Promise<ConversationTestResult> => {
     if (!input.connectionId.trim()) throw new Error('CONVERSATION_TEST_BINDING_REQUIRED');
     const adapter = await options.resolveAdapter(input.connectionId);
@@ -1157,5 +1177,5 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
     await options.runtime.flush();
   };
   const getTask = (taskIdValue: string): TaskRecord | undefined => options.runtime.get(taskIdValue);
-  return { getTask, submitConversation, submitDesignGeneration, retryDesignGenerationSlot, submitPortfolioAnalysis, submitImageGeneration, submitDesignerArtworkGeneration, submitImageEdit, testConversation, testImageGeneration, retry, cancel, flush };
+  return { getTask, submitConversation, submitDesignGeneration, retryDesignGenerationSlot, submitPortfolioAnalysis, submitImageGeneration, submitDesignerArtworkGeneration, submitImageEdit, detectWatermarks, testConversation, testImageGeneration, retry, cancel, flush };
 };

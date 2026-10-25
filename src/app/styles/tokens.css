@@ -61,10 +61,19 @@
   --background: #0f131c;
   --on-background: #dfe2ef;
   --surface-variant: #31353f;
-  --shell-solid: #0e1424;
-  --shell-glass: color-mix(in srgb, var(--shell-solid) 78%, transparent);
-  --shell-glass-border: rgb(255 255 255 / 0.14);
-  --shell-backdrop: blur(28px) saturate(130%);
+  /* Shared Stitch-style frosted material: 50% fill, 15% border, 24px blur. */
+  --glass-solid: #292a2d;
+  --glass: color-mix(in srgb, var(--glass-solid) 50%, transparent);
+  --glass-border: color-mix(in srgb, var(--on-surface) 15%, transparent);
+  --glass-backdrop: blur(40px);
+  --shell-solid: var(--glass-solid);
+  --shell-glass: var(--glass);
+  --shell-glass-border: var(--glass-border);
+  --shell-backdrop: var(--glass-backdrop);
+  --conversation-solid: var(--glass-solid);
+  --conversation-glass: var(--glass);
+  --conversation-glass-border: var(--glass-border);
+  --conversation-backdrop: var(--glass-backdrop);
 }
 
 :root[data-theme='light'] {
@@ -129,10 +138,18 @@
   --background: #faf8ff;
   --on-background: #131b2e;
   --surface-variant: #dae2fd;
-  --shell-solid: #f7f8ff;
-  --shell-glass: color-mix(in srgb, var(--shell-solid) 80%, transparent);
-  --shell-glass-border: rgb(115 125 160 / 0.28);
-  --shell-backdrop: blur(28px) saturate(120%);
+  --glass-solid: #dadce0;
+  --glass: color-mix(in srgb, var(--glass-solid) 50%, transparent);
+  --glass-border: color-mix(in srgb, var(--on-surface) 15%, transparent);
+  --glass-backdrop: blur(40px);
+  --shell-solid: var(--glass-solid);
+  --shell-glass: var(--glass);
+  --shell-glass-border: var(--glass-border);
+  --shell-backdrop: var(--glass-backdrop);
+  --conversation-solid: var(--glass-solid);
+  --conversation-glass: var(--glass);
+  --conversation-glass-border: var(--glass-border);
+  --conversation-backdrop: var(--glass-backdrop);
   --canvas-bg: #f1f5f9;
   --surface-base: #ffffff;
   --surface-subdued: #f8fafc;
@@ -207,10 +224,18 @@
     --background: #faf8ff;
     --on-background: #131b2e;
     --surface-variant: #dae2fd;
-    --shell-solid: #f7f8ff;
-    --shell-glass: color-mix(in srgb, var(--shell-solid) 80%, transparent);
-    --shell-glass-border: rgb(115 125 160 / 0.28);
-    --shell-backdrop: blur(28px) saturate(120%);
+    --glass-solid: #dadce0;
+    --glass: color-mix(in srgb, var(--glass-solid) 50%, transparent);
+    --glass-border: color-mix(in srgb, var(--on-surface) 15%, transparent);
+    --glass-backdrop: blur(40px);
+    --shell-solid: var(--glass-solid);
+    --shell-glass: var(--glass);
+    --shell-glass-border: var(--glass-border);
+    --shell-backdrop: var(--glass-backdrop);
+    --conversation-solid: var(--glass-solid);
+    --conversation-glass: var(--glass);
+    --conversation-glass-border: var(--glass-border);
+    --conversation-backdrop: var(--glass-backdrop);
     --canvas-bg: #f1f5f9;
     --surface-base: #ffffff;
     --surface-subdued: #f8fafc;
@@ -228,8 +253,12 @@
   :root[data-theme='dark'],
   :root[data-theme='light'],
   :root:not([data-theme='dark']) {
+    --glass: var(--glass-solid);
+    --glass-backdrop: none;
     --shell-glass: var(--shell-solid);
     --shell-backdrop: none;
+    --conversation-glass: var(--conversation-solid);
+    --conversation-backdrop: none;
   }
 }
 

@@ -4,6 +4,8 @@ import { Studio } from './studio/Studio';
 import { HomeProjectPanel } from './studio/HomeProjectPanel';
 import { personaProfiles } from '../../tests/fixtures/personas';
 import { exampleProjects } from '../../tests/fixtures/examples';
+import { createProjectMetadata, type ProjectMetadata } from '../features/projects/metadata';
+import type { UpdateProjectMetadataInput } from '../features/workspace/project-store';
 import { previewAssets } from '../../tests/fixtures/libraries';
 
 
@@ -54,13 +56,13 @@ it('opens model connection settings as a dialog without leaving the current page
   expect(screen.queryByText('已保存到本地')).not.toBeInTheDocument();
 });
 
-it('opens designer creation from the user menu without leaving home', async () => {
+it('opens the designer library and its creation flow from the user menu', async () => {
   enter();
   navigateFromUserMenu('设计师');
 
+  expect(await screen.findByRole('heading', { name: '设计师', level: 1 })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '新建档案' }));
   expect(await screen.findByRole('dialog', { name: '导入作品集分析 · 生成 AI 设计师档案' })).toBeInTheDocument();
-  expect(screen.getByRole('heading', { name: '欢迎使用 Design Hub', level: 1 })).toBeInTheDocument();
-  expect(screen.queryByRole('heading', { name: '设计师', level: 1 })).not.toBeInTheDocument();
 });
 
 it('explains why designer creation cannot open in a read-only workspace', async () => {
@@ -83,7 +85,7 @@ it('explains why designer creation cannot open in a read-only workspace', async 
 
   expect(await screen.findByRole('status')).toHaveTextContent('当前工作区为只读模式，无法创建设计师档案。');
   expect(screen.queryByRole('dialog', { name: '导入作品集分析 · 生成 AI 设计师档案' })).not.toBeInTheDocument();
-  expect(screen.getByRole('heading', { name: '欢迎使用 Design Hub', level: 1 })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: '设计师', level: 1 })).toBeInTheDocument();
 });
 
 it('does not seed an unscoped studio with example projects or designers', async () => {
@@ -404,9 +406,16 @@ it('imports a project package and refreshes the persisted project list', async (
 });
 
 it('renames, archives and duplicates a persisted project from its detail view', async () => {
-  const listActiveProjects = vi.fn(async () => [{ projectId: 'project-1', name: 'Persisted project' }]);
-  const updateProjectMetadata = vi.fn(async ({ patch }: { patch: { name?: string; archived?: boolean } }) => ({ projectId: 'project-1', libraryId: 'workspace-1', name: patch.name ?? 'Persisted project', archived: patch.archived ?? false, createdAt: '2026-09-12T00:00:00.000Z', updatedAt: '2026-09-12T00:00:01.000Z' }));
-  const duplicateProject = vi.fn(async () => ({ projectId: 'project-2' }));
+  let persisted: ProjectMetadata[] = [createProjectMetadata({ projectId: 'project-1', libraryId: 'workspace-1', name: 'Persisted project' })];
+  const listActiveProjects = vi.fn(async () => persisted);
+  const updateProjectMetadata = vi.fn(async ({ patch }: UpdateProjectMetadataInput) => {
+    persisted = persisted.map((project) => ({ ...project, ...patch }));
+    return persisted[0];
+  });
+  const duplicateProject = vi.fn(async () => {
+    persisted = [...persisted, { ...persisted[0], projectId: 'project-2', name: `${persisted[0].name} copy` }];
+    return { projectId: 'project-2' };
+  });
   window.designhub = { listActiveProjects, updateProjectMetadata, duplicateProject };
   render(<Studio locale="zh-CN" theme="system" library={{ libraryId: 'workspace-1', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: 'writable' }} onLocaleChange={() => undefined} onThemeChange={() => undefined} onExit={() => undefined} />);
   await waitFor(() => expect(screen.getByRole('button', { name: 'Persisted project' })).toBeInTheDocument());
@@ -700,19 +709,23 @@ it('shows every project contributor in the card and detail view', async () => {
   expect(screen.getByRole('combobox', { name: '设计师' })).toBeInTheDocument();
 });
 
-it('routes asset actions from the library into the selected project canvas', async () => {
+it.each([{ mode: 'place', button: '放入画布' }, { mode: 'reference', button: '作为参考' }] as const)('persists asset $mode from the library into the project canvas', async ({ mode, button }) => {
   const listActiveProjects = vi.fn(async () => [{ projectId: 'project-assets', name: '素材项目', designs: [] }]);
-  const listAssets = vi.fn(async () => [{ id: 'asset-action', name: '原图', format: 'PNG' as const, mimeType: 'image/png', contentHash: 'a'.repeat(64), managed: true }]);
-  window.designhub = { listActiveProjects, listAssets };
+  const listAssets = vi.fn(async () => [{ id: 'asset-action', name: '原图', format: 'PNG' as const, mimeType: 'image/png', contentHash: 'a'.repeat(64), managed: true, decode: { width: 600, height: 800 } }]);
+  const addProjectDesigns = vi.fn<NonNullable<NonNullable<typeof window.designhub>['addProjectDesigns']>>(async ({ designs }) => designs);
+  window.designhub = { listActiveProjects, listAssets, addProjectDesigns };
   render(<Studio locale="zh-CN" theme="system" library={{ libraryId: 'workspace-1', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: 'writable' }} onLocaleChange={() => undefined} onThemeChange={() => undefined} onExit={() => undefined} />);
-  await waitFor(() => expect(screen.getByRole('button', { name: '素材项目' })).toBeInTheDocument());
+  await screen.findByRole('button', { name: '素材项目' });
   navigateFromUserMenu('素材库');
-  fireEvent.click(await screen.findByRole('button', { name: /原图/ }));
-  const details = await screen.findByRole('dialog', { name: '素材详情' });
-  fireEvent.click(within(details).getByRole('button', { name: '放入画布' }));
-  await waitFor(() => expect(screen.getByRole('region', { name: '设计画布' })).toBeInTheDocument());
-  expect(screen.getByTestId('project-canvas')).toBeInTheDocument();
-  expect(screen.getByText('已准备放入画布')).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole('button', { name: /^原图 ·/ }));
+  const details = screen.getByRole('dialog', { name: '素材详情' });
+  fireEvent.click(within(details).getByRole('button', { name: button }));
+  await screen.findByRole('region', { name: '设计画布' });
+  expect(addProjectDesigns).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    projectId: 'project-assets', designs: [expect.objectContaining({ assetId: 'asset-action', width: 600, height: 800, ...(mode === 'reference' ? { kind: 'reference' } : {}) })],
+    canvasLayout: expect.objectContaining({ selectedDesignIds: [expect.any(String)] }),
+  }));
+  expect(screen.getByRole('button', { name: mode === 'reference' ? '参考图 原图' : '设计稿 原图' })).toHaveAttribute('aria-pressed', 'true');
 });
 
 it('keeps conversation and direct project creation on home', async () => {
@@ -911,4 +924,47 @@ it('retains the home draft when automatic project creation fails', async () => {
   fireEvent.click(screen.getByRole('button', { name: '发送并创建项目' }));
   await waitFor(() => expect(createProjectContainer).toHaveBeenCalledOnce());
   expect(input).toHaveValue('创建失败也保留');
+});
+
+it('replaces the live canvas selection in the last opened project, retaining layout and title', async () => {
+  const design = { id: 'chosen', assetId: 'old-asset', title: 'Keep title', sourceTaskId: 'task', width: 300, height: 400, createdAt: '2026-10-21T00:00:00Z' };
+  const projects = [createProjectMetadata({ projectId: 'first', libraryId: 'workspace', name: 'First' }), createProjectMetadata({ projectId: 'second', libraryId: 'workspace', name: 'Second', designs: [design] })];
+  const listAssets = vi.fn(async () => [{ id: 'new-asset', name: 'Replacement', mimeType: 'image/png', format: 'PNG' as const, managed: true, contentHash: 'a'.repeat(64), decode: { width: 600, height: 800 } }]);
+  const updateProjectMetadata = vi.fn(async ({ projectId, patch }: UpdateProjectMetadataInput) => ({ ...projects.find((entry) => entry.projectId === projectId)!, ...patch }));
+  window.designhub = { listActiveProjects: vi.fn(async () => projects), listAssets, updateProjectMetadata };
+  render(<Studio locale="zh-CN" theme="system" library={{ libraryId: 'workspace', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: 'writable' }} onLocaleChange={vi.fn()} onThemeChange={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Second' }));
+  fireEvent.click(screen.getByRole('button', { name: '设计稿 Keep title' }));
+  navigateFromUserMenu('素材库');
+  fireEvent.click(await screen.findByRole('button', { name: /^Replacement ·/ }));
+  fireEvent.click(screen.getByRole('button', { name: '替换选中图像' }));
+  await screen.findByText('图像已替换');
+  expect(updateProjectMetadata).toHaveBeenCalledWith({ libraryId: 'workspace', projectId: 'second', patch: { designs: [{ ...design, projectId: 'second', assetId: 'new-asset', width: 600, height: 800 }], canvasLayout: expect.objectContaining({ selectedDesignIds: ['chosen'] }) } });
+});
+
+it.each(['no-selection', 'reference', 'multiple', 'deleted-asset', 'write-failure', 'read-only'] as const)('blocks asset actions safely for $0', async (scenario) => {
+  const design = { id: 'chosen', assetId: 'old', title: 'Existing', sourceTaskId: 'task', width: 300, height: 400, createdAt: '2026-10-21T00:00:00Z', ...(scenario === 'reference' ? { kind: 'reference' as const } : {}) };
+  const metadata = createProjectMetadata({ projectId: 'project', libraryId: 'workspace', name: 'Project', designs: [design, { ...design, id: 'second' }], canvasLayout: { viewport: { zoom: 1, offsetX: 0, offsetY: 0 }, nodes: {}, selectedDesignIds: scenario === 'no-selection' ? [] : scenario === 'multiple' ? ['chosen', 'second'] : ['chosen'] } });
+  let deleted = false;
+  const listAssets = vi.fn(async () => deleted ? [] : [{ id: 'new', name: 'Replacement', mimeType: 'image/png', format: 'PNG' as const, managed: true, contentHash: 'a'.repeat(64) }]);
+  const updateProjectMetadata = vi.fn(async () => { throw new Error('WRITE_FAILED'); });
+  window.designhub = { listActiveProjects: vi.fn(async () => [metadata]), listAssets, updateProjectMetadata };
+  render(<Studio locale="zh-CN" theme="system" library={{ libraryId: 'workspace', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: scenario === 'read-only' ? 'read-only' : 'writable' }} onLocaleChange={vi.fn()} onThemeChange={vi.fn()} />);
+  await screen.findByRole('button', { name: 'Project' });
+  navigateFromUserMenu('素材库');
+  fireEvent.click(await screen.findByRole('button', { name: /^Replacement ·/ }));
+  if (scenario === 'deleted-asset') deleted = true;
+  const action = screen.getByRole('button', { name: '替换选中图像' });
+  if (scenario === 'read-only') {
+    expect(action).toBeDisabled();
+    expect(screen.getByRole('button', { name: '放入画布' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '作为参考' })).toBeDisabled();
+  } else {
+    fireEvent.click(action);
+    await screen.findByText(scenario === 'deleted-asset' ? '素材不可用，请刷新素材库。' : scenario === 'write-failure' ? '画布更新失败，请重试。' : '请先在画布中选中一张图像。');
+    expect(updateProjectMetadata).toHaveBeenCalledTimes(scenario === 'write-failure' ? 1 : 0);
+  }
+  if (scenario !== 'deleted-asset') expect(screen.getByRole('dialog', { name: '素材详情' })).toBeInTheDocument();
+  else expect(screen.getByRole('heading', { name: '素材库' })).toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: '设计画布' })).not.toBeInTheDocument();
 });

@@ -4,32 +4,45 @@ import { expect, it } from 'vitest';
 const styles = readFileSync('src/app/studio/project-canvas.css', 'utf8');
 const neuralStyles = readFileSync('src/app/previews/agent-constellation-preview.css', 'utf8');
 
-it('places analysis panels on the right and the canvas tool rail on the left', () => {
+it('places the analysis result above and history below while keeping the canvas tool rail on the left', () => {
+  const analysisStack = styles.match(/\.project-canvas-analysis-stack\s*\{([\s\S]*?)\n\}/u)?.[1] ?? '';
   const analysisPanel = styles.match(/\.project-canvas-analysis-panel\s*\{([\s\S]*?)\n\}/u)?.[1] ?? '';
   const analysisHistory = styles.match(/\.project-canvas-analysis-history\s*\{([\s\S]*?)\n\}/u)?.[1] ?? '';
   const toolRail = [...styles.matchAll(/\.project-canvas-toolbar__actions\s*\{([\s\S]*?)\n\}/gu)]
     .map((match) => match[1])
     .join('\n');
 
+  expect(analysisStack).toMatch(/pointer-events:\s*none/);
+  expect(analysisPanel).toMatch(/top:\s*78px/);
   expect(analysisPanel).toMatch(/right:\s*16px/);
+  expect(analysisPanel).toMatch(/max-height:\s*min\(62vh,\s*520px\)/u);
   expect(analysisPanel).not.toMatch(/left:\s*16px/);
   expect(analysisHistory).toMatch(/right:\s*16px/);
+  expect(analysisHistory).toMatch(/bottom:\s*var\(--project-canvas-dock-bottom\)/u);
+  expect(styles).toMatch(/\.project-canvas-analysis-history__list\s*\{[\s\S]*?max-height:\s*180px/u);
+  expect(analysisHistory).not.toMatch(/top:\s*24px/);
   expect(analysisHistory).not.toMatch(/left:\s*16px/);
   expect(toolRail).toMatch(/left:\s*0/);
   expect(toolRail).toMatch(/right:\s*auto/);
 });
 
 it('keeps the canvas dock and both analysis panels on the frosted glass surface', () => {
+  const canvasAnalysisPanel = styles.match(/\.project-canvas-analysis-panel \.workbench-analysis-panel\s*\{([\s\S]*?)\n\}/u)?.[1] ?? '';
+
   expect(styles).toMatch(/--project-canvas-panel-background:\s*var\(--shell-glass\)/u);
-  expect(styles).toMatch(/\.project-canvas-toolbar--bottom \.conversation-dock\s*\{[\s\S]*?background:\s*var\(--project-canvas-panel-background\)/u);
+  expect(styles).toMatch(/\.project-canvas-composer\s*\{[\s\S]*?background:\s*var\(--conversation-glass\)[\s\S]*?backdrop-filter:\s*var\(--conversation-backdrop\)/u);
+  expect(canvasAnalysisPanel).toMatch(/border:\s*1px solid var\(--shell-glass-border\)/u);
   expect(styles).toMatch(/\.project-canvas-analysis-panel \.workbench-analysis-panel\s*\{[\s\S]*?background:\s*var\(--project-canvas-panel-background\)[\s\S]*?backdrop-filter:\s*var\(--shell-backdrop\)/u);
   expect(styles).toMatch(/\.project-canvas-analysis-history\s*\{[\s\S]*?background:\s*var\(--project-canvas-panel-background\)[\s\S]*?backdrop-filter:\s*var\(--shell-backdrop\)/u);
 });
 
 it('defines shared analysis presence anchors and reduced-motion behavior', () => {
-  expect(styles).toMatch(/\.project-canvas-analysis-presence\s*\{[\s\S]*?top:\s*calc\(100% - var\(--project-canvas-dock-bottom\) - 155px\)[\s\S]*?right:\s*16px[\s\S]*?transition:\s*top/u);
-  expect(styles).toMatch(/\.project-canvas-analysis-presence--thinking\s*\{[\s\S]*?top:\s*78px/u);
-  expect(styles).toMatch(/\.project-canvas-analysis-history__presence\s*\{[\s\S]*?width:\s*208px/u);
+  expect(styles).toMatch(/\.project-canvas-composer\s*\{[\s\S]*?bottom:\s*var\(--project-canvas-dock-bottom\)[\s\S]*?width:\s*min\(620px,\s*calc\(100% - 48px\)\)[\s\S]*?grid-template-columns:\s*72px\s*minmax\(0,\s*1fr\)[\s\S]*?align-items:\s*center[\s\S]*?min-height:\s*96px/u);
+  expect(styles).toMatch(/\.project-canvas-composer\s*\{[\s\S]*?z-index:\s*3[\s\S]*?overflow:\s*visible/u);
+  expect(styles).toMatch(/\.project-canvas-composer \.conversation-dock\s*\{[\s\S]*?grid-column:\s*2[\s\S]*?grid-row:\s*1[\s\S]*?align-self:\s*center[\s\S]*?padding:\s*12px 14px 9px 12px/u);
+  expect(styles).toMatch(/\.project-canvas-analysis-presence\s*\{[\s\S]*?width:\s*96px[\s\S]*?height:\s*96px[\s\S]*?grid-column:\s*1[\s\S]*?grid-row:\s*1[\s\S]*?justify-self:\s*center[\s\S]*?align-self:\s*center/u);
+  expect(styles).toMatch(/\.project-canvas-analysis-presence__visual\s*\{[\s\S]*?width:\s*96px[\s\S]*?height:\s*96px[\s\S]*?place-self:\s*center/u);
+  expect(styles).toMatch(/\.project-canvas-composer \.neural-presence\[data-compact='true'\]\s*\{[\s\S]*?width:\s*96px[\s\S]*?height:\s*96px[\s\S]*?animation:\s*none/u);
   expect(neuralStyles).toMatch(/\.neural-presence\[data-compact='true'\]\s*\{[\s\S]*?width:\s*208px/u);
   expect(styles).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.project-canvas-analysis-presence/u);
 });

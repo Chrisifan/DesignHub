@@ -102,12 +102,13 @@ const packagedMetadata: ProjectMetadataInput = {
 };
 
 for (const mode of ['streamed', 'in-memory'] as const) {
-  it(`restores editable designs and layout from a ${mode} package and persists edits after library reopen`, async () => {
+  it.each([undefined, 'reference'] as const)(`restores editable designs (kind=%s) and layout from a ${mode} package and persists edits after library reopen`, async (kind) => {
     const fixture = await createTemporaryProjectLibrary('designhub-package-editable-');
     let reopened: Awaited<ReturnType<typeof openProjectLibrary>> | undefined;
     try {
       const asset = managedAssetFixture();
-      const archive = createArchive({ ...asset, metadata: packagedMetadata });
+      const sourceDesign = { ...packagedDesign, ...(kind ? { kind } : {}) };
+      const archive = createArchive({ ...asset, metadata: { ...packagedMetadata, designs: [sourceDesign] } });
       const libraryId = fixture.workspace.library.libraryId;
       const store = createProjectStore(fixture.workspace);
       const archivePath = join(fixture.directory, 'editable.designhub.zip');
@@ -116,7 +117,7 @@ for (const mode of ['streamed', 'in-memory'] as const) {
         ? await importProjectPackageArchive(fixture.workspace, { libraryId, operationId: 'import-editable', archivePath })
         : await store.importProjectPackage({ libraryId, operationId: 'import-editable', archive });
       const identity = { libraryId, projectId: imported.projectId };
-      const importedDesign = { ...packagedDesign, projectId: imported.projectId };
+      const importedDesign = { ...sourceDesign, projectId: imported.projectId };
 
       expect(imported.projectId).not.toBe(sourceProjectId);
       await expect(store.listProjectDesigns(identity)).resolves.toEqual([importedDesign]);
@@ -139,16 +140,19 @@ for (const mode of ['streamed', 'in-memory'] as const) {
       await store.updateProjectMetadata({ ...identity, patch: { name: 'Edited imported project', brief: 'Edited brief' } });
       const appendedDesign: ProjectDesign = {
         id: 'appended-design', projectId: imported.projectId, assetId: packagedAssetId,
-        sourceTaskId: 'local-image-task', width: 1, height: 1, title: 'Appended design',
+        sourceTaskId: 'local-image-task', kind: 'reference', width: 1, height: 1, title: 'Appended design',
         createdAt: '2026-10-15T00:00:00.000Z',
       };
-      await store.addProjectDesigns({ ...identity, designs: [appendedDesign] });
       const editedLayout: ProjectCanvasLayout = {
         viewport: { zoom: 0.75, offsetX: 200, offsetY: -100 },
         nodes: { 'packaged-design': { x: 64, y: 96 }, 'appended-design': { x: 320, y: 96 } },
         selectedDesignIds: ['appended-design'],
       };
-      await store.saveProjectCanvasLayout({ ...identity, layout: editedLayout });
+      await store.addProjectDesigns({ ...identity, designs: [appendedDesign], canvasLayout: editedLayout });
+      await expect(store.loadProjectCanvasLayout(identity)).resolves.toEqual(editedLayout);
+      await expect(store.addProjectDesigns({ ...identity, designs: [{ ...appendedDesign, id: 'invalid-layout-design' }], canvasLayout: { ...editedLayout, nodes: { 'invalid-layout-design': { x: Number.NaN, y: 0 } } } })).rejects.toThrow();
+      await expect(store.listProjectDesigns(identity)).resolves.toEqual([importedDesign, appendedDesign]);
+      await expect(store.loadProjectCanvasLayout(identity)).resolves.toEqual(editedLayout);
       fixture.workspace.close();
       reopened = await openProjectLibrary(fixture.workspace.library.directory);
       const reopenedStore = createProjectStore(reopened);
@@ -170,6 +174,8 @@ for (const mode of ['streamed', 'in-memory'] as const) {
   it.each([
     { reference: 'design', managed: undefined },
     { reference: 'design', managed: false },
+    { reference: 'reference', managed: undefined },
+    { reference: 'reference', managed: false },
     { reference: 'cover', managed: undefined },
     { reference: 'cover', managed: false },
   ] as const)(`rejects a ${mode} package with a $reference asset outside the managed manifest (managed=$managed) without publication`, async ({ reference, managed }) => {
@@ -182,8 +188,8 @@ for (const mode of ['streamed', 'in-memory'] as const) {
         id: undeclaredAssetId, name: 'external.png', format: 'PNG', mimeType: 'image/png',
         contentHash: unreferencedContentHash, managed: false, storagePath: `assets/${unreferencedContentHash}`,
       };
-      const metadata: ProjectMetadataInput = reference === 'design'
-        ? { ...packagedMetadata, designs: [{ ...packagedDesign, assetId: undeclaredAssetId }] }
+      const metadata: ProjectMetadataInput = reference !== 'cover'
+        ? { ...packagedMetadata, designs: [{ ...packagedDesign, ...(reference === 'reference' ? { kind: 'reference' as const } : {}), assetId: undeclaredAssetId }] }
         : { ...packagedMetadata, coverAssetId: undeclaredAssetId };
       const archive = createArchive({
         ...asset,

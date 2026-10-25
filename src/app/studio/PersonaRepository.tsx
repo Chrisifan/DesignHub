@@ -4,7 +4,7 @@ import type { Locale } from '../i18n';
 import { DesignerProfileCard } from './DesignerProfileCard';
 import { PageToolbarSlot } from './PageToolbar';
 import { localize, type PersonaProfile } from './personas';
-import { EmptyState, Icon, IconButton, t } from './ui';
+import { Button, EmptyState, Icon, t } from './ui';
 
 /** User-facing filters intentionally omit the legacy status value. */
 export type PersonaStatusFilter = 'all' | Exclude<PersonaProfile['status'], 'built-in'>;
@@ -55,7 +55,8 @@ export const PersonaRepository = ({
     return profiles.filter((profile) => {
       const matchesStatus =
         statusFilter === 'all'
-        || profile.status === statusFilter;
+          ? profile.status !== 'archived'
+          : profile.status === statusFilter;
       const searchText = [
         localize(locale, profile.name),
         localize(locale, profile.signature),
@@ -101,7 +102,7 @@ export const PersonaRepository = ({
             aria-label={t(locale, '搜索档案', 'Search profiles')}
           />
         </label>
-        {onCreate && <IconButton name="plus" label={t(locale, '从作品集创建', 'Create from portfolio')} onClick={onCreate} />}
+        {onCreate && <Button variant="primary" icon="plus" onClick={onCreate}>{t(locale, '新建档案', 'New profile')}</Button>}
       </PageToolbarSlot>
       {filteredProfiles.length ? (
         <div className="persona-repository__list">

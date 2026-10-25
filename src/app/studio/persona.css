@@ -359,11 +359,11 @@
 .project-cover-picker__overlay .ui-button {
   min-height: 30px;
   padding: 0 11px;
-  border-color: color-mix(in srgb, white 30%, transparent);
-  background: color-mix(in srgb, var(--surface) 74%, transparent);
+  border-color: var(--glass-border);
+  background: var(--glass);
   box-shadow: 0 8px 24px color-mix(in srgb, black 18%, transparent);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: var(--glass-backdrop);
+  -webkit-backdrop-filter: var(--glass-backdrop);
 }
 
 .project-cover-picker__overlay > span {
@@ -373,15 +373,15 @@
   gap: 6px;
   overflow: hidden;
   padding: 6px 9px;
-  border: 1px solid color-mix(in srgb, white 24%, transparent);
+  border: 1px solid var(--glass-border);
   border-radius: var(--radius-ui);
-  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  background: var(--glass);
   color: var(--on-surface);
   font-size: 9px;
   text-overflow: ellipsis;
   white-space: nowrap;
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: var(--glass-backdrop);
+  -webkit-backdrop-filter: var(--glass-backdrop);
 }
 
 .project-cover-picker__error {

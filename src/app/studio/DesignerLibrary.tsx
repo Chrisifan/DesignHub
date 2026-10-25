@@ -219,7 +219,7 @@ export const DesignerLibrary = ({
 }: DesignerLibraryProps) => {
   const [profiles, setProfiles] = useState<PersonaProfile[]>(() => libraryId || !preview ? [] : initialProfiles);
   const [selectedId, setSelectedId] = useState(() => libraryId || !preview ? '' : initialProfiles[0]?.id ?? '');
-  const [defaultId, setDefaultId] = useState(() => libraryId || !preview ? '' : initialProfiles[0]?.id ?? '');
+  const [defaultId, setDefaultId] = useState(() => libraryId || !preview || initialProfiles[0]?.status === "archived" ? '' : initialProfiles[0]?.id ?? '');
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const isHydrating = useRef(Boolean(libraryId));
   const [query, setQuery] = useState("");
@@ -271,7 +271,7 @@ export const DesignerLibrary = ({
         if (!cancelled) {
           setProfiles(preview ? initialProfiles : []);
           setSelectedId(preview ? initialProfiles[0]?.id ?? '' : '');
-          setDefaultId(preview ? initialProfiles[0]?.id ?? '' : '');
+          setDefaultId(preview && initialProfiles[0]?.status !== "archived" ? initialProfiles[0]?.id ?? '' : '');
           setNewDraft(emptyDraft);
           setEditDrafts({});
           isHydrating.current = false;
@@ -291,7 +291,7 @@ export const DesignerLibrary = ({
       if (cancelled) return;
       const nextProfiles = mergeProfiles(next?.profiles);
       const nextDefaultId =
-        next?.defaultId && nextProfiles.some((profile) => profile.id === next.defaultId)
+        next?.defaultId && nextProfiles.some((profile) => profile.id === next.defaultId && profile.status !== "archived")
           ? next.defaultId
           : '';
       setProfiles(nextProfiles);
@@ -739,20 +739,27 @@ export const DesignerLibrary = ({
       setCreationError(t(locale, "设计师发布失败，请重试。", "Designer publishing failed; try again."));
     }
   };
+  const archiveSelected = () => {
+    if (readOnly || loading || loadFailed || !selected || selected.status === "archived") return;
+    const nextProfiles = profiles.map((profile) => profile.id === selected.id
+      ? { ...profile, status: "archived" as const }
+      : profile);
+    setProfiles(nextProfiles);
+    if (defaultId === selected.id) setDefaultId('');
+    onProfilesChange?.(nextProfiles);
+    notify(t(locale, "档案已归档", "Profile archived"));
+  };
   const deleteSelected = () => {
     if (readOnly || loading || loadFailed) return;
     if (!selected) return;
     if (selected.referenceCount > 0) {
-      const nextProfiles = profiles.map((profile) => profile.id === selected.id
-        ? { ...profile, status: "archived" as const }
-        : profile);
-      setProfiles(nextProfiles);
-      onProfilesChange?.(nextProfiles);
-      notify(t(locale, "档案已归档", "Profile archived"));
+      archiveSelected();
       return;
     }
     const nextProfiles = profiles.filter((profile) => profile.id !== selected.id);
+    const nextDefaultId = defaultId === selected.id ? '' : defaultId;
     setProfiles(nextProfiles);
+    setDefaultId(nextDefaultId);
     onProfilesChange?.(nextProfiles);
     setSelectedId(
       defaultId === selected.id
@@ -827,18 +834,19 @@ export const DesignerLibrary = ({
           <div className="persona-inspector__actions">
             <Button variant="primary" icon="settings" onClick={openEdit} disabled={readOnly || loading || loadFailed}>{t(locale, "编辑", "Edit")}</Button>
             <Button icon="plus" onClick={() => {
-              if (loading || loadFailed) return;
+              if (loading || loadFailed || selected.status === "archived") return;
               if (onUseForNew) {
                 setInspectorOpen(false);
                 onUseForNew(selected.id);
               }
               else notify(t(locale, "请从项目库新建", "Start a new design from Projects"));
-            }} disabled={loading || loadFailed}>{t(locale, "用于新建", "Use for new")}</Button>
+            }} disabled={loading || loadFailed || selected.status === "archived"}>{t(locale, "用于新建", "Use for new")}</Button>
             <Button icon="star" onClick={() => {
               if (readOnly || loading || loadFailed || !canBeDefault(selected)) return;
               setDefaultId(selectedId);
-              notify(t(locale, "已设为会话默认", "Set as session default"));
+              notify(t(locale, "已设为默认设计师", "Set as default designer"));
             }} disabled={readOnly || loading || loadFailed || selectedId === defaultId || !canBeDefault(selected)}>{selectedId === defaultId ? t(locale, "当前默认", "Current default") : t(locale, "设默认", "Set default")}</Button>
+            {selected.status !== "archived" && <Button icon="folder" onClick={archiveSelected} disabled={readOnly || loading || loadFailed}>{t(locale, "归档", "Archive")}</Button>}
             {selected.status === "archived" ? <Button icon="rotate-ccw" onClick={() => {
               if (readOnly || loading || loadFailed) return;
               const nextProfiles = profiles.map((profile) => profile.id === selected.id ? { ...profile, status: "published" as const } : profile);
@@ -856,7 +864,7 @@ export const DesignerLibrary = ({
           isDefault={selectedId === defaultId}
           readOnly={readOnly || loading || loadFailed}
           canSetDefault={canBeDefault(selected)}
-          canUseForNew={!loading && !loadFailed}
+          canUseForNew={!loading && !loadFailed && selected?.status !== "archived"}
           showActions={false}
         />
       </Drawer>

@@ -12,7 +12,7 @@ The nine canvas tools are background removal, background replacement, object rem
 
 ## Data contract
 
-- `ProjectMetadata` stores project properties, the brief, designer snapshot, `ProjectDesign[]`, and `canvasLayout`; the layout keeps viewport, node positions, and selected design identities.
+- `ProjectMetadata` stores project properties, the brief, designer snapshot, `ProjectDesign[]`, and `canvasLayout`; the layout keeps viewport, node positions, and selected design identities. `ProjectDesign.kind` is optional (`design` or `reference`), with missing values treated as `design` for legacy packages. Reference designs persist in the same collection, render below normal designs with reduced opacity, and do not participate in export, image tools, or conversation attachments.
 - Import, generation, and image-tool results append immutable `ProjectDesign` values with dimensions, position through layout, source task, and timestamps.
 - `DesignScene` is transient input for an image-tool request or single-image export and is never persisted as a document.
 - Removed document/revision schemas fail with `DOCUMENT_SCHEMA_REMOVED`; reads never rewrite the source.

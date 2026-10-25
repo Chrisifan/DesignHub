@@ -85,6 +85,7 @@ export const isDesignerLibraryState = (value: unknown): value is DesignerLibrary
     || !Array.isArray(value.profiles)
     || !value.profiles.every((profile) => isPersonaProfile(profile))
     || typeof value.defaultId !== 'string') return false;
+  if (value.defaultId && value.profiles.some((profile) => profile.id === value.defaultId && profile.status === 'archived')) return false;
   if (value.drafts === undefined) return true;
   if (!isRecord(value.drafts)) return false;
   const drafts = value.drafts;
@@ -116,7 +117,7 @@ export const normalizeDesignerState = (state: DesignerLibraryState): DesignerLib
     .map((profile) => profile.status === 'built-in'
       ? { ...profile, status: 'published' as const }
       : profile);
-  const defaultId = profiles.some((profile) => profile.id === cloned.defaultId)
+  const defaultId = profiles.some((profile) => profile.id === cloned.defaultId && profile.status !== 'archived')
     ? cloned.defaultId
     : '';
   return {

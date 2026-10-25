@@ -6,7 +6,7 @@ import { credentialDeleteChannel, credentialStatusChannel, credentialStoreChanne
 import { designerArtworkReadChannel, designerLoadChannel, designerSaveChannel } from './ipc/designers';
 import { assetImportChannel, assetListChannel, assetReadChannel } from './ipc/assets';
 import { taskListChannel } from './ipc/tasks';
-import { conversationSubmitChannel, conversationTestChannel, designGenerationSlotRetryChannel, designGenerationSubmitChannel, designerArtworkGenerationSubmitChannel, imageEditSubmitChannel, imageGenerationSubmitChannel, imageGenerationTestChannel, taskCancelChannel, taskRetryChannel } from './ipc/agent';
+import { conversationSubmitChannel, conversationTestChannel, designGenerationSlotRetryChannel, designGenerationSubmitChannel, designerArtworkGenerationSubmitChannel, imageEditSubmitChannel, imageGenerationSubmitChannel, imageGenerationTestChannel, taskCancelChannel, taskRetryChannel, watermarkDetectionChannel } from './ipc/agent';
 import { portfolioDiscardChannel, portfolioInspectChannel, portfolioSelectChannel } from './ipc/portfolio';
 import { exportProjectDesignChannel } from './ipc/export';
 import { diagnosticsExportChannel } from './ipc/diagnostics';
@@ -72,6 +72,7 @@ const api: DesktopApi = {
   testImageGeneration: (input) => ipcRenderer.invoke(imageGenerationTestChannel, input),
   submitDesignerArtworkGeneration: (input) => ipcRenderer.invoke(designerArtworkGenerationSubmitChannel, input),
   submitImageEdit: (input) => ipcRenderer.invoke(imageEditSubmitChannel, input),
+  detectWatermarks: (input) => ipcRenderer.invoke(watermarkDetectionChannel, input),
   cancelTask: (libraryId, taskId) => ipcRenderer.invoke(taskCancelChannel, { libraryId, taskId }),
   retryTask: (libraryId, taskId) => ipcRenderer.invoke(taskRetryChannel, { libraryId, taskId }),
   exportProjectDesign: (input) => ipcRenderer.invoke(exportProjectDesignChannel, input),

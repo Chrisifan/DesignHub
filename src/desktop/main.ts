@@ -23,6 +23,7 @@ import { loadTaskState } from './storage/task-store';
 import { type AgentTaskService } from '../features/agent/task-service';
 import { generatedImageBytes } from './generated-image-bytes';
 import { appendImageResponseLog } from './image-generation-log';
+import { appendProviderRequestLog } from './provider-request-log';
 import { bindAgentTaskService } from './ipc/agent';
 import { registerAgentHandlers } from './ipc/register-agent';
 import { createPortfolioSourceInspector } from './portfolio-source-inspector';
@@ -76,6 +77,11 @@ const portfolioSourceInspector = createPortfolioSourceInspector();
 const providerConfigPath = (): string => join(app.getPath('userData'), 'provider-connections.json');
 const imageGenerationLogDirectory = (): string => join(app.getPath('userData'), 'logs');
 const logImageResponse = (record: import('../features/providers/adapter').ImageResponseLog): Promise<void> => appendImageResponseLog(
+  imageGenerationLogDirectory(),
+  record,
+  { append: appendFile, makeDirectory: mkdir },
+);
+const logProviderRequest = (record: import('../features/providers/adapter').ProviderRequestLog): Promise<void> => appendProviderRequestLog(
   imageGenerationLogDirectory(),
   record,
   { append: appendFile, makeDirectory: mkdir },
@@ -175,6 +181,7 @@ const getAgentTaskService = (): Promise<AgentTaskService> => {
     providerConfigPath: providerConfigPath(),
     generatedImageBytes: loadGeneratedImageBytes,
     onImageResponse: logImageResponse,
+    onProviderRequest: logProviderRequest,
   }).then(bindAgentTaskService);
   return taskServicePromise;
 };
@@ -391,6 +398,14 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     submitImageEdit: async (_workspace, imageInput) => {
       const service = await getAgentTaskService();
       return service.submitImageEdit(imageInput);
+    },
+    detectWatermarks: async (workspace, detectionInput) => {
+      const metadata = await createProjectStore(workspace).getProjectMetadata(detectionInput.projectId);
+      if (!metadata || metadata.workspaceId !== detectionInput.libraryId) throw new Error('PROJECT_NOT_FOUND');
+      const assets = await createAssetStore(workspace).listAssets({ libraryId: detectionInput.libraryId, projectId: detectionInput.projectId, includeContextAssets: true });
+      if (!assets.some((asset) => asset.id === detectionInput.sourceAssetId)) throw new Error('SOURCE_ASSET_MISSING');
+      const service = await getAgentTaskService();
+      return service.detectWatermarks(detectionInput);
     },
     cancelTask: async (_workspace, taskId) => {
       const service = await getAgentTaskService();

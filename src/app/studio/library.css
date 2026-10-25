@@ -3800,9 +3800,10 @@
 }
 
 .image-tools-job-row.studio-home-project-row.is-selected {
-  background: color-mix(in srgb, var(--surface-container-high) 72%, transparent);
+  background: var(--glass);
   box-shadow: inset 2px 0 0 var(--primary);
-  backdrop-filter: blur(12px) saturate(125%);
+  -webkit-backdrop-filter: var(--glass-backdrop);
+  backdrop-filter: var(--glass-backdrop);
 }
 
 .image-tools-job-row .studio-home-project-row__cover {
@@ -3900,7 +3901,7 @@
 .image-tools-job-detail__overview .image-tools-job-summary > div {
   min-height: 30px;
   padding: 0 9px;
-  background: color-mix(in srgb, var(--shell-glass) 72%, transparent);
+  background: var(--glass);
   -webkit-backdrop-filter: var(--shell-backdrop);
   backdrop-filter: var(--shell-backdrop);
 }
@@ -3966,7 +3967,7 @@
   padding: 3px;
   border: 1px solid var(--shell-glass-border);
   border-radius: var(--radius-ui);
-  background: color-mix(in srgb, var(--shell-glass) 76%, transparent);
+  background: var(--glass);
   -webkit-backdrop-filter: var(--shell-backdrop);
   backdrop-filter: var(--shell-backdrop);
 }

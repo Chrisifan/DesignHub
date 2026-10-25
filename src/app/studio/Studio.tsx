@@ -8,7 +8,7 @@ import { PageToolbarHost, PageToolbarProvider } from './PageToolbar';
 import { ProjectCanvas } from './ProjectCanvas';
 import { StudioHome } from './StudioHome';
 import { StudioUserMenu } from './StudioUserMenu';
-import { DesignerLibrary } from './DesignerLibrary';
+import { buildAssetCanvasAction, type AssetCanvasActionMode } from './asset-canvas-action';
 import { createAutomaticProjectName } from './auto-project-name';
 import { localize, type PersonaProfile } from './personas';
 import { legacySeededDesignerIds } from '../../features/designers/persistence';
@@ -25,7 +25,7 @@ import {
   t,
 } from './ui';
 import type { HomeConversationRequest, NewDesignDraft, Project, StudioSurface, Theme, View } from './types';
-import type { ProjectMetadata, ProjectMetadataPatch } from '../../features/projects/metadata';
+import type { ProjectCanvasLayout, ProjectMetadata, ProjectMetadataPatch } from '../../features/projects/metadata';
 import type { ImageTool, ToolParams } from '../../features/image-tools/target';
 import { selectConfiguredConnection } from '../../features/providers/connection';
 import { getProviderProfileStatus } from '../../features/providers/status';
@@ -37,6 +37,7 @@ import '../styles/studio.css';
 
 const navigation: { view: View; icon: string; zh: string; en: string }[] = [
   { view: 'projects', icon: 'layout-grid', zh: '项目库', en: 'Projects' },
+  { view: 'designers', icon: 'users', zh: '设计师', en: 'Designers' },
   { view: 'assets', icon: 'image', zh: '素材库', en: 'Assets' },
   { view: 'connections', icon: 'plug', zh: '模型连接', en: 'Connections' },
   { view: 'tasks', icon: 'clock', zh: '模型任务', en: 'Model tasks' },
@@ -139,7 +140,9 @@ export const Studio = ({
   const [selected, setSelected] = useState<Project | null>(null);
   const [connectionsDialogOpen, setConnectionsDialogOpen] = useState(false);
   const [providerRefreshKey, setProviderRefreshKey] = useState(0);
-  const [designerCreateRequestId, setDesignerCreateRequestId] = useState(0);
+  const [lastProjectId, setLastProjectId] = useState<string>();
+  const [focusDesignId, setFocusDesignId] = useState<string>();
+  const assetActionInFlightRef = useRef(false);
   const [notice, setNotice] = useState('');
   const [newProjectDrawerOpen, setNewProjectDrawerOpen] = useState(false);
   const [draft, setDraft] = useState<NewDesignDraft>({
@@ -198,6 +201,8 @@ export const Studio = ({
       }).catch(() => { if (!cancelled) { setProjects([]); setProjectsLoadFailed(true); } });
     }
     setSelected(null);
+    setLastProjectId(undefined);
+    setFocusDesignId(undefined);
     setNewProjectDrawerOpen(false);
     setView('projects');
     setSurface('projects');
@@ -278,8 +283,15 @@ export const Studio = ({
     }
   };
   const navigate = (next: View) => {
+    if (selected) setLastProjectId(selected.id);
     if (next === 'designers') {
-      setDesignerCreateRequestId((current) => current + 1);
+      const currentIndex = viewOrder.indexOf(view);
+      const nextIndex = viewOrder.indexOf(next);
+      setTransitionDirection(nextIndex >= currentIndex ? 'forward' : 'backward');
+      setView(next);
+      setSurface(next);
+      setSelected(null);
+      if (workspace?.openMode === 'read-only') notify(t(locale, '当前工作区为只读模式，无法创建设计师档案。', 'This workspace is read-only; designer profiles cannot be created.'));
       return;
     }
     if (next === 'connections') {
@@ -294,17 +306,54 @@ export const Studio = ({
     setSelected(null);
     if (next === 'projects') void refreshProjectList();
   };
-  const routeAssetAction = (input: { assetId: string; mode: 'place' | 'reference' | 'replace'; projectId?: string }): void => {
-    const project = projects.find((entry) => entry.id === input.projectId) ?? projects[0];
-    if (!project) {
-      notify(t(locale, '请先创建项目', 'Create a project first'));
+  const routeAssetAction = async (input: { assetId: string; mode: AssetCanvasActionMode; projectId?: string }): Promise<void> => {
+    if (assetActionInFlightRef.current) return;
+    const targetProjectId = input.projectId ?? lastProjectId;
+    const project = targetProjectId ? projects.find((entry) => entry.id === targetProjectId) : projects[0];
+    if (!project) { notify(t(locale, '请先创建项目', 'Create a project first')); return; }
+    if (!workspace || workspace.openMode !== 'writable') {
+      notify(t(locale, '当前工作区只读，无法修改画布。', 'The current workspace is read-only; the canvas cannot be changed.'));
       return;
     }
-    setSelected(project);
-    setTransitionDirection('forward');
-    setSurface('projects');
-    setView('projects');
-    notify(t(locale, input.mode === 'replace' ? '已准备替换图像' : input.mode === 'reference' ? '已准备参考图层' : '已准备放入画布', input.mode === 'replace' ? 'Ready to replace the selected image' : input.mode === 'reference' ? 'Ready to add a reference layer' : 'Ready to place on canvas'));
+    const libraryId = workspace.libraryId;
+    const isCurrentWorkspace = () => activeWorkspaceRef.current?.libraryId === libraryId;
+    assetActionInFlightRef.current = true;
+    try {
+      const api = getDesktopApi();
+      const assets = await api.listAssets?.({ libraryId, projectId: project.id });
+      const asset = assets?.find((candidate) => candidate.id === input.assetId);
+      if (!isCurrentWorkspace()) return;
+      if (!asset) throw new Error('ASSET_UNAVAILABLE');
+      const latest = api.getProjectMetadata ? await api.getProjectMetadata(libraryId, project.id) : project;
+      if (!isCurrentWorkspace()) return;
+      if (!latest) throw new Error('PROJECT_NOT_FOUND');
+      // Selection is updated immediately in Studio, before the debounced layout write.
+      const change = buildAssetCanvasAction({ projectId: project.id, designs: latest.designs ?? [], canvasLayout: project.canvasLayout ?? latest.canvasLayout, asset, mode: input.mode, newId: `design-${crypto.randomUUID()}`, now: new Date().toISOString() });
+      let nextProject: Project;
+      if (input.mode === 'replace') {
+        const metadata = await api.updateProjectMetadata?.({ libraryId, projectId: project.id, patch: { designs: change.designs, canvasLayout: change.canvasLayout } });
+        if (!metadata) throw new Error('CANVAS_SAVE_FAILED');
+        nextProject = mergeProjectMetadata(project, metadata);
+      } else {
+        const designs = await api.addProjectDesigns?.({ libraryId, projectId: project.id, designs: [change.designs.at(-1)!], canvasLayout: change.canvasLayout });
+        if (!designs) throw new Error('CANVAS_SAVE_FAILED');
+        nextProject = { ...project, designs, canvasLayout: change.canvasLayout };
+      }
+      if (!isCurrentWorkspace()) return;
+      setProjects((current) => current.map((entry) => entry.id === project.id ? nextProject : entry));
+      setSelected(nextProject);
+      setLastProjectId(project.id);
+      setFocusDesignId(input.mode === 'replace' ? undefined : change.designId);
+      setTransitionDirection('forward'); setSurface('projects'); setView('projects');
+      notify(t(locale, input.mode === 'replace' ? '图像已替换' : input.mode === 'reference' ? '参考图层已添加' : '素材已放入画布', input.mode === 'replace' ? 'Image replaced' : input.mode === 'reference' ? 'Reference layer added' : 'Asset placed on canvas'));
+    } catch (error) {
+      if (!isCurrentWorkspace()) return;
+      const code = error instanceof Error ? error.message : '';
+      notify(code === 'SELECT_ONE_IMAGE'
+        ? t(locale, '请先在画布中选中一张图像。', 'Select one image on the canvas first.')
+        : code === 'ASSET_UNAVAILABLE' ? t(locale, '素材不可用，请刷新素材库。', 'The asset is unavailable; refresh the asset library.')
+          : t(locale, '画布更新失败，请重试。', 'Canvas update failed; try again.'));
+    } finally { assetActionInFlightRef.current = false; }
   };
   const notify = (message: string) => setNotice(message);
   const updateProject = async (patch: ProjectMetadataPatch): Promise<ProjectMetadata | null> => {
@@ -641,7 +690,7 @@ export const Studio = ({
       return null;
     }
   };
-  const submitProjectImageTask = async (project: Project, input: { tool: ImageTool; prompt: string; params: ToolParams; baseRevisionId: string | null; targetLayerId?: string; region?: { x: number; y: number; width: number; height: number }; beforeScene?: import('../../features/canvas/scene').DesignScene }): Promise<import('../../features/tasks/state').TaskRecord | null> => {
+  const submitProjectImageTask = async (project: Project, input: { tool: ImageTool; prompt: string; params: ToolParams; baseRevisionId: string | null; targetLayerId?: string; region?: { x: number; y: number; width: number; height: number }; regions?: Array<{ x: number; y: number; width: number; height: number }>; commitToCanvas?: boolean; beforeScene?: import('../../features/canvas/scene').DesignScene }): Promise<import('../../features/tasks/state').TaskRecord | null> => {
     if (!workspace || workspace.openMode !== 'writable' || !project.libraryId) {
       notify(t(locale, '请先打开可写工作区。', 'Open a writable workspace first.'));
       return null;
@@ -691,9 +740,10 @@ export const Studio = ({
       } satisfies Record<ImageTool, string>)[input.tool];
       const editingModel = requiredConnection ? providerConfigs?.[requiredConnection as keyof ProviderConfigMap]?.image.models['image-editing'] : undefined;
       let maskAssetId: string | undefined;
-      if (input.region && (input.tool === 'remove-object' || input.tool === 'inpaint' || input.tool === 'remove-watermark')) {
+      const maskRegions = input.regions?.length ? input.regions : input.region ? [input.region] : [];
+      if (maskRegions.length > 0 && (input.tool === 'remove-object' || input.tool === 'inpaint' || input.tool === 'remove-watermark')) {
         if (!scene || !api.importAssets) throw new Error('MASK_PERSISTENCE_UNAVAILABLE');
-        const mask = rasterizeMask({ width: Math.round(scene.width), height: Math.round(scene.height), shapes: [{ kind: 'rectangle', region: input.region }] });
+        const mask = rasterizeMask({ width: Math.round(scene.width), height: Math.round(scene.height), shapes: maskRegions.map((region) => ({ kind: 'rectangle' as const, region })) });
         const imported = await api.importAssets({ libraryId: workspace.libraryId, projectId: project.id, items: [{ name: `mask-${crypto.randomUUID()}.png`, mimeType: mask.mimeType, data: mask.bytes, metadata: { purpose: 'image-tool-mask', tool: input.tool } }] });
         const saved = imported?.find((result): result is Extract<typeof result, { status: 'success' }> => result.status === 'success');
         if (!saved) throw new Error('MASK_PERSISTENCE_FAILED');
@@ -715,7 +765,7 @@ export const Studio = ({
         toolParams: input.params,
         ...(input.region ? { region: input.region } : {}),
         ...(maskAssetId ? { maskAssetId } : {}),
-        projectDesign: {
+        ...(input.commitToCanvas === false ? {} : { projectDesign: {
           sourceTaskId: sourceDesign?.sourceTaskId ?? `image-tool-${imageLayer.id}`,
           ...(sourceDesign?.sourceConversationTaskId ? { sourceConversationTaskId: sourceDesign.sourceConversationTaskId } : {}),
           width: resultWidth,
@@ -723,7 +773,7 @@ export const Studio = ({
           title: locale === 'zh-CN'
             ? `${sourceDesign?.title ?? t(locale, '图片', 'Image')}（${toolLabel}）`
             : `${sourceDesign?.title ?? t(locale, '图片', 'Image')} (${toolLabel})`,
-        },
+        } }),
       });
       if (!task) {
         notify(t(locale, '图像任务未能提交。', 'The image task could not be submitted.'));
@@ -829,6 +879,11 @@ export const Studio = ({
               <ProjectCanvas
                 locale={locale}
                 project={selected}
+                focusDesignId={focusDesignId}
+                onCanvasLayoutChange={(canvasLayout: ProjectCanvasLayout) => {
+                  setProjects((current) => current.map((project) => project.id === selected.id ? { ...project, canvasLayout } : project));
+                  setSelected((current) => current?.id === selected.id ? { ...current, canvasLayout } : current);
+                }}
                 libraryId={workspace?.libraryId}
                 readOnly={workspace?.openMode !== 'writable'}
                 conversationConnected={conversationConnected}
@@ -845,6 +900,19 @@ export const Studio = ({
                 onGenerationRatioChange={(generationRatio) => { void updateProject({ generationRatio }); }}
                 notify={notify}
                 onSubmitImageTask={(input) => submitProjectImageTask(selected, input)}
+                onDetectWatermarks={async ({ sourceAssetId }) => {
+                  if (!workspace || !conversationConnectionId) throw new Error('VISION_CONNECTION_REQUIRED');
+                  const model = providerConfigs?.[conversationConnectionId as keyof ProviderConfigMap]?.conversation.models['vision-analysis'];
+                  const regions = await getDesktopApi().detectWatermarks?.({
+                    libraryId: workspace.libraryId,
+                    projectId: selected.id,
+                    sourceAssetId,
+                    connectionId: conversationConnectionId,
+                    ...(model ? { model } : {}),
+                  });
+                  if (!regions) throw new Error('WATERMARK_DETECTION_UNAVAILABLE');
+                  return regions;
+                }}
               onBack={() => { setTransitionDirection('backward'); setSelected(null); void refreshProjectList(); }}
                 onRename={() => { setProjectNameDraft(selected.name); setProjectDialog('rename'); }}
                 onDuplicate={() => { void duplicateSelected(); }}
@@ -867,12 +935,12 @@ export const Studio = ({
                   locale={locale}
                   view={item.view as Exclude<View, 'projects'>}
                   libraryId={workspace?.libraryId}
-                  projectId={selected?.id ?? projects[0]?.id}
+                  projectId={selected?.id ?? lastProjectId ?? projects[0]?.id}
                   readOnly={workspace?.openMode === 'read-only'}
                   notify={notify}
                   navigate={navigate}
                   onUseForNew={(personaId) => openNewDesign(personaId)}
-                  onAssetAction={routeAssetAction}
+                  onAssetAction={(input) => { void routeAssetAction(input); }}
                   theme={theme}
                   onThemeChange={onThemeChange}
                   onLocaleChange={onLocaleChange}
@@ -887,27 +955,11 @@ export const Studio = ({
                     setConnectionsDialogOpen(false);
                     setProviderRefreshKey((current) => current + 1);
                   }}
-                  designerCreateRequestId={designerCreateRequestId}
                   onDesignerProfilesChange={setDesignerOptions}
                 />
               </div>
             ))}
-          <DesignerLibrary
-            locale={locale}
-            notify={notify}
-            onUseForNew={(personaId) => openNewDesign(personaId)}
-            libraryId={workspace?.libraryId}
-            preview={!workspace}
-            initialProfiles={initialDesignerOptions}
-            readOnly={workspace?.openMode === 'read-only'}
-            toolbarActive={false}
-            createRequestId={designerCreateRequestId}
-            onProfilesChange={setDesignerOptions}
-            onCreateUnavailable={(reason) => notify(reason === 'read-only'
-              ? t(locale, '当前工作区为只读模式，无法创建设计师档案。', 'This workspace is read-only; designer profiles cannot be created.')
-              : t(locale, '设计师档案读取失败，请重新打开应用后重试。', 'Designer profiles could not be loaded. Reload the app and try again.'))}
-            showLibrary={false}
-          />
+
         </div>
         </PageToolbarProvider>
         </div>

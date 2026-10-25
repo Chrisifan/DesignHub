@@ -1278,6 +1278,58 @@ describe('ProjectCanvas design references', () => {
     expect(screen.queryByRole('button', { name: '打开主海报' })).not.toBeInTheDocument();
   });
 
+  it('loads existing background assets and imports a selected background image', async () => {
+    const design: ProjectDesign = {
+      id: 'design-background-source', projectId: 'project-1', assetId: 'asset-source', sourceTaskId: 'generation-1',
+      width: 800, height: 600, title: '背景来源测试', createdAt: '2026-10-10T00:00:00.000Z',
+    };
+    const existingAsset = { id: 'asset-existing-background', name: '已有背景', format: 'PNG' as const, mimeType: 'image/png', contentHash: 'a'.repeat(64), managed: true };
+    const importedAsset = { id: 'asset-imported-background', name: '新背景.png', format: 'PNG' as const, mimeType: 'image/png', contentHash: 'b'.repeat(64), managed: true };
+    const importAssets = vi.fn(async () => [{ status: 'success' as const, asset: importedAsset }]);
+    window.designhub = {
+      listProjectDesigns: vi.fn(async () => [design]),
+      loadProjectCanvasLayout: vi.fn(async () => null),
+      listTasks: vi.fn(async () => []),
+      listAssets: vi.fn(async () => [existingAsset]),
+      importAssets,
+    };
+    render(
+      <ProjectCanvas
+        locale="zh-CN"
+        project={{ id: 'project-1', libraryId: 'workspace-1', name: '海报项目', enName: 'Poster', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [design] }}
+        libraryId="workspace-1"
+        readOnly={false}
+        conversationConnected
+        designer={null}
+        notify={vi.fn()}
+        onBack={vi.fn()}
+        onConnections={vi.fn()}
+        onSubmitImageTask={vi.fn(async () => undefined)}
+        onSubmitConversation={vi.fn(async () => null)}
+        onSubmitDesignGeneration={vi.fn(async () => null)}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: '设计稿 背景来源测试' }));
+    fireEvent.click(screen.getByRole('button', { name: '替换背景' }));
+    const dialog = screen.getByRole('dialog', { name: '替换背景' });
+    fireEvent.click(within(dialog).getByRole('combobox', { name: '背景来源' }));
+    fireEvent.click(screen.getByRole('option', { name: '素材' }));
+    await waitFor(() => expect(screen.getByRole('option', { name: '已有背景' })).toBeInTheDocument());
+    fireEvent.click(within(dialog).getByRole('combobox', { name: '背景素材' }));
+    fireEvent.click(screen.getByRole('option', { name: '已有背景' }));
+    expect(within(dialog).getByRole('combobox', { name: '背景素材' })).toHaveAttribute('aria-valuetext', '已有背景');
+
+    const file = new File(['background'], '新背景.png', { type: 'image/png' });
+    fireEvent.change(within(dialog).getByLabelText('选择图片'), { target: { files: [file] } });
+    await waitFor(() => expect(importAssets).toHaveBeenCalledWith(expect.objectContaining({
+      libraryId: 'workspace-1',
+      projectId: 'project-1',
+      items: [expect.objectContaining({ name: '新背景.png', mimeType: 'image/png' })],
+    })));
+    await waitFor(() => expect(within(dialog).getByRole('combobox', { name: '背景素材' })).toHaveAttribute('aria-valuetext', '新背景.png'));
+  });
+
   it('disables design generation while visual clarification is required', async () => {
     const analysis: TaskRecord = {
       ...conversation({ id: 'analysis-clarification', createdAt: '2026-09-29T10:00:00.000Z' }),
@@ -1459,7 +1511,7 @@ describe('ProjectCanvas design references', () => {
       />,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: /分析历史/u }));
+    fireEvent.click(within(await screen.findByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u }));
     fireEvent.click(screen.getByRole('button', { name: /第一轮分析/u }));
 
     expect(screen.getByRole('button', { name: '设计稿 方案一' })).toHaveAttribute('aria-pressed', 'true');
@@ -1497,7 +1549,7 @@ describe('ProjectCanvas design references', () => {
       />,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: /分析历史/u }));
+    fireEvent.click(within(await screen.findByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u }));
     fireEvent.click(screen.getByRole('button', { name: /第一轮分析/u }));
     fireEvent.click(screen.getByRole('button', { name: '导出所选设计稿' }));
 
@@ -1553,7 +1605,8 @@ describe('ProjectCanvas design references', () => {
       { ...conversation({ id: 'analysis-3', createdAt: '2026-09-21T12:00:00.000Z', requestText: '第三轮分析', state: 'failed' }), source: { kind: 'project', id: 'project-1' } },
     ];
     renderProjectCanvasWithTasks(tasks);
-    fireEvent.click(await screen.findByRole('button', { name: /分析历史/u }));
+    const history = await screen.findByLabelText('分析历史列表');
+    fireEvent.click(within(history).getByRole('button', { name: /分析历史/u }));
 
     expect(document.querySelector('.project-canvas-analysis-history__list')).toHaveClass('project-canvas-analysis-history__list-enter');
     expect(screen.getByTestId('analysis-status-completed')).toBeInTheDocument();
@@ -1564,27 +1617,38 @@ describe('ProjectCanvas design references', () => {
     expect(screen.getByRole('button', { name: /第二轮分析/u })).toBeVisible();
   });
 
-  it('renders collapsed history as a neural presence and opens history from it', async () => {
+  it('keeps history collapsed in its panel and fuses the neural presence with the conversation dock', async () => {
     const tasks: TaskRecord[] = [
       { ...conversation({ id: 'analysis-1', createdAt: '2026-09-21T10:00:00.000Z', requestText: '第一轮分析' }), source: { kind: 'project', id: 'project-1' }, result: { text: '第一轮结果' } },
       { ...conversation({ id: 'analysis-2', createdAt: '2026-09-21T11:00:00.000Z', requestText: '第二轮分析' }), source: { kind: 'project', id: 'project-1' }, result: { text: '第二轮结果' } },
     ];
     renderProjectCanvasWithTasks(tasks);
 
-    const presence = await screen.findByRole('button', { name: '打开分析历史' });
-    expect(presence).toBeInTheDocument();
-    fireEvent.click(presence);
-    expect(screen.getByLabelText('分析历史列表')).toHaveClass('is-open');
+    const history = await screen.findByLabelText('分析历史列表');
+    const historyTrigger = within(history).getByRole('button', { name: /分析历史/u });
+    expect(historyTrigger).toHaveAttribute('aria-expanded', 'false');
+    expect(within(history).queryByRole('button', { name: /第一轮分析/u })).not.toBeInTheDocument();
+
+    const composer = document.querySelector('.project-canvas-composer')!;
+    expect(composer.querySelector('.conversation-dock')).toBeInTheDocument();
+    expect(composer.querySelector('[data-testid="project-canvas-analysis-presence"]')).toBeInTheDocument();
+    const presence = composer.querySelector('[data-testid="project-canvas-analysis-presence"]')!;
+    expect(presence.querySelector('[data-testid="neural-presence"]')).toHaveAttribute('data-connected', 'true');
+    fireEvent.click(historyTrigger);
+
+    expect(history).toHaveClass('is-open');
+    expect(within(history).getByRole('button', { name: /第一轮分析/u })).toBeVisible();
     expect(screen.getByTestId('project-canvas')).toHaveAttribute('data-analysis-dock-view', 'history');
-    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveClass('is-hidden');
-    expect(screen.getByRole('button', { name: /第一轮分析/u })).toBeVisible();
+    fireEvent.click(historyTrigger);
+    expect(historyTrigger).toHaveAttribute('aria-expanded', 'false');
+    expect(within(history).queryByRole('button', { name: /第一轮分析/u })).not.toBeInTheDocument();
   });
 
   it('shows an idle neural presence before the first analysis', async () => {
     renderProjectCanvasWithTasks([]);
 
-    const presence = await screen.findByRole('button', { name: '神经簇智体待命' });
-    expect(presence).toBeDisabled();
+    const presence = await screen.findByRole('status', { name: '神经簇智体待命' });
+    expect(presence).toBeVisible();
     expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'idle');
     expect(screen.getByTestId('project-canvas')).toHaveAttribute('data-analysis-dock-view', 'presence');
     expect(screen.queryByLabelText('分析历史列表')).not.toBeInTheDocument();
@@ -1594,25 +1658,26 @@ describe('ProjectCanvas design references', () => {
     const analysis = { ...conversation({ id: 'analysis-1', createdAt: '2026-09-21T10:00:00.000Z', requestText: '第一轮分析' }), source: { kind: 'project' as const, id: 'project-1' }, result: { text: '第一轮结果' } };
     renderProjectCanvasWithTasks([analysis]);
 
-    fireEvent.click(await screen.findByRole('button', { name: /打开分析历史/u }));
+    fireEvent.click(within(await screen.findByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u }));
 
     expect(screen.getByRole('complementary', { name: '设计分析' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /第一轮分析/u })).toBeVisible();
   });
 
-  it('closes history before entering thinking and hides the progress analysis panel', async () => {
+  it('keeps history independent while entering thinking and hides the progress analysis panel', async () => {
     const running = { ...conversation({ id: 'analysis-running', createdAt: '2026-09-21T12:00:00.000Z', requestText: '新需求', state: 'running' }), source: { kind: 'project' as const, id: 'project-1' } };
     const submitConversation = vi.fn(async () => running);
     renderProjectCanvasWithTasks([
       { ...conversation({ id: 'analysis-1', createdAt: '2026-09-21T10:00:00.000Z' }), source: { kind: 'project' as const, id: 'project-1' }, result: { text: '第一轮结果' } },
     ], submitConversation);
 
-    fireEvent.click(await screen.findByRole('button', { name: /打开分析历史/u }));
+    fireEvent.click(within(await screen.findByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u }));
     fireEvent.change(screen.getByLabelText('设计需求'), { target: { value: '新需求' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
 
     expect(submitConversation).toHaveBeenCalledOnce();
-    expect(screen.queryByLabelText('分析历史列表')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('分析历史列表')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u })).toHaveAttribute('aria-expanded', 'false');
     expect(await screen.findByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'thinking');
     expect(screen.queryByRole('complementary', { name: '设计分析' })).not.toBeInTheDocument();
   });
@@ -1730,30 +1795,50 @@ describe('ProjectCanvas design references', () => {
     expect(panel).toHaveClass('project-canvas-analysis-panel--enter-from-presence');
 
     fireEvent.click(screen.getByRole('button', { name: '画布空白' }));
-    fireEvent.click(screen.getByRole('button', { name: '打开分析历史' }));
+    fireEvent.click(within(screen.getByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u }));
     fireEvent.click(screen.getByRole('button', { name: /analysis-running/u }));
     const reopenedPanel = document.querySelector('.project-canvas-analysis-panel');
     expect(reopenedPanel).toHaveClass('project-canvas-analysis-panel--expanded');
     expect(reopenedPanel).not.toHaveClass('project-canvas-analysis-panel--enter-from-presence');
   });
 
-  it('returns to the neural presence on canvas background and opens history when clicked', async () => {
+  it('keeps the neural presence independent from the history panel on canvas background', async () => {
     const analysis = { ...conversation({ id: 'analysis-1', createdAt: '2026-09-21T10:00:00.000Z', requestText: '第一轮分析' }), source: { kind: 'project' as const, id: 'project-1' }, result: { text: '第一轮结果' } };
     renderProjectCanvasWithTasks([analysis]);
 
     fireEvent.click(await screen.findByRole('button', { name: '画布空白' }));
     expect(document.querySelector('.project-canvas-analysis-panel')).not.toBeInTheDocument();
-    const presence = screen.getByRole('button', { name: '打开分析历史' });
+    const presence = screen.getByRole('status', { name: '神经簇智体待命' });
     expect(presence).toBeInTheDocument();
 
-    fireEvent.click(presence);
+    fireEvent.click(within(screen.getByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u }));
     expect(screen.getByLabelText('分析历史列表')).toHaveClass('is-open');
     expect(screen.getByRole('button', { name: /第一轮分析/u })).toBeVisible();
 
-    fireEvent.click(screen.getByRole('button', { name: /分析历史/u }));
+    fireEvent.click(within(screen.getByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u }));
     expect(screen.getByTestId('project-canvas')).toHaveAttribute('data-analysis-dock-view', 'presence');
     expect(screen.getByTestId('project-canvas-analysis-presence')).not.toHaveClass('is-hidden');
     expect(screen.getByTestId('project-canvas-analysis-presence')).toBeVisible();
-    expect(screen.getByRole('button', { name: '打开分析历史' })).not.toHaveFocus();
+    expect(presence).not.toHaveFocus();
   });
+});
+
+it('syncs reference selection, blocks design operations and removes only its canvas record', async () => {
+  const reference: ProjectDesign = { id: 'reference', kind: 'reference', assetId: 'asset', sourceTaskId: 'task', title: 'Reference', width: 400, height: 300, createdAt: '2026-10-21T00:00:00Z' };
+  const onCanvasLayoutChange = vi.fn();
+  const onDesignsChange = vi.fn();
+  const updateProjectMetadata = vi.fn(async ({ patch }) => ({ projectId: 'project', workspaceId: 'workspace', name: 'Test', archived: false, createdAt: reference.createdAt, updatedAt: reference.createdAt, ...patch }));
+  const readAsset = vi.fn();
+  window.designhub = { updateProjectMetadata, readAsset };
+  render(<ProjectCanvas locale="zh-CN" project={{ id: 'project', name: 'Test', enName: 'Test', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [reference] }} libraryId="workspace" readOnly={false} conversationConnected={false} designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onCanvasLayoutChange={onCanvasLayoutChange} onDesignsChange={onDesignsChange} onSubmitConversation={vi.fn(async () => null)} onSubmitDesignGeneration={vi.fn(async () => null)} />);
+  fireEvent.click(screen.getByRole('button', { name: '设计稿 Reference' }));
+  expect(onCanvasLayoutChange).toHaveBeenLastCalledWith(expect.objectContaining({ selectedDesignIds: ['reference'] }));
+  expect(screen.getByRole('button', { name: '导出所选设计稿' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '去除背景' })).toBeDisabled();
+  fireEvent.doubleClick(screen.getByRole('button', { name: '设计稿 Reference' }));
+  expect(readAsset).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '移除参考图层' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: '设计稿 Reference' })).not.toBeInTheDocument());
+  expect(updateProjectMetadata).toHaveBeenCalledWith(expect.objectContaining({ patch: expect.objectContaining({ designs: [], canvasLayout: expect.objectContaining({ selectedDesignIds: [], nodes: {} }) }) }));
+  expect(onDesignsChange).toHaveBeenCalledWith([]);
 });

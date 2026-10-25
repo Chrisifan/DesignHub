@@ -2,6 +2,15 @@ import { expect, it } from 'vitest';
 
 import { cloneDesignerState, isDesignerLibraryState, normalizeDesignerState, type DesignerLibraryState } from './persistence';
 import type { PersonaProfile } from '../../app/studio/personas';
+import { personaProfiles } from '../../../tests/fixtures/personas';
+
+it('rejects an archived default and clears it when normalizing legacy state', () => {
+  const archived = { ...personaProfiles[0]!, id: 'archived-default', status: 'archived' as const };
+  const state = { profiles: [archived], defaultId: archived.id };
+  expect(isDesignerLibraryState(state)).toBe(false);
+  expect(normalizeDesignerState(state)).toEqual({ profiles: [archived], defaultId: '' });
+  expect(isDesignerLibraryState({ profiles: [archived], defaultId: '' })).toBe(true);
+});
 
 const state: DesignerLibraryState = {
   profiles: [],

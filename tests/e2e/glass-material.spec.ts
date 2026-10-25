@@ -8,7 +8,12 @@ for (const theme of ['dark', 'light'] as const) {
     await page.evaluate((mode) => {
       document.documentElement.dataset.theme = mode;
       document.body.innerHTML = `
-        <div class="conversation-dock" data-material="shell">Conversation</div>
+        <div class="conversation-dock conversation-dock--expanded" data-material="home-conversation">Conversation</div>
+        <div class="project-canvas-surface">
+        <div class="project-canvas-composer" data-material="canvas-composer">
+            <div class="conversation-dock conversation-dock--compact" data-material="canvas-conversation">Conversation</div>
+          </div>
+        </div>
         <div class="project-canvas-toolbar__actions" data-material="project-canvas-tools">Tools</div>
         <div class="project-canvas-toolbar__selection" data-material="project-canvas-selection">Selection</div>
       `;
@@ -37,18 +42,23 @@ for (const theme of ['dark', 'light'] as const) {
       };
     });
 
-    const shell = await sample('shell');
     const projectCanvasTools = await sample('project-canvas-tools');
     const projectCanvasSelection = await sample('project-canvas-selection');
+    const homeConversation = await sample('home-conversation');
+    const canvasConversation = await sample('canvas-conversation');
+    const canvasComposer = await sample('canvas-composer');
 
-    expect(shell.backgroundAlpha).toBeGreaterThanOrEqual(0.76);
-    expect(shell.borderAlpha).toBeGreaterThanOrEqual(theme === 'dark' ? 0.13 : 0.25);
-    expect(shell.blurRadius).toBeGreaterThanOrEqual(28);
-    expect(projectCanvasTools.backgroundAlpha).toBeGreaterThanOrEqual(0.76);
-    expect(projectCanvasTools.borderAlpha).toBeGreaterThanOrEqual(theme === 'dark' ? 0.13 : 0.25);
-    expect(projectCanvasTools.blurRadius).toBeGreaterThanOrEqual(28);
-    expect(projectCanvasSelection.backgroundAlpha).toBeGreaterThanOrEqual(0.76);
-    expect(projectCanvasSelection.borderAlpha).toBeGreaterThanOrEqual(theme === 'dark' ? 0.13 : 0.25);
-    expect(projectCanvasSelection.blurRadius).toBeGreaterThanOrEqual(28);
+    for (const conversation of [homeConversation, canvasComposer]) {
+      expect(conversation.backgroundAlpha).toBeCloseTo(0.5, 2);
+      expect(conversation.borderAlpha).toBeCloseTo(0.15, 2);
+      expect(conversation.blurRadius).toBe(40);
+    }
+    expect(canvasConversation.blurRadius).toBe(0);
+
+    for (const surface of [projectCanvasTools, projectCanvasSelection]) {
+      expect(surface.backgroundAlpha).toBeCloseTo(0.5, 2);
+      expect(surface.borderAlpha).toBeCloseTo(0.15, 2);
+      expect(surface.blurRadius).toBe(40);
+    }
   });
 }

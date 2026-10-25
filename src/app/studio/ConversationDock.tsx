@@ -58,7 +58,6 @@ export const ConversationDock = ({
   attachments,
   readOnly,
   busy = false,
-  conversationConnected,
   designer,
   designerOptions = [],
   textareaLabel,
@@ -140,10 +139,6 @@ export const ConversationDock = ({
       label: <span className="conversation-dock__designer-option">{renderDesignerAvatar(profile)}<span>{localize(locale, profile.name)}</span></span>,
     })),
   ];
-  const connectionStatusLabel = conversationConnected
-      ? t(locale, '最近连接测试通过', 'Latest connection test passed')
-      : t(locale, '对话模型未连接', 'Conversation model disconnected');
-
   return (
     <>
       <form
@@ -215,13 +210,14 @@ export const ConversationDock = ({
               onClick={() => attachmentInputRef.current?.click()}
             />
             <div className="conversation-dock__status" aria-live="polite">
-              <span className={`conversation-dock__indicator${conversationConnected ? ' is-connected' : ''}`} role="img" aria-label={connectionStatusLabel} />
               {busy && busyLabel && <span className="conversation-dock__busy-label">{busyLabel}</span>}
             </div>
           </div>
           <div className="conversation-dock__toolbar-actions">
             <Select
               className="conversation-dock__ratio-select"
+              menuWidth={86}
+              menuClassName="conversation-dock__ratio-menu"
               ariaLabel={t(locale, '设计稿比例', 'Design ratio')}
               value={generationRatio}
               options={projectGenerationRatios.map((ratio) => ({
@@ -235,6 +231,8 @@ export const ConversationDock = ({
             />
             <Select
               className="conversation-dock__designer-select"
+              menuWidth={174}
+              menuClassName="conversation-dock__designer-menu"
               ariaLabel={t(locale, '设计师', 'Designer')}
               value={designer?.id ?? ''}
               options={designerSelectOptions}

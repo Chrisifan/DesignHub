@@ -6,6 +6,7 @@ export type ProjectDesign = {
   assetId: string;
   sourceTaskId: string;
   sourceConversationTaskId?: string;
+  kind?: 'design' | 'reference';
   width: number;
   height: number;
   title: string;
@@ -96,8 +97,11 @@ const normalizeContributorIds = (activeDesignerVersionId: string | undefined, co
   return [activeId, ...contributors.filter((id) => id !== activeId)];
 };
 
+export const isReferenceProjectDesign = (design: Pick<ProjectDesign, 'kind'> | undefined): boolean => design?.kind === 'reference';
+
 const validateDesign = (design: ProjectDesign): void => {
   if (!designIdPattern.test(design.id) || !design.assetId.trim() || !design.sourceTaskId.trim() || !design.title.trim()
+    || (design.kind !== undefined && design.kind !== 'design' && design.kind !== 'reference')
     || !Number.isFinite(design.width) || !Number.isFinite(design.height) || design.width <= 0 || design.height <= 0
     || Number.isNaN(Date.parse(design.createdAt))) throw new Error('INVALID_PROJECT_DESIGN');
 };

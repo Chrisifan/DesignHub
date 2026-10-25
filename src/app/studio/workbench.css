@@ -1,8 +1,8 @@
 .workbench {
-  --workbench-glass-fill: color-mix(in srgb, var(--surface-container-low) 64%, transparent);
-  --workbench-glass-fill-strong: color-mix(in srgb, var(--surface-container-low) 74%, transparent);
-  --workbench-glass-border: color-mix(in srgb, var(--on-surface) 20%, transparent);
-  --workbench-glass-filter: blur(28px) saturate(130%);
+  --workbench-glass-fill: var(--glass);
+  --workbench-glass-fill-strong: var(--glass);
+  --workbench-glass-border: var(--glass-border);
+  --workbench-glass-filter: var(--glass-backdrop);
   height: 100%;
   min-height: 0;
   min-width: 0;
@@ -21,10 +21,10 @@
   align-items: center;
   gap: 12px;
   padding: 0 8px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--surface-container-low) 78%, transparent);
-  -webkit-backdrop-filter: blur(16px) saturate(135%);
-  backdrop-filter: blur(16px) saturate(135%);
+  border-bottom: 1px solid var(--workbench-glass-border);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-backdrop);
+  backdrop-filter: var(--glass-backdrop);
 }
 
 .workbench-toolbar__document,
@@ -49,11 +49,11 @@
 .workbench-panel-switcher {
   padding: 2px;
   gap: 2px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--workbench-glass-border);
   border-radius: var(--radius-ui);
-  background: color-mix(in srgb, var(--surface-container-low) 62%, transparent);
-  -webkit-backdrop-filter: blur(14px) saturate(130%);
-  backdrop-filter: blur(14px) saturate(130%);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-backdrop);
+  backdrop-filter: var(--glass-backdrop);
 }
 
 .workbench-panel-switcher .icon-button,
@@ -110,10 +110,10 @@
   min-height: 0;
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr);
-  border-right: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--surface-container-low) 72%, transparent);
-  -webkit-backdrop-filter: blur(16px) saturate(130%);
-  backdrop-filter: blur(16px) saturate(130%);
+  border-right: 1px solid var(--workbench-glass-border);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-backdrop);
+  backdrop-filter: var(--glass-backdrop);
 }
 
 .workbench-toolstrip {
@@ -123,10 +123,10 @@
   align-items: center;
   gap: 4px;
   padding: 8px 5px;
-  border-right: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--surface-container-low) 62%, transparent);
-  -webkit-backdrop-filter: blur(16px) saturate(130%);
-  backdrop-filter: blur(16px) saturate(130%);
+  border-right: 1px solid var(--workbench-glass-border);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-backdrop);
+  backdrop-filter: var(--glass-backdrop);
 }
 
 .workbench-toolstrip__spacer {
@@ -140,9 +140,9 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: color-mix(in srgb, var(--surface-container-low) 66%, transparent);
-  -webkit-backdrop-filter: blur(16px) saturate(130%);
-  backdrop-filter: blur(16px) saturate(130%);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-backdrop);
+  backdrop-filter: var(--glass-backdrop);
 }
 
 .workbench-panel-heading {
@@ -912,11 +912,11 @@
   position: absolute;
   z-index: 5;
   overflow: hidden;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--workbench-glass-border);
   border-radius: var(--radius-ui);
-  background: color-mix(in srgb, var(--surface-container-low) 68%, transparent);
-  -webkit-backdrop-filter: blur(18px) saturate(135%);
-  backdrop-filter: blur(18px) saturate(135%);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-backdrop);
+  backdrop-filter: var(--glass-backdrop);
   box-shadow: var(--shadow-overlay);
 }
 
@@ -962,9 +962,9 @@
   z-index: 4;
   display: flex;
   color: var(--on-surface-variant);
-  background: color-mix(in srgb, var(--surface-container-lowest) 72%, transparent);
-  -webkit-backdrop-filter: blur(12px) saturate(125%);
-  backdrop-filter: blur(12px) saturate(125%);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-backdrop);
+  backdrop-filter: var(--glass-backdrop);
   font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
   font-size: 9px;
   line-height: 1;
@@ -978,7 +978,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 0 18px;
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--workbench-glass-border);
   background-image: repeating-linear-gradient(90deg, transparent 0 39px, var(--border-subtle) 40px);
 }
 
@@ -993,7 +993,7 @@
   flex-direction: column;
   justify-content: space-between;
   padding: 16px 0 104px 5px;
-  border-right: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--workbench-glass-border);
   background-image: repeating-linear-gradient(0deg, transparent 0 39px, var(--border-subtle) 40px);
 }
 
@@ -1026,7 +1026,7 @@
   width: 232px;
   max-height: min(520px, 72vh);
   display: none;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--workbench-glass-border);
   border-radius: var(--radius-ui);
   box-shadow: var(--shadow-overlay);
 }
@@ -1095,7 +1095,7 @@
   width: min(340px, calc(100% - 152px));
   max-height: 52%;
   overflow: auto;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--workbench-glass-border);
   border-radius: var(--radius-ui);
   background: var(--workbench-glass-fill-strong);
   -webkit-backdrop-filter: var(--workbench-glass-filter);
@@ -1114,7 +1114,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--border-subtle));
+  border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--workbench-glass-border));
   border-radius: var(--radius-ui);
   background: var(--workbench-glass-fill-strong);
   -webkit-backdrop-filter: var(--workbench-glass-filter);
@@ -1503,7 +1503,7 @@
   flex-direction: column;
   gap: 7px;
   padding: 8px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--workbench-glass-border);
   border-radius: var(--radius-ui);
   color: var(--on-surface);
   background: var(--workbench-glass-fill-strong);
@@ -1580,9 +1580,9 @@
   position: sticky;
   top: 0;
   z-index: 1;
-  background: color-mix(in srgb, var(--surface-container-low) 76%, transparent);
-  -webkit-backdrop-filter: blur(14px) saturate(130%);
-  backdrop-filter: blur(14px) saturate(130%);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-backdrop);
+  backdrop-filter: var(--glass-backdrop);
 }
 
 .workbench-properties-float .workbench-context__content {

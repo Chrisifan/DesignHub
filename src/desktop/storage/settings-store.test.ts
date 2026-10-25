@@ -51,6 +51,26 @@ it('writes an atomic settings file and rejects malformed content', async () => {
   }
 });
 
+it.each(['daily', 'weekly'] as const)('loads persisted %s schedules with damaged or missing timestamps as overdue', async (schedule) => {
+  const root = await mkdtemp(join(tmpdir(), 'designhub-settings-'));
+  const handle = await initializeProjectLibrary(root);
+  try {
+    const path = join(handle.library.directory, '.designhub', workspaceSettingsFileName);
+    for (const lastRunAt of ['not-a-timestamp', undefined, 123]) {
+      const damaged = { ...settings, backup: { ...settings.backup, schedule, lastRunAt } };
+      await writeFile(path, JSON.stringify(damaged));
+      await expect(loadWorkspaceSettings(handle, handle.library.libraryId)).resolves.toEqual({
+        ...settings,
+        backup: { ...settings.backup, schedule, lastRunAt: null },
+      });
+      await expect(saveWorkspaceSettings(handle, handle.library.libraryId, damaged as unknown as WorkspaceSettings)).rejects.toThrow('INVALID_WORKSPACE_SETTINGS');
+    }
+  } finally {
+    handle.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('rejects settings writes from a read-only workspace', async () => {
   const root = await mkdtemp(join(tmpdir(), 'designhub-settings-'));
   try {

@@ -16,6 +16,13 @@ it('closes a labelled drawer by button, backdrop, and Escape', () => {
   expect(onClose).toHaveBeenCalledTimes(3);
 });
 
+it('focuses the drawer itself on open instead of showing the close button tooltip', () => {
+  render(<Drawer open title="设计师信息" onClose={() => undefined}><p>设计师档案</p></Drawer>);
+
+  expect(screen.getByRole('dialog', { name: '设计师信息' })).toHaveFocus();
+  expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+});
+
 it('mounts the open drawer inside the studio work-area host', () => {
   const { container } = render(
     <div data-drawer-host>

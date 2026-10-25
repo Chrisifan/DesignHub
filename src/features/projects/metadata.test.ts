@@ -1,6 +1,19 @@
 import { expect, it } from 'vitest';
 
-import { createProjectMetadata, updateProjectMetadata, type ProjectMetadata } from './metadata';
+import { createProjectMetadata, isReferenceProjectDesign, updateProjectMetadata, type ProjectMetadata } from './metadata';
+
+it('persists reference project designs without changing their layer role', () => {
+  const metadata = createProjectMetadata({
+    projectId: 'project-reference',
+    name: 'Reference project',
+    workspaceId: 'workspace-1',
+    designs: [{ id: 'reference-1', assetId: 'asset-reference', sourceTaskId: 'asset-reference', width: 800, height: 600, title: 'Reference', kind: 'reference', createdAt: '2026-10-20T00:00:00.000Z' }],
+  });
+
+  expect(metadata.designs?.[0]?.kind).toBe('reference');
+  expect(isReferenceProjectDesign(metadata.designs![0]!)).toBe(true);
+  expect(isReferenceProjectDesign({ ...metadata.designs![0]!, kind: undefined })).toBe(false);
+});
 
 it('creates a project design collection and canvas layout snapshot', () => {
   const metadata = createProjectMetadata({
@@ -34,6 +47,10 @@ it('deduplicates canvas selection and drops designs that no longer exist', () =>
 });
 
 it('rejects invalid or duplicate project designs', () => {
+  expect(() => createProjectMetadata({
+    projectId: 'project-1', name: 'Canvas project', workspaceId: 'workspace-1',
+    designs: [{ id: 'reference-1', assetId: 'asset-1', sourceTaskId: 'task-1', width: 800, height: 600, title: 'Reference', kind: 'unknown' as never, createdAt: '2026-09-21T00:00:00.000Z' }],
+  })).toThrow('INVALID_PROJECT_DESIGN');
   expect(() => createProjectMetadata({
     projectId: 'project-1', name: 'Canvas project', workspaceId: 'workspace-1',
     designs: [{ id: 'design-1', assetId: '', sourceTaskId: 'task-1', width: 1080, height: 1440, title: 'Poster', createdAt: '2026-09-21T00:00:00.000Z' }],

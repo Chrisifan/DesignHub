@@ -51,6 +51,15 @@ it('embeds a compact neural presence without visible history chrome', () => {
   expect(screen.getByTestId('neural-presence')).toHaveAttribute('data-compact', 'true');
 });
 
+it('renders disconnected presence without color or an animation frame loop', () => {
+  const requestFrame = vi.spyOn(window, 'requestAnimationFrame');
+
+  render(<NeuralPresence mode="idle" compact connected={false} />);
+
+  expect(screen.getByTestId('neural-presence')).toHaveAttribute('data-connected', 'false');
+  expect(requestFrame).not.toHaveBeenCalled();
+});
+
 it('changes size over time with a restrained breathing range', () => {
   const first = getNeuralBreathScale(0);
   const later = getNeuralBreathScale(1_200);

@@ -5,6 +5,36 @@ import { createTaskRuntime } from '../tasks/runtime';
 import { createAgentTaskService } from './task-service';
 import { createScene } from '../canvas/scene';
 
+it('detects watermark candidates with the configured vision model from a managed source image', async () => {
+  const source = { type: 'image/jpeg', arrayBuffer: async () => new TextEncoder().encode('source-image').buffer } as Blob;
+  const analyzeVision = vi.fn(async () => ({ text: '{"regions":[{"x":0.1,"y":0.2,"width":0.3,"height":0.1}]}', cost: null }));
+  const loadSourceImage = vi.fn(async () => source);
+  const service = createAgentTaskService({
+    runtime: createTaskRuntime(),
+    resolveAdapter: async () => ({ chat: async () => ({ text: '', cost: null }), analyzeVision }),
+    loadSourceImage,
+  });
+
+  await expect(service.detectWatermarks({ projectId: 'project-1', sourceAssetId: 'source-1', connectionId: 'provider-1', model: 'vision-1' }))
+    .resolves.toEqual([{ x: 0.1, y: 0.2, width: 0.3, height: 0.1 }]);
+  expect(loadSourceImage).toHaveBeenCalledWith({ projectId: 'project-1', assetId: 'source-1' });
+  expect(analyzeVision).toHaveBeenCalledWith(expect.objectContaining({
+    model: 'vision-1',
+    images: [{ base64: btoa('source-image'), mimeType: 'image/jpeg' }],
+  }));
+});
+
+it('rejects invalid model output without creating an edit task', async () => {
+  const runtime = createTaskRuntime();
+  const service = createAgentTaskService({
+    runtime,
+    resolveAdapter: async () => ({ chat: async () => ({ text: '', cost: null }), analyzeVision: async () => ({ text: '{"regions":[{"x":2,"y":0,"width":1,"height":1}]}', cost: null }) }),
+    loadSourceImage: async () => ({ type: 'image/png', arrayBuffer: async () => new TextEncoder().encode('source').buffer }) as Blob,
+  });
+  await expect(service.detectWatermarks({ projectId: 'project-1', sourceAssetId: 'source-1', connectionId: 'provider-1' })).rejects.toThrow('WATERMARK_DETECTION_INVALID_RESPONSE');
+  expect(runtime.list()).toHaveLength(0);
+});
+
 it('loads a managed source image before executing an image edit', async () => {
   const source = new Blob(['source'], { type: 'image/png' });
   const editImage = vi.fn(async (request: ImageRequest) => {

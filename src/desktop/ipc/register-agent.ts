@@ -8,6 +8,7 @@ import type {
   ImageEditBridgeInput,
   ImageGenerationBridgeInput,
   ImageGenerationTestBridgeInput,
+  WatermarkDetectionBridgeInput,
 } from './agent';
 import {
   cancelTaskHandler,
@@ -19,12 +20,14 @@ import {
   createDesignGenerationSlotRetryHandler,
   createDesignerArtworkGenerationHandler,
   createImageEditHandler,
+  createWatermarkDetectionHandler,
   createImageGenerationHandler,
   createImageGenerationTestHandler,
   designGenerationSlotRetryChannel,
   designGenerationSubmitChannel,
   designerArtworkGenerationSubmitChannel,
   imageEditSubmitChannel,
+  watermarkDetectionChannel,
   imageGenerationSubmitChannel,
   imageGenerationTestChannel,
   retryTaskHandler,
@@ -57,6 +60,7 @@ export type RegisterAgentOptions = {
   testImageGeneration: (workspace: ProjectLibraryHandle, input: ImageGenerationTestBridgeInput) => Promise<ImageGenerationTestResult>;
   submitDesignerArtworkGeneration: (workspace: ProjectLibraryHandle, input: DesignerArtworkGenerationInput) => Promise<TaskRecord>;
   submitImageEdit: (workspace: ProjectLibraryHandle, input: ImageEditBridgeInput) => Promise<TaskRecord>;
+  detectWatermarks: (workspace: ProjectLibraryHandle, input: WatermarkDetectionBridgeInput) => Promise<unknown>;
   cancelTask: (workspace: ProjectLibraryHandle, taskId: string) => Promise<boolean>;
   retryTask: (workspace: ProjectLibraryHandle, taskId: string) => Promise<TaskRecord | undefined>;
 };
@@ -74,6 +78,7 @@ export const registerAgentHandlers = ({
   testImageGeneration,
   submitDesignerArtworkGeneration,
   submitImageEdit,
+  detectWatermarks,
   cancelTask,
   retryTask,
 }: RegisterAgentOptions): void => {
@@ -96,6 +101,7 @@ export const registerAgentHandlers = ({
       imageGenerationTest: createImageGenerationTestHandler(window, trustedUrl, getLibrary, testImageGeneration) as AgentHandler,
       designerArtworkGenerationSubmit: createDesignerArtworkGenerationHandler(window, trustedUrl, getLibrary, submitDesignerArtworkGeneration) as AgentHandler,
       imageEditSubmit: createImageEditHandler(window, trustedUrl, getLibrary, submitImageEdit) as AgentHandler,
+      watermarkDetection: createWatermarkDetectionHandler(window, trustedUrl, getLibrary, detectWatermarks) as AgentHandler,
       taskCancel: cancelTaskHandler(window, trustedUrl, getLibrary, cancelTask) as AgentHandler,
       taskRetry: retryTaskHandler(window, trustedUrl, getLibrary, retryTask) as AgentHandler,
     };
@@ -109,6 +115,7 @@ export const registerAgentHandlers = ({
   ipc.handle(imageGenerationTestChannel, (event, input) => getHandlers()?.imageGenerationTest(event, input) ?? null);
   ipc.handle(designerArtworkGenerationSubmitChannel, (event, input) => getHandlers()?.designerArtworkGenerationSubmit(event, input) ?? null);
   ipc.handle(imageEditSubmitChannel, (event, input) => getHandlers()?.imageEditSubmit(event, input) ?? null);
+  ipc.handle(watermarkDetectionChannel, (event, input) => getHandlers()?.watermarkDetection(event, input) ?? null);
   ipc.handle(taskCancelChannel, (event, input) => getHandlers()?.taskCancel(event, input) ?? false);
   ipc.handle(taskRetryChannel, (event, input) => getHandlers()?.taskRetry(event, input) ?? null);
 };

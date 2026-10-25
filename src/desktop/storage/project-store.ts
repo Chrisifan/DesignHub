@@ -759,13 +759,13 @@ const updateProjectMetadataForHandle = (handle: ProjectLibraryHandle, input: Upd
   }
 };
 
-const addProjectDesignsForHandle = (handle: ProjectLibraryHandle, input: { libraryId: string; projectId: string; designs: ProjectDesign[] }): ProjectDesign[] => {
+const addProjectDesignsForHandle = (handle: ProjectLibraryHandle, input: { libraryId: string; projectId: string; designs: ProjectDesign[]; canvasLayout?: ProjectCanvasLayout }): ProjectDesign[] => {
   if (handle.library.libraryId !== input.libraryId) throw new Error('WORKSPACE_IDENTITY_MISMATCH');
   const current = getProjectMetadata(handle, input.projectId);
   if (!current) throw new Error('PROJECT_NOT_FOUND');
   const existing = current.designs ?? [];
   const merged = [...existing, ...input.designs];
-  const next = updateProjectMetadataForHandle(handle, { libraryId: input.libraryId, projectId: input.projectId, patch: { designs: merged } });
+  const next = updateProjectMetadataForHandle(handle, { libraryId: input.libraryId, projectId: input.projectId, patch: { designs: merged, ...(input.canvasLayout ? { canvasLayout: { ...input.canvasLayout, nodes: { ...current.canvasLayout?.nodes, ...input.canvasLayout.nodes } } } : {}) } });
   return structuredClone(next.designs ?? []);
 };
 

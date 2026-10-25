@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import type { GeneratedImage, ImageResponseLog } from '../../features/providers/adapter';
+import type { GeneratedImage, ImageResponseLog, ProviderRequestLog } from '../../features/providers/adapter';
 import { createProviderAdapterResolver } from '../provider-adapter-resolver';
 import { normalizeProviderImage } from '../provider-image-input';
 import { loadProviderConfigs } from '../security/provider-config';
@@ -22,6 +22,7 @@ export type TaskServiceFactoryDependencies = {
   providerConfigPath: string;
   generatedImageBytes: (image: GeneratedImage) => Promise<{ bytes: Uint8Array; mimeType: string }>;
   onImageResponse?: (record: ImageResponseLog) => void | Promise<void>;
+  onProviderRequest?: (record: ProviderRequestLog) => void | Promise<void>;
 };
 
 type ImageResultDimensionInput = {
@@ -87,6 +88,7 @@ export const createAgentTaskServiceForLibrary = async ({
   providerConfigPath,
   generatedImageBytes,
   onImageResponse,
+  onProviderRequest,
 }: TaskServiceFactoryDependencies): Promise<AgentTaskService> => {
   const initialTasks = await loadTaskState(workspace, workspace.library.libraryId);
   const runtime: TaskRuntime = createTaskRuntime({
@@ -216,6 +218,7 @@ export const createAgentTaskServiceForLibrary = async ({
         environment: { baseUrl: process.env.DESIGNHUB_PROVIDER_BASE_URL, apiKey: process.env.DESIGNHUB_PROVIDER_API_KEY },
         getCredential: async (account) => credentialStore.getCredential?.(account) ?? null,
         onImageResponse,
+        onProviderRequest,
       })();
     },
   });

@@ -5,6 +5,7 @@ import { ProjectCanvasStage, centerNodeInViewport, generationPlaceholderViewport
 
 type KonvaMockProps = {
   children?: ReactNode;
+  opacity?: number;
   onClick?: (event: { cancelBubble: boolean }) => void;
   onDblClick?: (event: { cancelBubble: boolean }) => void;
   onMouseDown?: (event: { target: { getClassName: () => string } }) => void;
@@ -24,10 +25,10 @@ type KonvaMockProps = {
 
 vi.mock('react-konva', () => ({
   Stage: ({ children, onMouseDown, onWheel, scaleX, x, y }: KonvaMockProps) => <div data-testid="konva-stage" data-zoom={scaleX} data-x={x} data-y={y} onWheel={() => onWheel?.({ evt: { deltaY: 1 } })} onMouseDown={() => onMouseDown?.({ target: { getClassName: () => 'Stage' } })}>{children}</div>,
-  Layer: ({ children }: KonvaMockProps) => <div>{children}</div>,
+  Layer: ({ children }: KonvaMockProps) => <div data-testid="konva-layer">{children}</div>,
   Rect: ({ x, y, id, width, height }: KonvaMockProps) => <div data-testid="pending-rect" data-id={id} data-x={x} data-y={y} data-width={width} data-height={height} />,
   Text: ({ x, y, fontSize, fontStyle }: KonvaMockProps) => <div data-testid="settled-label" data-x={x} data-y={y} data-font-size={fontSize} data-font-style={fontStyle} />,
-  Image: ({ onClick, onDblClick, stroke, id, x, y, width, height }: KonvaMockProps) => (
+  Image: ({ onClick, onDblClick, stroke, id, x, y, width, height, opacity }: KonvaMockProps) => (
     <button
       type="button"
       data-testid="design-image"
@@ -36,6 +37,7 @@ vi.mock('react-konva', () => ({
       data-y={y}
       data-width={width}
       data-height={height}
+      data-opacity={opacity ?? 1}
       data-stroke={stroke}
       onClick={() => onClick?.({ cancelBubble: false })}
       onDoubleClick={() => onDblClick?.({ cancelBubble: false })}
@@ -309,6 +311,26 @@ describe('project canvas math', () => {
   });
 });
 
+it('keeps reference layers selectable but excludes them from conversation handoff', () => {
+  const onSelect = vi.fn();
+  const onAddToConversation = vi.fn();
+  render(
+    <ProjectCanvasStage
+      projectId="project-1"
+      designs={[{ id: 'reference-1', assetId: 'asset-reference', sourceTaskId: 'asset-reference', width: 800, height: 600, title: 'Style reference', kind: 'reference', createdAt: '2026-10-20T00:00:00.000Z' }]}
+      onSelect={onSelect}
+      onAddToConversation={onAddToConversation}
+    />,
+  );
+
+  const reference = screen.getByRole('button', { name: '参考图 Style reference' });
+  fireEvent.click(reference);
+  fireEvent.doubleClick(reference);
+
+  expect(onSelect).toHaveBeenCalledWith('reference-1');
+  expect(onAddToConversation).not.toHaveBeenCalled();
+});
+
 describe('project canvas design interactions', () => {
   it.each([undefined, { zoom: 0.2, offsetX: -900, offsetY: 700 }, { zoom: 2, offsetX: 500, offsetY: -300 }])('normalizes and centers a new placeholder regardless of the previous viewport %j', (viewport) => {
     const userAgent = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Chrome');
@@ -568,4 +590,21 @@ describe('project canvas design interactions', () => {
     expect(label.dataset.fontStyle).not.toBe('bold');
     userAgent.mockRestore();
   });
+});
+
+it('renders references in a separate bottom layer and centers an explicitly focused item on mount', () => {
+  const userAgent = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Chrome');
+  const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200);
+  const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(760);
+  const common = { assetId: 'asset', sourceTaskId: 'task', width: 400, height: 300, title: 'Image', createdAt: '2026-10-21T00:00:00Z' };
+  render(<ProjectCanvasStage projectId="project" designs={[{ ...common, id: 'design' }, { ...common, id: 'reference', kind: 'reference' }]} initialNodes={{ reference: { x: 2000, y: 500 } }} focusDesignId="reference" onSelect={vi.fn()} />);
+  const layers = screen.getAllByTestId('konva-layer');
+  expect(layers).toHaveLength(2);
+  expect(layers[0]?.querySelector('[data-testid="design-image"]')).toHaveAttribute('data-opacity', '0.6');
+  expect(layers[1]?.querySelector('[data-testid="design-image"]')).toHaveAttribute('data-opacity', '1');
+  const stage = screen.getByTestId('konva-stage');
+  const zoom = Number(stage.dataset.zoom);
+  expect(2200 * zoom + Number(stage.dataset.x)).toBeCloseTo(600);
+  expect(650 * zoom + Number(stage.dataset.y)).toBeCloseTo(380);
+  width.mockRestore(); height.mockRestore(); userAgent.mockRestore();
 });

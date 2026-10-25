@@ -40,8 +40,8 @@ it('renders expanded and compact variants from the same dock', () => {
   expect(expanded).toHaveClass('conversation-dock--expanded');
   expect(within(expanded).queryByRole('button', { name: '模型任务' })).toBeNull();
   expect(within(expanded).queryByText('最近连接测试通过')).toBeNull();
-  expect(within(expanded).getByRole('img', { name: '最近连接测试通过' })).toBeInTheDocument();
-  expect(expanded.querySelector('.conversation-dock__status > span')).toHaveClass('is-connected');
+  expect(within(expanded).queryByRole('img', { name: '最近连接测试通过' })).not.toBeInTheDocument();
+  expect(expanded.querySelector('.conversation-dock__indicator')).toBeNull();
 
   rerender(
     <ConversationDock
@@ -59,7 +59,8 @@ it('renders expanded and compact variants from the same dock', () => {
   expect(within(compact).getByRole('button', { name: '版本历史' })).toBeVisible();
   expect(within(compact).getByRole('button', { name: '生成' })).toBeVisible();
   expect(within(compact).queryByText('最近连接测试通过')).toBeNull();
-  expect(within(compact).getByRole('img', { name: '最近连接测试通过' })).toBeInTheDocument();
+  expect(within(compact).queryByRole('img', { name: '最近连接测试通过' })).not.toBeInTheDocument();
+  expect(compact.querySelector('.conversation-dock__indicator')).toBeNull();
   expect(within(compact).queryByText('/')).toBeNull();
 
   rerender(
@@ -70,8 +71,8 @@ it('renders expanded and compact variants from the same dock', () => {
     />,
   );
   expect(within(compact).queryByText('对话模型未连接')).toBeNull();
-  expect(within(compact).getByRole('img', { name: '对话模型未连接' })).toBeInTheDocument();
-  expect(compact.querySelector('.conversation-dock__status > span')).not.toHaveClass('is-connected');
+  expect(within(compact).queryByRole('img', { name: '对话模型未连接' })).not.toBeInTheDocument();
+  expect(compact.querySelector('.conversation-dock__indicator')).toBeNull();
 });
 
 it('keeps busy progress text while hiding idle connection descriptions', () => {
@@ -130,9 +131,7 @@ it('animates the focused border gradient without rotating the dock geometry', ()
   expect(stylesheet).toContain('2.6s cubic-bezier(0.33, 1, 0.68, 1) infinite');
   expect(stylesheet).toContain('--conversation-dock-border-angle: 360deg');
   expect(stylesheet).not.toContain('transform: rotate(360deg)');
-  expect(stylesheet).toContain('@keyframes conversation-dock-status-breathe');
-  expect(stylesheet).toContain('animation: conversation-dock-status-breathe');
-  expect(stylesheet).toContain('.conversation-dock__indicator { animation: none; }');
+  expect(stylesheet).not.toContain('conversation-dock-status-breathe');
 });
 
 it('reads pasted images into controlled attachments', async () => {

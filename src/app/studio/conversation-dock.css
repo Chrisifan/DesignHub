@@ -11,12 +11,12 @@
   display: grid;
   gap: 0;
   padding: 12px 14px 9px;
-  border: 1px solid var(--shell-glass-border);
+  border: 1px solid var(--conversation-glass-border);
   border-radius: var(--radius-conversation);
-  background: var(--shell-glass);
-  -webkit-backdrop-filter: var(--shell-backdrop);
-  backdrop-filter: var(--shell-backdrop);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, white 11%, transparent);
+  background: var(--conversation-glass);
+  -webkit-backdrop-filter: var(--conversation-backdrop);
+  backdrop-filter: var(--conversation-backdrop);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, white 4%, transparent);
 }
 
 .conversation-dock::before {
@@ -79,33 +79,8 @@
   white-space: nowrap;
 }
 
-.conversation-dock__status > .conversation-dock__indicator {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--warning);
-  color: var(--warning);
-  animation: conversation-dock-status-breathe 1.8s ease-in-out infinite;
-  transform-origin: center;
-}
-
-.conversation-dock__status > .conversation-dock__indicator.is-connected { background: var(--success); color: var(--success); }
 .conversation-dock__busy-label { color: var(--on-surface-variant); }
-.conversation-dock__toolbar-leading > .conversation-dock__status { margin-left: 2px; }
 .conversation-dock__input-wrap { min-width: 0; }
-
-@keyframes conversation-dock-status-breathe {
-  0%, 100% {
-    opacity: .68;
-    transform: scale(.8);
-    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 0%, transparent);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1);
-    box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 20%, transparent);
-  }
-}
 
 .conversation-dock textarea {
   min-width: 0;
@@ -142,12 +117,12 @@
   height: 34px;
   padding: 3px 24px 3px 5px;
   overflow: hidden;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--glass-border);
   border-radius: var(--radius-ui);
   color: var(--on-surface);
-  background: color-mix(in srgb, var(--on-surface) 7%, transparent);
-  -webkit-backdrop-filter: blur(12px) saturate(125%);
-  backdrop-filter: blur(12px) saturate(125%);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-backdrop);
+  backdrop-filter: var(--glass-backdrop);
   font-size: 10px;
   text-align: left;
 }
@@ -187,22 +162,29 @@
 
 .conversation-dock__ratio-select .ui-select__value { left: 4px; right: 16px; font-size: 10px; font-weight: 600; text-align: center; }
 .conversation-dock__ratio-select > .ui-icon { right: 1px; width: 12px !important; height: 12px !important; }
-.conversation-dock__ratio-select .ui-select__menu { right: 0; left: auto; width: 86px; }
-.conversation-dock__ratio-select .ui-select__menu > button { white-space: nowrap; }
+.conversation-dock__ratio-menu { width: 86px; }
+.conversation-dock__ratio-menu > button { white-space: nowrap; }
 .conversation-dock__designer-select > .ui-icon { display: none; }
 .conversation-dock__designer-select .ui-select__value { right: 5px; left: 5px; display: grid; place-items: center; overflow: visible; }
-.conversation-dock__designer-select .ui-select__menu { right: 0; left: auto; width: 174px; }
-.conversation-dock__designer-select .ui-select__menu > button { justify-content: flex-start; }
-.conversation-dock__designer-select .ui-select__menu > button > .ui-icon { margin-left: auto; }
+.conversation-dock__designer-menu { width: 174px; }
+.conversation-dock__designer-menu > button { justify-content: flex-start; }
+.conversation-dock__designer-menu > button > .ui-icon { margin-left: auto; }
+.conversation-dock__designer-menu > button > span:first-child { min-width: 0; }
 .conversation-dock__designer-option { display: flex; min-width: 0; align-items: center; gap: 8px; }
 .conversation-dock__designer-option > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-dock__designer-select .persona-artwork--avatar,
+.conversation-dock__designer-menu .persona-artwork--avatar,
 .conversation-dock__designer-placeholder { display: grid; place-items: center; flex: 0 0 20px; width: 20px; height: 20px; border-radius: 50%; }
-.conversation-dock__designer-select .persona-artwork--unavailable { padding: 0; }
+.conversation-dock__designer-select .persona-artwork--unavailable,
+.conversation-dock__designer-menu .persona-artwork--unavailable { padding: 0; }
 .conversation-dock__designer-select .persona-artwork--unavailable::before,
 .conversation-dock__designer-select .persona-artwork--unavailable::after,
-.conversation-dock__designer-select .persona-artwork--unavailable > span { display: none; }
-.conversation-dock__designer-select .persona-artwork--unavailable > .ui-icon { width: 14px !important; height: 14px !important; }
+.conversation-dock__designer-select .persona-artwork--unavailable > span,
+.conversation-dock__designer-menu .persona-artwork--unavailable::before,
+.conversation-dock__designer-menu .persona-artwork--unavailable::after,
+.conversation-dock__designer-menu .persona-artwork--unavailable > span { display: none; }
+.conversation-dock__designer-select .persona-artwork--unavailable > .ui-icon,
+.conversation-dock__designer-menu .persona-artwork--unavailable > .ui-icon { width: 14px !important; height: 14px !important; }
 
 /* The compact dock sits against the canvas edge, so its menus open into the canvas. */
 .conversation-dock--compact .ui-select__menu {
@@ -236,7 +218,7 @@
 
 @media (prefers-reduced-transparency: reduce) {
   .conversation-dock {
-    background: var(--surface-container);
+    background: var(--conversation-solid);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -244,5 +226,4 @@
 
 @media (prefers-reduced-motion: reduce) {
   .conversation-dock--input-focused::before { animation: none; }
-  .conversation-dock__indicator { animation: none; }
 }

@@ -50,31 +50,51 @@
   z-index: 5;
 }
 
-.project-canvas-toolbar--bottom {
-  top: auto;
-  bottom: var(--project-canvas-dock-bottom);
-  height: auto;
+.project-canvas-composer {
+  position: absolute;
+  z-index: 3;
   left: 50%;
-  right: auto;
-  width: min(620px, calc(100% - 32px));
+  bottom: var(--project-canvas-dock-bottom);
+  width: min(620px, calc(100% - 48px));
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  min-height: 96px;
+  overflow: visible;
+  border: 1px solid var(--conversation-glass-border);
+  border-radius: var(--radius-conversation);
+  background: var(--conversation-glass);
+  -webkit-backdrop-filter: var(--conversation-backdrop);
+  backdrop-filter: var(--conversation-backdrop);
+  box-shadow: var(--project-canvas-panel-shadow);
   transform: translateX(-50%);
 }
 
-.project-canvas-toolbar--bottom .conversation-dock {
+.project-canvas-composer .conversation-dock {
+  --project-canvas-panel-background: var(--conversation-glass);
+
   width: 100%;
-  background: var(--project-canvas-panel-background);
-  box-shadow: var(--project-canvas-panel-shadow);
+  min-height: 0;
+  grid-column: 2;
+  grid-row: 1;
+  align-self: center;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+  padding: 12px 14px 9px 12px;
 }
 
-/* The toolbar owns the bottom offset; keeping the dock in normal flow gives
- * the absolute toolbar a real height instead of positioning its child against
- * a zero-height containing block. */
-.project-canvas-toolbar--bottom .conversation-dock--compact {
+.project-canvas-composer .conversation-dock--compact {
   position: relative;
   inset: auto;
   width: 100%;
   transform: none;
 }
+
+.project-canvas-composer .conversation-dock::before { display: none; }
 
 .project-canvas-toolbar__group,
 .project-canvas-toolbar__actions {
@@ -224,12 +244,7 @@
   width: 190px;
   gap: 2px;
   padding: 7px;
-  border: 1px solid var(--shell-glass-border);
   border-radius: var(--radius-ui);
-  background: var(--shell-glass);
-  -webkit-backdrop-filter: var(--shell-backdrop);
-  backdrop-filter: var(--shell-backdrop);
-  box-shadow: 0 16px 38px rgb(0 0 0 / 22%);
 }
 
 .project-canvas-menu__popover button {
@@ -249,12 +264,23 @@
 .project-canvas-menu__popover button:hover:not(:disabled) { background: color-mix(in srgb, var(--on-surface) 9%, transparent); }
 .project-canvas-menu__popover button:disabled { opacity: .45; }
 
-.project-canvas-analysis-panel {
+.project-canvas-analysis-stack {
+  pointer-events: none;
+}
+
+.project-canvas-analysis-stack > * {
   position: absolute;
   z-index: 9;
-  top: 78px;
   right: 16px;
   width: min(286px, calc(100% - 36px));
+  pointer-events: auto;
+}
+
+.project-canvas-analysis-panel {
+  top: 78px;
+  right: 16px;
+  bottom: auto;
+  display: flex;
   max-height: min(62vh, 520px);
 }
 
@@ -276,10 +302,12 @@
 .project-canvas-analysis-panel .workbench-analysis-panel {
   position: relative;
   inset: auto;
+  flex: 1 1 auto;
   width: 100%;
-  max-height: min(62vh, 520px);
+  min-height: 0;
+  max-height: none;
   transform: none;
-  border-color: var(--shell-glass-border);
+  border: 1px solid var(--shell-glass-border);
   background: var(--project-canvas-panel-background);
   -webkit-backdrop-filter: var(--shell-backdrop);
   backdrop-filter: var(--shell-backdrop);
@@ -296,48 +324,42 @@
   background: transparent;
 }
 
+.project-canvas-analysis-panel .workbench-analysis-panel__body { min-height: 0; }
+
 .project-canvas-analysis-presence {
-  position: absolute;
-  z-index: 10;
-  top: calc(100% - var(--project-canvas-dock-bottom) - 155px);
-  /* The compact field is drawn inside the 208px canvas, so its visual edge sits above the box edge. */
-  bottom: auto;
-  right: 16px;
-  width: 208px;
-  height: 208px;
-  transition: opacity 180ms ease;
-  pointer-events: none;
-}
-
-.project-canvas-analysis-presence.is-hidden {
-  opacity: 0;
-  visibility: hidden;
-}
-
-.project-canvas-analysis-history__presence {
+  position: relative;
   display: grid;
-  width: 208px;
-  height: 208px;
+  place-items: center;
+  min-width: 0;
+  min-height: 96px;
+  width: 96px;
+  height: 96px;
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: center;
+  align-self: center;
+  transition: opacity 180ms ease;
+}
+
+.project-canvas-analysis-presence__visual {
+  display: grid;
+  width: 96px;
+  height: 96px;
+  place-self: center;
   padding: 0;
   border: 0;
   border-radius: 0;
   color: var(--on-surface);
   background: transparent;
   box-shadow: none;
-  cursor: pointer;
-  pointer-events: auto;
 }
 
-.project-canvas-analysis-history__presence:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 4px;
-}
-
-.project-canvas-analysis-presence .neural-presence {
-  width: 208px;
-  min-width: 208px;
-  max-width: 208px;
-  height: 208px;
+.project-canvas-composer .neural-presence[data-compact='true'] {
+  width: 96px;
+  min-width: 96px;
+  max-width: 96px;
+  height: 96px;
+  animation: none;
 }
 
 .project-canvas-analysis-presence .neural-presence__canvas {
@@ -349,11 +371,8 @@
 }
 
 .project-canvas-analysis-history {
-  position: absolute;
-  z-index: 9;
   right: 16px;
   bottom: var(--project-canvas-dock-bottom);
-  width: min(286px, calc(100% - 36px));
   overflow: hidden;
   border: 1px solid var(--shell-glass-border);
   border-radius: var(--radius-ui);
@@ -371,7 +390,7 @@
   gap: 8px;
   padding: 0 11px;
   border: 0;
-  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
   color: var(--on-surface);
   background: transparent;
   font-size: 11px;
@@ -439,12 +458,10 @@
 }
 @keyframes project-analysis-panel-from-presence {
   from {
-    top: calc(100% - var(--project-canvas-dock-bottom) - 155px);
     opacity: 0;
     transform: scale(.74);
   }
   to {
-    top: 78px;
     opacity: 1;
     transform: scale(1);
   }
@@ -466,5 +483,25 @@
   .project-canvas-analysis-panel--enter-from-presence {
     animation: project-analysis-panel-fade 120ms ease-out both;
     transform: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .project-canvas-composer {
+    width: calc(100% - 24px);
+    grid-template-columns: 72px minmax(0, 1fr);
+  }
+
+  .project-canvas-composer .conversation-dock { padding-right: 12px; padding-left: 12px; }
+  .project-canvas-analysis-stack > * { right: 12px; }
+  .project-canvas-analysis-panel { top: 78px; right: 12px; max-height: min(62vh, 520px); }
+  .project-canvas-analysis-history { right: 12px; bottom: var(--project-canvas-dock-bottom); }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .project-canvas-composer {
+    background: var(--conversation-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }

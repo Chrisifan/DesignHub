@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
 import {
+  addProjectDesignsHandler,
   listTrashedProjectsHandler,
   duplicateProjectHandler,
   moveProjectToTrashHandler,
@@ -13,6 +14,21 @@ import {
   restoreProjectFromTrashHandler,
   saveProjectCanvasLayoutHandler,
 } from './projects';
+
+it('accepts reference designs and atomic layout updates, rejecting invalid kinds or layouts before storage', async () => {
+  const { window, event, trustedUrl } = createFixture();
+  const workspace = { library: { libraryId: 'workspace-1', openMode: 'writable' } } as never;
+  const design = { id: 'reference', projectId: 'project-1', assetId: 'asset-1', sourceTaskId: 'asset-1', title: 'Reference', width: 800, height: 600, kind: 'reference', createdAt: '2026-10-21T00:00:00Z' };
+  const canvasLayout = { viewport: { zoom: 1, offsetX: 0, offsetY: 0 }, nodes: { reference: { x: 0, y: 0 } }, selectedDesignIds: ['reference'] };
+  const add = vi.fn(async () => [design] as never);
+  const handler = addProjectDesignsHandler(window as never, trustedUrl, () => workspace, add);
+  const input = { libraryId: 'workspace-1', projectId: 'project-1', designs: [design], canvasLayout };
+  await expect(handler(event as never, input)).resolves.toEqual([design]);
+  await expect(handler(event as never, { ...input, designs: [{ ...design, kind: 'other' }] })).resolves.toBeNull();
+  await expect(handler(event as never, { ...input, canvasLayout: { ...canvasLayout, viewport: { zoom: 0 } } })).resolves.toBeNull();
+  expect(add).toHaveBeenCalledOnce();
+  expect(add).toHaveBeenCalledWith(workspace, input);
+});
 
 const createFixture = () => {
   const mainFrame = { url: 'file:///app/index.html' };

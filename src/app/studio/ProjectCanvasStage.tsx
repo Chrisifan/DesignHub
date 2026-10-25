@@ -212,6 +212,7 @@ type ProjectCanvasStageProps = {
   libraryId?: string;
   projectId: string;
   designs: readonly ProjectDesign[];
+  focusDesignId?: string;
   viewport?: CanvasViewport;
   initialNodes?: Record<string, { x: number; y: number }>;
   designRowKeys?: Record<string, string>;
@@ -268,6 +269,7 @@ export const ProjectCanvasStage = ({
   libraryId,
   projectId,
   designs,
+  focusDesignId,
   viewport: initialViewport,
   initialNodes,
   designRowKeys,
@@ -299,8 +301,11 @@ export const ProjectCanvasStage = ({
   const [skeletonPhase, setSkeletonPhase] = useState(0);
   const dragRef = useRef<{ start: Point; viewport: CanvasViewport } | null>(null);
   const appliedInitialNodesKey = useRef<string | undefined>(undefined);
+  const focusedDesignRef = useRef<string | undefined>(undefined);
   const previousDesignCount = useRef(designs.length);
   const images = useAssetImages(libraryId, projectId, designs);
+  const referenceDesigns = useMemo(() => designs.filter((design) => design.kind === 'reference'), [designs]);
+  const contentDesigns = useMemo(() => designs.filter((design) => design.kind !== 'reference'), [designs]);
   const layoutDesigns = useMemo(() => designs.map((design) => ({ ...design, nodeId: designNodeIds?.[design.id], rowKey: designRowKeys?.[design.id] ?? design.sourceTaskId, anchorId: designAnchors?.[design.id] })), [designAnchors, designNodeIds, designRowKeys, designs]);
   const notifyLayout = useCallback((nextViewport: CanvasViewport, nextNodes: Record<string, Point>): void => {
     onViewportChange?.(nextViewport);
@@ -382,6 +387,18 @@ export const ProjectCanvasStage = ({
   }, [activePendingDesigns.length, designAnchors, designNodeIds, designRowKeys, designs, displayNodes, notifyLayout, size.height, size.width, viewport.zoom]);
 
   useEffect(() => {
+    if (!focusDesignId || focusedDesignRef.current === focusDesignId || activePendingDesigns.length > 0) return;
+    const design = designs.find((candidate) => candidate.id === focusDesignId);
+    if (!design) return;
+    focusedDesignRef.current = focusDesignId;
+    const host = hostRef.current;
+    const position = displayNodes[design.id] ?? { x: 0, y: 0 };
+    const next = centerNodeInViewport({ ...position, width: design.width, height: design.height }, { width: host?.clientWidth || size.width, height: host?.clientHeight || size.height }, viewport.zoom);
+    setViewport(next);
+    notifyLayout(next, displayNodes);
+  }, [activePendingDesigns.length, designs, displayNodes, focusDesignId, notifyLayout, size, viewport.zoom]);
+
+  useEffect(() => {
     if (!initialNodes) return;
     const key = Object.entries(initialNodes).sort(([left], [right]) => left.localeCompare(right)).map(([id, point]) => `${id}:${point.x},${point.y}`).join('|');
     if (key === appliedInitialNodesKey.current) return;
@@ -454,10 +471,10 @@ export const ProjectCanvasStage = ({
           <button
             type="button"
             key={design.id}
-            aria-label={`设计稿 ${design.title}`}
+            aria-label={`${design.kind === 'reference' ? '参考图' : '设计稿'} ${design.title}`}
             aria-pressed={selectedDesignIds.includes(design.id)}
             onClick={() => onSelect(design.id)}
-            onDoubleClick={() => { onSelect(design.id); onAddToConversation?.(design.id); }}
+            onDoubleClick={() => { onSelect(design.id); if (design.kind !== 'reference') onAddToConversation?.(design.id); }}
           >
             {design.title}
           </button>
@@ -478,6 +495,32 @@ export const ProjectCanvasStage = ({
         onTouchMove={handlePointerMove}
         onTouchEnd={handlePointerUp}
       >
+        {referenceDesigns.length > 0 && <Layer>
+          {referenceDesigns.map((design) => {
+            const position = displayNodes[design.id] ?? { x: 0, y: 0 };
+            const selected = selectedDesignIds.includes(design.id);
+            return (
+              <Fragment key={design.id}>
+                <KonvaImage
+                  x={position.x}
+                  y={position.y}
+                  width={design.width}
+                  height={design.height}
+                  image={images[design.id]}
+                  opacity={0.6}
+                  stroke={selected ? '#2563eb' : 'rgba(15,23,42,.16)'}
+                  strokeWidth={(selected ? 4 : 1) / viewport.zoom}
+                  draggable={!readOnly}
+                  onClick={(event) => { event.cancelBubble = true; onSelect(design.id); }}
+                  onDblClick={(event) => { event.cancelBubble = true; onSelect(design.id); }}
+                  onTap={(event) => { event.cancelBubble = true; onSelect(design.id); }}
+                  onDragEnd={(event) => moveDesign(design, { x: event.target.x(), y: event.target.y() })}
+                />
+                <Text x={position.x + 8} y={position.y + 8} text="参考" fill="#334155" fontSize={14 / viewport.zoom} listening={false} />
+              </Fragment>
+            );
+          })}
+        </Layer>}
         <Layer>
           {pendingDesigns.map((design) => {
             const position = displayNodes[design.id] ?? { x: 0, y: 0 };
@@ -498,7 +541,7 @@ export const ProjectCanvasStage = ({
               />}
             </Fragment>;
           })}
-          {designs.map((design) => {
+          {contentDesigns.map((design) => {
             const position = displayNodes[design.id] ?? { x: 0, y: 0 };
             const selected = selectedDesignIds.includes(design.id);
             return (

@@ -39,14 +39,25 @@ const assertRegularSettingsFile = (path: string, allowMissing: boolean): void =>
   }
 };
 
+const normalizeLoadedSettings = (value: unknown): WorkspaceSettings | null => {
+  if (isWorkspaceSettings(value)) return value;
+  if (typeof value !== 'object' || value === null || !('backup' in value)
+    || typeof value.backup !== 'object' || value.backup === null) return null;
+  // An unreadable success timestamp means there is no trustworthy run record;
+  // preserve a valid schedule and destination so the runtime can catch up.
+  const normalized = { ...value, backup: { ...value.backup, lastRunAt: null } };
+  return isWorkspaceSettings(normalized) ? normalized : null;
+};
+
 export const loadWorkspaceSettings = async (handle: ProjectLibraryHandle, workspaceId: string): Promise<WorkspaceSettings | null> => {
   const path = join(getInternalDirectory(handle, workspaceId, false), workspaceSettingsFileName);
   assertRegularSettingsFile(path, true);
   try {
     await access(path, constants.R_OK);
     const value: unknown = JSON.parse(await readFile(path, 'utf8'));
-    if (!isWorkspaceSettings(value)) throw new Error('INVALID_WORKSPACE_SETTINGS');
-    return structuredClone(value);
+    const settings = normalizeLoadedSettings(value);
+    if (!settings) throw new Error('INVALID_WORKSPACE_SETTINGS');
+    return structuredClone(settings);
   } catch (error) {
     if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return null;
     if (error instanceof SyntaxError) throw new Error('INVALID_WORKSPACE_SETTINGS');

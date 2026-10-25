@@ -720,9 +720,10 @@ const drawPresence = (
 type NeuralPresenceProps = {
   mode: PresenceMode;
   compact?: boolean;
+  connected?: boolean;
 };
 
-export const NeuralPresence = ({ mode, compact = false }: NeuralPresenceProps): ReactElement => {
+export const NeuralPresence = ({ mode, compact = false, connected = true }: NeuralPresenceProps): ReactElement => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pointerTarget = useRef({ x: 0, y: 0, active: false });
   const copy = presenceCopy[mode];
@@ -760,7 +761,7 @@ export const NeuralPresence = ({ mode, compact = false }: NeuralPresenceProps): 
         y: pointer.y + (target.y - pointer.y) * .045,
       };
       drawPresence(context, width, height, time - startedAt, mode, compact, readPalette(canvas), pointer);
-      if (!reducedMotion) frame = requestAnimationFrame(render);
+      if (connected && !reducedMotion) frame = requestAnimationFrame(render);
     };
 
     resize();
@@ -770,7 +771,7 @@ export const NeuralPresence = ({ mode, compact = false }: NeuralPresenceProps): 
       cancelAnimationFrame(frame);
       window.removeEventListener('resize', resize);
     };
-  }, [compact, mode]);
+  }, [compact, connected, mode]);
 
   const trackPointer = (event: PointerEvent<HTMLCanvasElement>): void => {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -782,7 +783,7 @@ export const NeuralPresence = ({ mode, compact = false }: NeuralPresenceProps): 
   };
 
   return (
-    <section className="neural-presence" data-mode={mode} data-compact={compact ? 'true' : undefined} data-testid="neural-presence">
+    <section className="neural-presence" data-mode={mode} data-connected={connected} data-compact={compact ? 'true' : undefined} data-testid="neural-presence">
       <canvas
         ref={canvasRef}
         className="neural-presence__canvas"

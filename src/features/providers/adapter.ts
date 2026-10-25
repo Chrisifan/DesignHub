@@ -27,7 +27,7 @@ export type ChatUsage = { promptTokens?: number; completionTokens?: number; tota
 export type ChatResponse = { text: string; usage?: ChatUsage; cost: number | null };
 export type ChatStreamEvent = { text: string; finishReason?: string | null };
 export type VisionImage = { url: string } | { base64: string; mimeType?: string };
-export type VisionRequest = { prompt: string; images: VisionImage[] };
+export type VisionRequest = { prompt: string; images: VisionImage[]; model?: string };
 export type ImageRequest = { prompt: string; model?: string; size?: string; count?: number; referenceImages?: Blob[]; tool?: ImageTool; toolParams?: ToolParams; requiresTransparency?: boolean; width?: number; height?: number; bytes?: number };
 export type ImageEditRequest = { prompt: string; image: Blob; referenceImages?: Blob[]; mask?: Blob; model?: string; size?: string; tool?: ImageTool; toolParams?: ToolParams; region?: { x: number; y: number; width: number; height: number }; requiresTransparency?: boolean; width?: number; height?: number; bytes?: number };
 export type GeneratedImage = { url?: string; base64?: string; mimeType?: string };
@@ -41,6 +41,24 @@ export type ImageResponseLog = {
   dataCount: number;
   images: Array<{ keys: string[]; url?: string; urlHost?: string; hasBase64: boolean; base64Length: number; mimeType?: string }>;
   outputTypes?: string[];
+};
+
+export type ProviderRequestLog = {
+  requestId: string;
+  path: string;
+  capability: 'conversation' | 'vision-analysis' | 'image-generation' | 'image-editing';
+  model?: string;
+  outcome: 'success' | 'http_error' | 'network_error' | 'invalid_response' | 'cancelled';
+  durationMs: number;
+  status?: number;
+  retryAfterSeconds?: number;
+  providerCode?: string;
+  providerResponseId?: string;
+  responseKeys?: string[];
+  choiceCount?: number;
+  contentLength?: number;
+  imageCount?: number;
+  responseHeaders?: Record<string, string>;
 };
 
 export type ProviderAdapterErrorKind = 'http' | 'rate_limited' | 'invalid_response' | 'cancelled' | 'capability';
@@ -60,6 +78,7 @@ export type MainOnlyAdapterOptions = {
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
   toolCapabilities?: readonly ProviderToolCapability[];
   onImageResponse?: (record: ImageResponseLog) => void | Promise<void>;
+  onProviderRequest?: (record: ProviderRequestLog) => void | Promise<void>;
 };
 
 export type OpenAICompatibleAdapter = {
@@ -356,21 +375,88 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
   const configuredModel = (capability: ProviderCapability, requested?: string): string | undefined => requested ?? options.models?.[capability];
   const fetcher = options.fetch ?? options.fetchImpl ?? ((input: string, init?: RequestInit): Promise<Response> => globalThis.fetch(input, init));
   const redact = (value: string): string => apiKey ? value.replaceAll(apiKey, '[redacted]') : value;
-  const postJson = async (path: string, body: Record<string, unknown>, signal?: AbortSignal, logImageResponse = false): Promise<Record<string, unknown>> => {
+  const logProviderRequest = async (record: ProviderRequestLog): Promise<void> => {
+    try { await options.onProviderRequest?.(record); } catch { /* Diagnostics must not affect provider requests. */ }
+  };
+  const requestHeaders = (response: Response): Record<string, string> => {
+    const names = ['cf-ray', 'content-type', 'retry-after', 'server-timing', 'traceparent', 'via', 'x-correlation-id', 'x-request-id'];
+    return Object.fromEntries(names.flatMap((name) => {
+      const value = response.headers.get(name)?.slice(0, 512);
+      return value ? [[name, value]] : [];
+    }));
+  };
+  const postJson = async (
+    path: string,
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+    logImageResponse = false,
+    requestContext?: { capability: ProviderRequestLog['capability']; model?: string },
+  ): Promise<Record<string, unknown>> => {
+    const requestId = globalThis.crypto.randomUUID();
+    const startedAt = Date.now();
+    const logRequest = (details: Omit<ProviderRequestLog, 'requestId' | 'path' | 'capability' | 'model' | 'durationMs'>): Promise<void> => {
+      if (!requestContext) return Promise.resolve();
+      return logProviderRequest({
+        requestId,
+        path,
+        ...requestContext,
+        durationMs: Math.max(0, Date.now() - startedAt),
+        ...details,
+      });
+    };
     let response: Response;
     try {
       response = await fetcher(`${baseUrl}${path}`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+        headers: {
+          authorization: `Bearer ${apiKey}`,
+          'content-type': 'application/json',
+          ...(requestContext ? { 'x-client-request-id': requestId } : {}),
+        },
         body: JSON.stringify(body),
         signal,
       });
     } catch (cause) {
-      if (signal?.aborted || (cause instanceof DOMException && cause.name === 'AbortError')) throw toError('Provider request cancelled locally.', 'cancelled');
-      throw networkError(cause, redact);
+      const cancelled = signal?.aborted || (cause instanceof DOMException && cause.name === 'AbortError');
+      const error = cancelled ? toError('Provider request cancelled locally.', 'cancelled') : networkError(cause, redact);
+      await logRequest({ outcome: cancelled ? 'cancelled' : 'network_error', ...(error.providerCode ? { providerCode: error.providerCode } : {}) });
+      throw error;
     }
-    if (!response.ok) throw await createHttpError(response, redact);
-    const payload = await readJson(response);
+    if (!response.ok) {
+      const error = await createHttpError(response, redact);
+      await logRequest({
+        outcome: 'http_error',
+        status: response.status,
+        ...(error.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: error.retryAfterSeconds }),
+        ...(error.providerCode ? { providerCode: error.providerCode } : {}),
+        responseHeaders: requestHeaders(response),
+      });
+      throw error;
+    }
+    let payload: Record<string, unknown>;
+    try {
+      payload = await readJson(response);
+    } catch (error) {
+      await logRequest({ outcome: 'invalid_response', status: response.status, responseHeaders: requestHeaders(response) });
+      throw error;
+    }
+    const choices = Array.isArray(payload.choices) ? payload.choices : [];
+    const firstChoice = choices[0] && typeof choices[0] === 'object' ? choices[0] as Record<string, unknown> : {};
+    const message = firstChoice.message && typeof firstChoice.message === 'object' ? firstChoice.message as Record<string, unknown> : {};
+    const content = typeof message.content === 'string' ? message.content : '';
+    const data = Array.isArray(payload.data) ? payload.data : [];
+    const output = Array.isArray(payload.output) ? payload.output : [];
+    const imageCount = data.length || output.filter((entry) => entry && typeof entry === 'object' && (entry as Record<string, unknown>).type === 'image_generation_call').length;
+    await logRequest({
+      outcome: 'success',
+      status: response.status,
+      ...(typeof payload.id === 'string' ? { providerResponseId: payload.id.slice(0, 256) } : {}),
+      responseKeys: Object.keys(payload).sort(),
+      choiceCount: choices.length,
+      contentLength: content.length,
+      ...(requestContext?.capability.startsWith('image-') ? { imageCount } : {}),
+      responseHeaders: requestHeaders(response),
+    });
     if (logImageResponse && options.onImageResponse) {
       const data = Array.isArray(payload.data) ? payload.data : [];
       const output = Array.isArray(payload.output) ? payload.output : [];
@@ -410,13 +496,65 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     }
     return payload;
   };
+  const postImageForm = async (
+    path: string,
+    form: FormData,
+    capability: 'image-generation' | 'image-editing',
+    model: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> => {
+    const requestId = globalThis.crypto.randomUUID();
+    const startedAt = Date.now();
+    const logRequest = (details: Omit<ProviderRequestLog, 'requestId' | 'path' | 'capability' | 'model' | 'durationMs'>): Promise<void> =>
+      logProviderRequest({ requestId, path, capability, ...(model ? { model } : {}), durationMs: Math.max(0, Date.now() - startedAt), ...details });
+    let response: Response;
+    try {
+      response = await fetcher(`${baseUrl}${path}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${apiKey}`, 'x-client-request-id': requestId },
+        body: form,
+        signal,
+      });
+    } catch (cause) {
+      const cancelled = signal?.aborted || (cause instanceof DOMException && cause.name === 'AbortError');
+      const error = cancelled ? toError('Provider request cancelled locally.', 'cancelled') : networkError(cause, redact);
+      await logRequest({ outcome: cancelled ? 'cancelled' : 'network_error', ...(error.providerCode ? { providerCode: error.providerCode } : {}) });
+      throw error;
+    }
+    if (!response.ok) {
+      const error = await createHttpError(response, redact);
+      await logRequest({
+        outcome: 'http_error', status: response.status,
+        ...(error.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: error.retryAfterSeconds }),
+        ...(error.providerCode ? { providerCode: error.providerCode } : {}),
+        responseHeaders: requestHeaders(response),
+      });
+      throw error;
+    }
+    let payload: Record<string, unknown>;
+    try {
+      payload = await readJson(response);
+    } catch (error) {
+      await logRequest({ outcome: 'invalid_response', status: response.status, responseHeaders: requestHeaders(response) });
+      throw error;
+    }
+    const data = Array.isArray(payload.data) ? payload.data : [];
+    const output = Array.isArray(payload.output) ? payload.output : [];
+    const imageCount = data.length || output.filter((entry) => entry && typeof entry === 'object' && (entry as Record<string, unknown>).type === 'image_generation_call').length;
+    await logRequest({
+      outcome: 'success', status: response.status,
+      ...(typeof payload.id === 'string' ? { providerResponseId: payload.id.slice(0, 256) } : {}),
+      responseKeys: Object.keys(payload).sort(), imageCount, responseHeaders: requestHeaders(response),
+    });
+    return payload;
+  };
   const chatFor = async (capability: 'conversation' | 'vision-analysis', request: ChatRequest, signal?: AbortSignal): Promise<ChatResponse> => {
     const payload = await postJson('/chat/completions', {
       messages: request.messages,
       ...(configuredModel(capability, request.model) ? { model: configuredModel(capability, request.model) } : {}),
       ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
       ...(request.maxTokens === undefined ? {} : { max_tokens: request.maxTokens }),
-    }, signal);
+    }, signal, false, { capability, ...(configuredModel(capability, request.model) ? { model: configuredModel(capability, request.model) } : {}) });
     const choices = Array.isArray(payload.choices) ? payload.choices : [];
     const first = choices[0] && typeof choices[0] === 'object' ? choices[0] as Record<string, unknown> : {};
     const message = first.message && typeof first.message === 'object' ? first.message as Record<string, unknown> : {};
@@ -469,7 +607,7 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
         url: 'url' in image ? image.url : `data:${image.mimeType ?? 'image/png'};base64,${image.base64}`,
       },
     }));
-    return chatFor('vision-analysis', { messages: [{ role: 'user', content: [{ type: 'text', text: request.prompt }, ...images] }] }, signal);
+    return chatFor('vision-analysis', { messages: [{ role: 'user', content: [{ type: 'text', text: request.prompt }, ...images] }], ...(request.model ? { model: request.model } : {}) }, signal);
   };
   const generateImage = async (request: ImageRequest, signal?: AbortSignal): Promise<ImageResponse> => {
     if (request.tool) {
@@ -499,7 +637,7 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
         }],
         tools: [{ type: 'image_generation', ...(request.size ? { size: request.size } : {}) }],
         tool_choice: { type: 'image_generation' },
-      }, signal, true);
+      }, signal, true, { capability: 'image-generation', ...(model ? { model } : {}) });
       const images = responsesImages(payload);
       if (images.length === 0) throw toError('Provider returned no hosted image result.', 'invalid_response');
       return { images, cost: null };
@@ -512,18 +650,10 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
       if (model) form.append('model', model);
       if (request.size) form.append('size', request.size);
       if (request.count !== undefined) form.append('n', String(request.count));
-      let response: Response;
-      try {
-        response = await fetcher(`${baseUrl}/images/edits`, { method: 'POST', headers: { authorization: `Bearer ${apiKey}` }, body: form, signal });
-      } catch (cause) {
-        if (signal?.aborted || (cause instanceof DOMException && cause.name === 'AbortError')) throw toError('Provider request cancelled locally.', 'cancelled');
-        throw networkError(cause, redact);
-      }
-      if (!response.ok) throw await createHttpError(response, redact);
-      return imageResponse(await readJson(response));
+      return imageResponse(await postImageForm('/images/edits', form, 'image-generation', model, signal));
     }
     const model = configuredModel('image-generation', request.model);
-    const payload = await postJson('/images/generations', { prompt: request.prompt, ...(model ? { model } : {}), ...(request.size ? { size: request.size } : {}), ...(request.count === undefined ? {} : { n: request.count }) }, signal, true);
+    const payload = await postJson('/images/generations', { prompt: request.prompt, ...(model ? { model } : {}), ...(request.size ? { size: request.size } : {}), ...(request.count === undefined ? {} : { n: request.count }) }, signal, true, { capability: 'image-generation', ...(model ? { model } : {}) });
     return imageResponse(payload);
   };
   const editImage = async (request: ImageEditRequest, signal?: AbortSignal): Promise<ImageResponse> => {
@@ -555,7 +685,7 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
         }],
         tools: [{ type: 'image_generation', ...(request.size ? { size: request.size } : {}) }],
         tool_choice: { type: 'image_generation' },
-      }, signal);
+      }, signal, false, { capability: 'image-editing', ...(model ? { model } : {}) });
       const images = responsesImages(payload);
       if (images.length === 0) throw toError('Provider returned no hosted image result.', 'invalid_response');
       return { images, cost: null };
@@ -570,15 +700,7 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     const model = configuredModel('image-editing', request.model);
     if (model) form.append('model', model);
     if (request.size) form.append('size', request.size);
-    let response: Response;
-    try {
-      response = await fetcher(`${baseUrl}/images/edits`, { method: 'POST', headers: { authorization: `Bearer ${apiKey}` }, body: form, signal });
-    } catch (cause) {
-      if (signal?.aborted || (cause instanceof DOMException && cause.name === 'AbortError')) throw toError('Provider request cancelled locally.', 'cancelled');
-      throw networkError(cause, redact);
-    }
-    if (!response.ok) throw await createHttpError(response, redact);
-    return imageResponse(await readJson(response));
+    return imageResponse(await postImageForm('/images/edits', form, 'image-editing', model, signal));
   };
   return { capabilities: providerCapabilities, toolCapabilities, chat, streamChat, analyzeVision, generateImage, editImage };
 };

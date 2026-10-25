@@ -1,7 +1,7 @@
 import { designGenerationSlotIds, type DesignGenerationSlotId, type TaskRecord } from '../../features/tasks/state';
 import type { TaskSource } from '../../features/tasks/state';
 import type { ProjectLibraryHandle } from '../../features/project-library/open-project-library';
-import type { AgentTaskService, ConversationImageAttachment, ConversationTestInput, ConversationTestResult, DesignerArtworkGenerationInput, DesignGenerationInput, DesignGenerationSlotRetryInput, ImageEditSubmissionInput, ImageGenerationInput, ImageGenerationTestInput, ImageGenerationTestResult, PortfolioAnalysisInput } from '../../features/agent/task-service';
+import type { AgentTaskService, ConversationImageAttachment, ConversationTestInput, ConversationTestResult, DesignerArtworkGenerationInput, DesignGenerationInput, DesignGenerationSlotRetryInput, ImageEditSubmissionInput, ImageGenerationInput, ImageGenerationTestInput, ImageGenerationTestResult, PortfolioAnalysisInput, WatermarkDetectionInput } from '../../features/agent/task-service';
 import type { PortfolioImageSource } from '../../features/agent/analyze-portfolio';
 import { imageTools, validateToolParams } from '../../features/image-tools/target';
 import { isProjectGenerationRatio } from '../../features/projects/size';
@@ -19,6 +19,7 @@ export const imageGenerationTestChannel = 'agent:image-generation-test';
 export const designerArtworkGenerationSubmitChannel = 'agent:submit-designer-artwork';
 export const imageEditSubmitChannel = 'agent:image-edit-submit';
 export const portfolioAnalysisSubmitChannel = 'agent:portfolio-analysis-submit';
+export const watermarkDetectionChannel = 'agent:watermark-detection';
 
 type AgentSender = { mainFrame: { url: string }; getURL: () => string };
 type AgentRequest = { sender: AgentSender; senderFrame: { url: string } | null };
@@ -45,6 +46,7 @@ export type ImageGenerationTestBridgeInput = ImageGenerationTestInput & { librar
 export type DesignerArtworkGenerationBridgeInput = DesignerArtworkGenerationInput & { libraryId: string };
 export type ImageEditBridgeInput = Omit<ImageEditSubmissionInput, 'image' | 'mask'> & { libraryId: string; sourceAssetId: string };
 export type PortfolioAnalysisBridgeInput = PortfolioAnalysisInput & { libraryId: string };
+export type WatermarkDetectionBridgeInput = WatermarkDetectionInput & { libraryId: string };
 
 const isNonEmpty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 const isTaskSource = (value: unknown): value is TaskSource => value !== null
@@ -194,6 +196,12 @@ const isImageEditInput = (value: unknown): value is ImageEditBridgeInput => {
     && (input.beforeScene === undefined || isScene(input.beforeScene))
     && (input.projectDesign === undefined || isProjectDesignOutput(input.projectDesign));
 };
+const isWatermarkDetectionInput = (value: unknown): value is WatermarkDetectionBridgeInput => {
+  if (!value || typeof value !== 'object') return false;
+  const input = value as Record<string, unknown>;
+  return isNonEmpty(input.libraryId) && isNonEmpty(input.projectId) && isNonEmpty(input.sourceAssetId)
+    && isNonEmpty(input.connectionId) && (input.model === undefined || isNonEmpty(input.model));
+};
 
 export const createConversationHandler = (
   window: AgentWindow,
@@ -289,6 +297,18 @@ export const createImageEditHandler = (
   const workspace = getLibrary();
   if (!workspace || workspace.library.libraryId !== input.libraryId || workspace.library.openMode !== 'writable') return null;
   return submit(workspace, input);
+};
+
+export const createWatermarkDetectionHandler = (
+  window: AgentWindow,
+  trustedUrl: string,
+  getLibrary: () => ProjectLibraryHandle | null,
+  detect: (workspace: ProjectLibraryHandle, input: WatermarkDetectionBridgeInput) => Promise<unknown>,
+) => async (event: AgentRequest, input: unknown): Promise<unknown> => {
+  if (!isTrustedProjectLibraryRequest(event, window, trustedUrl) || !isWatermarkDetectionInput(input)) return null;
+  const workspace = getLibrary();
+  if (!workspace || workspace.library.libraryId !== input.libraryId || workspace.library.openMode !== 'writable') return null;
+  return detect(workspace, input);
 };
 
 export const cancelTaskHandler = (

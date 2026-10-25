@@ -76,12 +76,14 @@ const isProjectDesign = (value: unknown): value is ProjectDesign => {
   const design = value as Record<string, unknown>;
   return isWorkspaceId(design.id) && isWorkspaceId(design.assetId) && isWorkspaceId(design.sourceTaskId)
     && isWorkspaceId(design.title) && typeof design.width === 'number' && design.width > 0
-    && typeof design.height === 'number' && design.height > 0 && typeof design.createdAt === 'string';
+    && typeof design.height === 'number' && design.height > 0 && typeof design.createdAt === 'string'
+    && (design.kind === undefined || design.kind === 'design' || design.kind === 'reference');
 };
-const isProjectDesignsInput = (value: unknown): value is { libraryId: string; projectId: string; designs: ProjectDesign[] } => {
+const isProjectDesignsInput = (value: unknown): value is { libraryId: string; projectId: string; designs: ProjectDesign[]; canvasLayout?: ProjectCanvasLayout } => {
   if (!isProjectRef(value)) return false;
   const designs = (value as Record<string, unknown>).designs;
-  return Array.isArray(designs) && designs.every(isProjectDesign);
+  return Array.isArray(designs) && designs.every(isProjectDesign)
+    && ((value as Record<string, unknown>).canvasLayout === undefined || isCanvasLayoutInput({ ...value, layout: (value as Record<string, unknown>).canvasLayout }));
 };
 const isCanvasLayoutInput = (value: unknown): value is { libraryId: string; projectId: string; layout: ProjectCanvasLayout } => {
   if (!isProjectRef(value)) return false;
@@ -161,7 +163,7 @@ export const addProjectDesignsHandler = (
   window: ProjectWindow,
   trustedUrl: string,
   getLibrary: () => ProjectLibraryHandle | null,
-  addDesigns: (workspace: ProjectLibraryHandle, input: { libraryId: string; projectId: string; designs: ProjectDesign[] }) => Promise<ProjectDesign[]>,
+  addDesigns: (workspace: ProjectLibraryHandle, input: { libraryId: string; projectId: string; designs: ProjectDesign[]; canvasLayout?: ProjectCanvasLayout }) => Promise<ProjectDesign[]>,
 ) => async (event: ProjectRequest, input: unknown): Promise<ProjectDesign[] | null> => {
   if (!isTrustedProjectLibraryRequest(event, window, trustedUrl) || !isProjectDesignsInput(input)) return null;
   const workspace = getLibrary();

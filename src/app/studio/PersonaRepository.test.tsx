@@ -4,6 +4,22 @@ import { expect, it, vi } from 'vitest';
 import { PersonaRepository } from './PersonaRepository';
 import { personaProfiles } from '../../../tests/fixtures/personas';
 
+it('offers profile creation alongside the repository filters', () => {
+  const onCreate = vi.fn();
+  render(<PersonaRepository locale="zh-CN" profiles={personaProfiles} selectedId="" onSelect={vi.fn()} onCreate={onCreate} />);
+  fireEvent.click(screen.getByRole('button', { name: '新建档案' }));
+  expect(onCreate).toHaveBeenCalledOnce();
+});
+
+it('keeps archived profiles out of All and shows them through Archived', () => {
+  const archived = { ...personaProfiles[0]!, id: 'archived', status: 'archived' as const };
+  render(<PersonaRepository locale="en" profiles={[archived, personaProfiles[1]!]} selectedId="" onSelect={vi.fn()} />);
+  expect(screen.queryByRole('button', { name: 'Paper & Type' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Archived' }));
+  expect(screen.getByRole('button', { name: 'Paper & Type' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Clear Commerce' })).not.toBeInTheDocument();
+});
+
 it('filters compact profile rows and identifies the selected profile', () => {
   render(
     <PersonaRepository

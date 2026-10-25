@@ -216,15 +216,11 @@ export const App = () => {
       {phase !== 'splash' && !entered && <WindowBar copy={copy} locale={locale} theme={theme} nativeControlSide={nativeControlSide} onLocaleChange={changeLocale} onThemeChange={changeTheme} themeLabel={t(locale, '切换主题', 'Switch theme')} />}
       {phase === 'splash' ? (
         <section className="startup-splash" aria-label={copy.appName}>
-          <div className="startup-splash__topline">
-            <span className="startup-splash__system-mark">DESIGNHUB / BOOT SEQUENCE</span>
-            <span className="startup-splash__system-state">LOCAL FIRST</span>
-          </div>
           <div className="startup-splash__frame">
             <div className="startup-splash__brand">
               <picture>
-                <img className="startup-splash__logo startup-splash__logo--light" src="./designhub-splash-logo-light.png" alt={copy.appName} />
-                <img className="startup-splash__logo startup-splash__logo--dark" src="./designhub-splash-logo-dark.png" alt="" aria-hidden="true" />
+                <img className="startup-splash__logo startup-splash__logo--light" src="./designhub-logo-light.png" alt={copy.appName} />
+                <img className="startup-splash__logo startup-splash__logo--dark" src="./designhub-logo-dark.png" alt="" aria-hidden="true" />
               </picture>
               <div>
                 <strong>{copy.appName}</strong>
@@ -257,10 +253,6 @@ export const App = () => {
                 ))}
               </div>
             </div>
-          </div>
-          <div className="startup-splash__footer">
-            <span>▣ LOCAL FIRST ENCLAVE · AES-256 ISOLATED</span>
-            <span>LATENCY: 0.1ms · READY</span>
           </div>
         </section>
       ) : phase === 'model' ? (

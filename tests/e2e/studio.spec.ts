@@ -1,6 +1,91 @@
 import { expect, test } from 'playwright/test';
 import { gotoTestWorkspace, navigateFromUserMenu } from './test-workspace';
 
+test('canvas composer keeps the dock beside a compact neural presence', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await gotoTestWorkspace(page);
+  await page.getByRole('button', { name: '春间市集', exact: true }).click();
+
+  const composer = page.locator('.project-canvas-composer');
+  const measurements = await composer.evaluate((element) => {
+    const bounds = (selector: string) => {
+      const rect = element.querySelector<HTMLElement>(selector)!.getBoundingClientRect();
+      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    };
+    const rect = element.getBoundingClientRect();
+    return {
+      composer: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      dock: bounds('.conversation-dock'),
+      presence: bounds('.project-canvas-analysis-presence'),
+      input: bounds('textarea'),
+    };
+  });
+  expect(measurements.composer.width).toBeLessThanOrEqual(620);
+  expect(measurements.composer.height).toBeLessThanOrEqual(150);
+  expect(measurements.presence.x + measurements.presence.width).toBeLessThanOrEqual(measurements.dock.x + 1);
+  expect(Math.abs(
+    measurements.presence.y + measurements.presence.height / 2 - measurements.dock.y - measurements.dock.height / 2,
+  )).toBeLessThanOrEqual(1);
+  expect(measurements.input.width).toBeGreaterThan(300);
+});
+
+test('canvas composer keeps ratio and designer menus visible above the dock', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await gotoTestWorkspace(page);
+  await page.getByRole('button', { name: '春间市集', exact: true }).click();
+
+  const ratio = page.getByRole('combobox', { name: '设计稿比例' });
+  await ratio.click();
+  const ratioMenu = page.locator('.ui-select__menu--portal.is-open');
+  await expect(ratioMenu).toBeVisible();
+  expect((await ratioMenu.boundingBox())?.y ?? 0).toBeGreaterThan(0);
+  expect((await ratioMenu.boundingBox())?.y ?? 0).toBeLessThan(await ratio.boundingBox().then((box) => box?.y ?? 0));
+  await page.getByRole('option', { name: '原图' }).click();
+
+  const designer = page.getByRole('combobox', { name: '设计师' });
+  await designer.click();
+  const designerMenu = page.locator('.ui-select__menu--portal.is-open');
+  await expect(designerMenu).toBeVisible();
+  const designerMenuBox = await designerMenu.boundingBox();
+  expect(designerMenuBox?.y ?? 0).toBeLessThan(await designer.boundingBox().then((box) => box?.y ?? 0));
+  expect(designerMenuBox?.width).toBe(174);
+  expect(designerMenuBox?.height ?? 999).toBeLessThan(150);
+  for (const avatar of await designerMenu.locator('.persona-artwork--avatar, .conversation-dock__designer-placeholder').all()) {
+    expect((await avatar.boundingBox())?.width).toBe(20);
+    expect((await avatar.boundingBox())?.height).toBe(20);
+  }
+  await designerMenu.getByRole('option', { name: '清晰商业' }).click();
+  await expect(designerMenu).toBeHidden();
+});
+
+test('home composer keeps ratio and designer menus visible above the dock', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await gotoTestWorkspace(page);
+
+  const ratio = page.getByRole('combobox', { name: '设计稿比例' });
+  await ratio.click();
+  const ratioMenu = page.locator('.ui-select__menu--portal.is-open');
+  await expect(ratioMenu).toBeVisible();
+  await page.waitForTimeout(180);
+  expect((await ratioMenu.boundingBox())?.width ?? 0).toBeCloseTo(86, 1);
+  await page.getByRole('option', { name: '原图' }).click();
+
+  const designer = page.getByRole('combobox', { name: '设计师' });
+  await designer.click();
+  const designerMenu = page.locator('.ui-select__menu--portal.is-open');
+  await expect(designerMenu).toBeVisible();
+  await page.waitForTimeout(180);
+  const designerMenuBox = await designerMenu.boundingBox();
+  expect(designerMenuBox?.width ?? 0).toBeCloseTo(174, 1);
+  expect(designerMenuBox?.height ?? 999).toBeLessThan(150);
+  for (const avatar of await designerMenu.locator('.persona-artwork--avatar, .conversation-dock__designer-placeholder').all()) {
+    expect((await avatar.boundingBox())?.width).toBe(20);
+    expect((await avatar.boundingBox())?.height).toBe(20);
+  }
+  await designerMenu.getByRole('option', { name: '清晰商业' }).click();
+  await expect(designerMenu).toBeHidden();
+});
+
 test('project canvas persists layout and returns home through project actions', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 720 });
   await gotoTestWorkspace(page);
@@ -208,7 +293,7 @@ for (const theme of ['dark', 'light'] as const) {
 
     await page.getByRole('button', { name: /春间市集|Spring in bloom/ }).click();
     await expect(page.locator('.studio-sidebar')).toHaveCount(0);
-    const toolbarStyle = await page.locator('.project-canvas-toolbar--bottom').evaluate((element) => {
+    const composerStyle = await page.locator('.project-canvas-composer').evaluate((element) => {
       const style = getComputedStyle(element);
       return { bottom: style.bottom };
     });
@@ -216,7 +301,7 @@ for (const theme of ['dark', 'light'] as const) {
       const style = getComputedStyle(element);
       return { position: style.position, backdropFilter: style.backdropFilter };
     });
-    expect(toolbarStyle.bottom).toBe('18px');
+    expect(composerStyle.bottom).toBe('18px');
     expect(dockStyle.position).toBe('relative');
     expect(dockStyle.backdropFilter === 'none' || dockStyle.backdropFilter.includes('blur(')).toBe(true);
   });
@@ -521,15 +606,16 @@ test('project list scrolls independently while creation controls remain fixed', 
   await page.screenshot({ path: testInfo.outputPath('home-1280x800.png'), fullPage: true });
 });
 
-test('designer creation opens over home and the selected home designer carries into a project', async ({ page }, testInfo) => {
+test('designer repository offers creation and the selected home designer carries into a project', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await gotoTestWorkspace(page);
   await navigateFromUserMenu(page, '设计师');
+  await expect(page.getByLabel('设计师档案库')).toBeVisible();
+  await page.getByRole('button', { name: '新建档案', exact: true }).click();
   const portfolioDialog = page.getByRole('dialog', { name: /导入作品集分析/ });
   await expect(portfolioDialog).toBeVisible();
-  await expect(page.getByRole('heading', { name: '欢迎使用 Design Hub' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: '设计师', level: 1 })).toHaveCount(0);
   await portfolioDialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.getByRole('button', { name: '返回项目', exact: true }).click();
   await page.getByRole('button', { name: '查看设计师档案：清晰商业' }).click();
   const inspector = page.getByRole('dialog', { name: '设计师信息' });
   const dossier = inspector.getByRole('region', { name: '清晰商业设计师档案' });

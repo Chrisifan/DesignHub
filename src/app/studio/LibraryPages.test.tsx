@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 
 import type { Locale } from '../i18n';
 import { LibraryPages } from './LibraryPages';
@@ -9,6 +9,8 @@ import type { TaskRecord } from '../../features/tasks/state';
 import { previewAssets } from '../../../tests/fixtures/libraries';
 import { personaProfiles } from '../../../tests/fixtures/personas';
 import { PageToolbarHost, PageToolbarProvider } from './PageToolbar';
+
+beforeEach(() => localStorage.clear());
 
 const Harness = ({
   initialView = 'designers',
@@ -76,7 +78,7 @@ const TaskHarness = ({ libraryId = 'workspace-1' }: { libraryId?: string }) => (
 it('exposes portfolio analysis as the only new-designer flow', () => {
   render(<Harness />);
   expect(document.querySelector('.designer-library-page')).toHaveClass('designer-library-page--plain');
-  fireEvent.click(screen.getByRole('button', { name: '从作品集创建' }));
+  fireEvent.click(screen.getByRole('button', { name: '新建档案' }));
   const dialog = screen.getByRole('dialog', { name: '导入作品集分析 · 生成 AI 设计师档案' });
   expect(within(dialog).queryByRole('textbox', { name: '作品集链接' })).not.toBeInTheDocument();
   expect(within(dialog).queryByRole('button', { name: '选择图片' })).not.toBeInTheDocument();
@@ -455,6 +457,167 @@ it('hydrates backup preferences from workspace storage and writes updates throug
   expect(screen.getByRole('combobox', { name: '备份周期' })).toHaveValue('weekly');
   fireEvent.change(screen.getByRole('combobox', { name: '备份周期' }), { target: { value: 'daily' } });
   await waitFor(() => expect(saveWorkspaceSettings).toHaveBeenCalledWith('workspace-1', expect.objectContaining({ formatVersion: 1, backup: expect.objectContaining({ schedule: 'daily' }) })));
+});
+
+const backupPageProps = (libraryId: string) => ({
+  libraryId,
+  locale: 'zh-CN' as const,
+  theme: 'system' as const,
+  navigate: vi.fn(),
+  notify: vi.fn(),
+  onThemeChange: vi.fn(),
+  onLocaleChange: vi.fn(),
+});
+
+it('checks overdue backups at startup even while the storage destination is hidden', async () => {
+  const libraryId = 'backup-hidden-startup';
+  const createWorkspaceBackup = vi.fn(async () => ({ directory: '/Backups/startup', libraryId, createdAt: new Date().toISOString() }));
+  localStorage.setItem(`designhub.backup.${libraryId}`, JSON.stringify({ destinationParentDirectory: '/Backups', schedule: 'daily', lastRunAt: 'invalid', lastArtifactPath: null }));
+  window.designhub = { createWorkspaceBackup };
+  render(<LibraryPages {...backupPageProps(libraryId)} view="storage" active={false} />);
+
+  await waitFor(() => expect(createWorkspaceBackup).toHaveBeenCalledTimes(1));
+  expect(createWorkspaceBackup).toHaveBeenCalledWith(libraryId, '/Backups');
+});
+
+it('waits for workspace settings before running an overdue cached schedule', async () => {
+  const libraryId = 'backup-settings-hydration';
+  let load!: (settings: { formatVersion: 1; backup: { destinationParentDirectory: string; schedule: 'manual'; lastRunAt: null; lastArtifactPath: null } }) => void;
+  const createWorkspaceBackup = vi.fn(async () => null);
+  localStorage.setItem(`designhub.backup.${libraryId}`, JSON.stringify({ destinationParentDirectory: '/Stale', schedule: 'daily', lastRunAt: null, lastArtifactPath: null }));
+  window.designhub = { createWorkspaceBackup, loadWorkspaceSettings: () => new Promise((resolve) => { load = resolve; }) };
+  render(<LibraryPages {...backupPageProps(libraryId)} view="storage" active={false} />);
+  expect(createWorkspaceBackup).not.toHaveBeenCalled();
+
+  await act(async () => { load({ formatVersion: 1, backup: { destinationParentDirectory: '/Current', schedule: 'manual', lastRunAt: null, lastArtifactPath: null } }); });
+  expect(createWorkspaceBackup).not.toHaveBeenCalled();
+});
+
+it('does not immediately retry a failed backup after rerenders or remounts', async () => {
+  const libraryId = 'backup-failed-remount';
+  const createWorkspaceBackup = vi.fn(async () => { throw new Error('Disk unavailable'); });
+  localStorage.setItem(`designhub.backup.${libraryId}`, JSON.stringify({ destinationParentDirectory: '/Backups', schedule: 'weekly', lastRunAt: null, lastArtifactPath: null }));
+  window.designhub = { createWorkspaceBackup };
+  const props = backupPageProps(libraryId);
+  const page = render(<LibraryPages {...props} view="storage" active={false} />);
+  await act(async () => {});
+  expect(createWorkspaceBackup).toHaveBeenCalledTimes(1);
+  page.rerender(<LibraryPages {...props} view="storage" active />);
+  await act(async () => {});
+  page.unmount();
+  render(<LibraryPages {...props} view="storage" active />);
+  await act(async () => {});
+  expect(createWorkspaceBackup).toHaveBeenCalledTimes(1);
+});
+
+it.each(['storage', 'settings'] as const)('checks a newly overdue backup when entering %s', async (view) => {
+  const libraryId = `backup-enter-${view}`;
+  const startedAt = Date.parse('2026-09-13T12:00:00.000Z');
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+  const createWorkspaceBackup = vi.fn(async () => ({ directory: '/Backups/entry', libraryId, createdAt: new Date(Date.now()).toISOString() }));
+  localStorage.setItem(`designhub.backup.${libraryId}`, JSON.stringify({ destinationParentDirectory: '/Backups', schedule: 'daily', lastRunAt: new Date(startedAt - 86_400_000 + 1).toISOString(), lastArtifactPath: null }));
+  window.designhub = { createWorkspaceBackup };
+  const props = backupPageProps(libraryId);
+  const pages = (active: boolean) => <>
+    <LibraryPages {...props} view="storage" active={view === 'storage' && active} />
+    {view === 'settings' && <LibraryPages {...props} view="settings" active={active} />}
+  </>;
+  try {
+    const page = render(pages(false));
+    await act(async () => {});
+    expect(createWorkspaceBackup).not.toHaveBeenCalled();
+    clock.mockReturnValue(startedAt + 1);
+    page.rerender(pages(true));
+    await act(async () => {});
+    expect(createWorkspaceBackup).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('checks backups each minute only while the application destination is mounted', async () => {
+  const libraryId = 'backup-minute-runtime';
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-13T12:00:00.000Z'));
+  const createWorkspaceBackup = vi.fn(async () => ({ directory: '/Backups/minute', libraryId, createdAt: new Date().toISOString() }));
+  localStorage.setItem(`designhub.backup.${libraryId}`, JSON.stringify({ destinationParentDirectory: '/Backups', schedule: 'daily', lastRunAt: new Date(Date.now() - 86_400_000 + 60_000).toISOString(), lastArtifactPath: null }));
+  window.designhub = { createWorkspaceBackup };
+  try {
+    const page = render(<LibraryPages {...backupPageProps(libraryId)} view="storage" active={false} />);
+    await act(async () => {});
+    await act(async () => { await vi.advanceTimersByTimeAsync(59_999); });
+    expect(createWorkspaceBackup).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(createWorkspaceBackup).toHaveBeenCalledTimes(1);
+    page.unmount();
+    await vi.advanceTimersByTimeAsync(86_400_000);
+    expect(createWorkspaceBackup).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('never runs automatic backups for a read-only workspace', async () => {
+  const libraryId = 'backup-read-only';
+  const createWorkspaceBackup = vi.fn(async () => null);
+  localStorage.setItem(`designhub.backup.${libraryId}`, JSON.stringify({ destinationParentDirectory: '/Backups', schedule: 'daily', lastRunAt: null, lastArtifactPath: null }));
+  window.designhub = { createWorkspaceBackup };
+  render(<LibraryPages {...backupPageProps(libraryId)} view="storage" readOnly />);
+  await act(async () => {});
+  expect(createWorkspaceBackup).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('preserves new destination and schedule when a backup from the previous mount completes (cache writes fail: %s)', async (cacheWritesFail) => {
+  const libraryId = `backup-pending-remount-${cacheWritesFail}`;
+  let finish!: (artifact: { directory: string; libraryId: string; createdAt: string }) => void;
+  const createWorkspaceBackup = vi.fn(() => new Promise<{ directory: string; libraryId: string; createdAt: string }>((resolve) => { finish = resolve; }));
+  const saveWorkspaceSettings = vi.fn(async () => true);
+  const chooseWorkspaceBackupDirectory = vi.fn(async () => '/Destination-B');
+  localStorage.setItem(`designhub.backup.${libraryId}`, JSON.stringify({ destinationParentDirectory: '/Destination-A', schedule: 'daily', lastRunAt: null, lastArtifactPath: null }));
+  const setItem = cacheWritesFail ? vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Cache full'); }) : null;
+  try {
+    window.designhub = { createWorkspaceBackup, saveWorkspaceSettings, chooseWorkspaceBackupDirectory };
+    const props = backupPageProps(libraryId);
+    const firstMount = render(<LibraryPages {...props} view="storage" />);
+    await act(async () => {});
+    expect(createWorkspaceBackup).toHaveBeenCalledWith(libraryId, '/Destination-A');
+    firstMount.unmount();
+    render(<LibraryPages {...props} view="storage" />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: '备份' }));
+    fireEvent.click(screen.getByRole('button', { name: '选择备份位置' }));
+    await act(async () => {});
+    fireEvent.change(screen.getByRole('combobox', { name: '备份周期' }), { target: { value: 'weekly' } });
+    const artifact = { directory: '/Destination-A/completed', libraryId, createdAt: new Date().toISOString() };
+    await act(async () => { finish(artifact); });
+
+    expect(saveWorkspaceSettings).toHaveBeenLastCalledWith(libraryId, { formatVersion: 1, backup: {
+      destinationParentDirectory: '/Destination-B', schedule: 'weekly', lastRunAt: artifact.createdAt, lastArtifactPath: artifact.directory,
+    } });
+    expect(createWorkspaceBackup).toHaveBeenCalledTimes(1);
+  } finally {
+    setItem?.mockRestore();
+  }
+});
+
+it.each([false, true])('runs hydrated schedules when cache writes fail (cache reads unavailable: %s)', async (readsUnavailable) => {
+  const libraryId = `backup-unavailable-cache-${readsUnavailable}`;
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Cache full'); });
+  const getItem = readsUnavailable ? vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('Cache unavailable'); }) : null;
+  const createWorkspaceBackup = vi.fn(async () => ({ directory: '/DiskBackups/completed', libraryId, createdAt: new Date().toISOString() }));
+  window.designhub = {
+    createWorkspaceBackup,
+    loadWorkspaceSettings: async () => ({ formatVersion: 1, backup: { destinationParentDirectory: '/DiskBackups', schedule: 'daily', lastRunAt: null, lastArtifactPath: null } }),
+  };
+  try {
+    render(<LibraryPages {...backupPageProps(libraryId)} view="storage" active={false} />);
+    await act(async () => {});
+    expect(createWorkspaceBackup).toHaveBeenCalledWith(libraryId, '/DiskBackups');
+    expect(createWorkspaceBackup).toHaveBeenCalledTimes(1);
+  } finally {
+    setItem.mockRestore();
+    getItem?.mockRestore();
+  }
 });
 
 it('exports a redacted diagnostics preview through the desktop bridge', async () => {

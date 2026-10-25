@@ -7,6 +7,7 @@ import {
   imageEditSubmitChannel,
   imageGenerationSubmitChannel,
   imageGenerationTestChannel,
+  watermarkDetectionChannel,
   taskCancelChannel,
   taskRetryChannel,
 } from './agent';
@@ -30,6 +31,7 @@ describe('registerAgentHandlers', () => {
     testImageGeneration: vi.fn(),
     submitDesignerArtworkGeneration: vi.fn(),
     submitImageEdit: vi.fn(),
+    detectWatermarks: vi.fn(),
     cancelTask: vi.fn(),
     retryTask: vi.fn(),
   });
@@ -52,6 +54,7 @@ describe('registerAgentHandlers', () => {
       imageGenerationTestChannel,
       designerArtworkGenerationSubmitChannel,
       imageEditSubmitChannel,
+      watermarkDetectionChannel,
       taskCancelChannel,
       taskRetryChannel,
     ]);
@@ -63,5 +66,19 @@ describe('registerAgentHandlers', () => {
 
     expect(await registrations.get(conversationSubmitChannel)?.(event, {})).toBeNull();
     expect(await registrations.get(taskCancelChannel)?.(event, {})).toBe(false);
+  });
+
+  it('registers watermark detection as a project-bound trusted action', async () => {
+    const workspace = { library: { libraryId: 'library-1', openMode: 'writable' } } as never;
+    const detectWatermarks = vi.fn(async () => [{ x: 0.1, y: 0.2, width: 0.2, height: 0.1 }]);
+    const frame = { url: 'http://localhost:5173' };
+    const sender = { mainFrame: frame, getURL: () => 'http://localhost:5173' };
+    registerAgentHandlers({ ...options(), getLibrary: () => workspace, getWindow: () => ({ webContents: sender } as never), detectWatermarks });
+    const event = { sender, senderFrame: frame };
+    const input = { libraryId: 'library-1', projectId: 'project-1', sourceAssetId: 'asset-1', connectionId: 'provider-1' };
+
+    await expect(registrations.get(watermarkDetectionChannel)?.(event, input)).resolves.toEqual([{ x: 0.1, y: 0.2, width: 0.2, height: 0.1 }]);
+    expect(detectWatermarks).toHaveBeenCalledWith(workspace, input);
+    expect(await registrations.get(watermarkDetectionChannel)?.(event, { ...input, sourceAssetId: '' })).toBeNull();
   });
 });

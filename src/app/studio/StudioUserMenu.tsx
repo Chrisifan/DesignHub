@@ -68,22 +68,42 @@ export const StudioUserMenu = ({
   importDisabled = false,
 }: StudioUserMenuProps) => {
   const [open, setOpen] = useState(false);
+  const [menuMounted, setMenuMounted] = useState(false);
+  const closeTimerRef = useRef<number | undefined>(undefined);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+
+  const openMenu = (): void => {
+    if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+    setMenuMounted(true);
+    setOpen(true);
+  };
+  const closeMenu = (): void => {
+    setOpen(false);
+    if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = window.setTimeout(() => {
+      setMenuMounted(false);
+      closeTimerRef.current = undefined;
+    }, 160);
+  };
 
   const menuItems = (): HTMLButtonElement[] => (
     [...(rootRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])]
   );
   const closeAndRestoreFocus = (): void => {
-    setOpen(false);
+    closeMenu();
     triggerRef.current?.focus({ preventScroll: true });
   };
+
+  useEffect(() => () => {
+    if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+  }, []);
 
   useEffect(() => {
     if (!open) return undefined;
     queueMicrotask(() => menuItems()[0]?.focus({ preventScroll: true }));
     const closeOutside = (event: PointerEvent): void => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+      if (!rootRef.current?.contains(event.target as Node)) closeMenu();
     };
     const closeOnEscape = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') closeAndRestoreFocus();
@@ -99,12 +119,12 @@ export const StudioUserMenu = ({
   const chooseView = (view: View): void => {
     triggerRef.current?.focus({ preventScroll: true });
     onNavigate(view);
-    setOpen(false);
+    closeMenu();
   };
   const chooseAction = (action: () => void): void => {
     triggerRef.current?.focus({ preventScroll: true });
     action();
-    setOpen(false);
+    closeMenu();
   };
   const avatarText = (operatorName.trim() || 'S').slice(0, 1).toUpperCase();
   const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
@@ -138,11 +158,11 @@ export const StudioUserMenu = ({
         aria-label={t(locale, '打开用户菜单', 'Open user menu')}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => (open ? closeMenu() : openMenu())}
         onKeyDown={(event) => {
           if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
           event.preventDefault();
-          setOpen(true);
+          openMenu();
           queueMicrotask(() => {
             const items = menuItems();
             items[event.key === 'ArrowUp' ? items.length - 1 : 0]?.focus({ preventScroll: true });
@@ -151,8 +171,8 @@ export const StudioUserMenu = ({
       >
         {avatarDataUrl ? <img className="operator-avatar operator-avatar--image" src={avatarDataUrl} alt={t(locale, '用户头像', 'User avatar')} /> : <span className="operator-avatar">{avatarText}</span>}
       </button>
-      {open ? (
-        <div className="studio-user-menu__popover" role="menu" onKeyDown={onMenuKeyDown}>
+      {menuMounted ? (
+        <div className={`ui-menu-surface ui-menu-surface--animated studio-user-menu__popover ${open ? 'is-open' : 'is-closed'}`} role="menu" aria-hidden={open ? undefined : true} onKeyDown={onMenuKeyDown}>
           {groups.map((group) => (
             <div className="studio-user-menu__group" key={group.en}>
               <p>{t(locale, group.zh, group.en)}</p>

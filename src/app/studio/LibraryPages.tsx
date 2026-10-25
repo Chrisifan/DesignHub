@@ -4,6 +4,7 @@ import {
   useCallback,
   useMemo,
   useEffect,
+  useRef,
   useState,
   type ClipboardEvent,
   type DragEvent,
@@ -37,7 +38,7 @@ import { providerCredentialAccount, providerProfiles, type ProviderConfigMap, ty
 import { getProviderProfileStatus, mergeProviderConnectionStatus, type ProviderConnectionStatusMap } from '../../features/providers/status';
 import type { DesignGenerationSlotId, TaskRecord } from '../../features/tasks/state';
 import type { TrashedProject } from '../../features/workspace/project-store';
-import { shouldRunScheduledBackup, backupIntervalMs, type BackupSchedule } from '../../features/workspace/backup-schedule';
+import { BACKUP_CHECK_INTERVAL_MS, runtimeBackupScheduler, type BackupSchedule } from '../../features/workspace/backup-schedule';
 import type { WorkspaceSettings } from '../../features/workspace/settings';
 import type { BatchImageTool, ImageToolJob, ImageToolItem } from '../../features/image-tools/jobs';
 import { TaskResultDrawer } from './TaskResultDrawer';
@@ -60,7 +61,7 @@ type LibraryPagesProps = PageProps & {
   projectId?: string;
   operatorName?: string;
   onOperatorNameChange?: (name: string) => void;
-  onAssetAction?: (input: { assetId: string; mode: 'place' | 'reference' | 'replace'; projectId?: string }) => void;
+  onAssetAction?: (input: { assetId: string; mode: 'place' | 'reference' | 'replace'; projectId?: string }) => void | Promise<void>;
   preview?: boolean;
   initialAssets?: AssetItem[];
   initialProfiles?: PersonaProfile[];
@@ -88,20 +89,38 @@ type StorageTab = 'trash' | 'backup';
 type TaskCategory = 'all' | 'queued' | 'running' | 'completed' | 'failed';
 type BackupPreferences = { destinationParentDirectory: string | null; schedule: BackupSchedule; lastRunAt: string | null; lastArtifactPath: string | null };
 
+// The bridge identifies one application runtime. Keep preferences here even if
+// the optional browser cache is full or unavailable, including across remounts.
+const runtimeBackupPreferences = new WeakMap<ReturnType<typeof getDesktopApi>, Map<string, BackupPreferences>>();
+const getRuntimeBackupPreferences = (): Map<string, BackupPreferences> => {
+  const api = getDesktopApi();
+  let preferences = runtimeBackupPreferences.get(api);
+  if (!preferences) {
+    preferences = new Map();
+    runtimeBackupPreferences.set(api, preferences);
+  }
+  return preferences;
+};
 const backupPreferencesKey = (libraryId: string): string => `designhub.backup.${libraryId}`;
 const readBackupPreferences = (libraryId: string): BackupPreferences => {
+  const runtime = getRuntimeBackupPreferences();
+  const current = runtime.get(libraryId);
+  if (current) return current;
   const fallback: BackupPreferences = { destinationParentDirectory: null, schedule: 'manual', lastRunAt: null, lastArtifactPath: null };
   try {
     const value = JSON.parse(localStorage.getItem(backupPreferencesKey(libraryId)) ?? '') as Partial<BackupPreferences>;
-    return {
+    const preferences: BackupPreferences = {
       destinationParentDirectory: typeof value.destinationParentDirectory === 'string' ? value.destinationParentDirectory : null,
       schedule: value.schedule === 'daily' || value.schedule === 'weekly' ? value.schedule : 'manual',
       lastRunAt: typeof value.lastRunAt === 'string' ? value.lastRunAt : null,
       lastArtifactPath: typeof value.lastArtifactPath === 'string' ? value.lastArtifactPath : null,
     };
+    runtime.set(libraryId, preferences);
+    return preferences;
   } catch { return fallback; }
 };
 const writeBackupPreferences = (libraryId: string, preferences: BackupPreferences): void => {
+  getRuntimeBackupPreferences().set(libraryId, { ...preferences });
   try { localStorage.setItem(backupPreferencesKey(libraryId), JSON.stringify(preferences)); } catch { /* in-memory fallback */ }
 };
 
@@ -402,10 +421,10 @@ const AssetsPage = ({
           locale={locale}
           onClose={() => setDrawerOpen(false)}
           footer={usingManagedAssets && selected.managed !== false && onAssetAction ? (
-            <div className="asset-detail-actions" role="group" aria-label={t(locale, '素材操作', 'Asset actions')}>
-              <Button icon="image" onClick={() => onAssetAction({ assetId: selected.id, mode: 'place', projectId })}>{t(locale, '放入画布', 'Place on canvas')}</Button>
-              <Button icon="eye" onClick={() => onAssetAction({ assetId: selected.id, mode: 'reference', projectId })}>{t(locale, '作为参考', 'Use as reference')}</Button>
-              <Button icon="rotate-ccw" onClick={() => onAssetAction({ assetId: selected.id, mode: 'replace', projectId })}>{t(locale, '替换选中图像', 'Replace selected image')}</Button>
+            <div className="asset-detail-actions" role="group" aria-label={t(locale, '素材操作', 'Asset actions')} title={readOnly ? t(locale, '当前工作区只读，无法修改画布。', 'This workspace is read-only; the canvas cannot be changed.') : undefined}>
+              <Button icon="image" disabled={readOnly} onClick={() => onAssetAction({ assetId: selected.id, mode: 'place', projectId })}>{t(locale, '放入画布', 'Place on canvas')}</Button>
+              <Button icon="eye" disabled={readOnly} onClick={() => onAssetAction({ assetId: selected.id, mode: 'reference', projectId })}>{t(locale, '作为参考', 'Use as reference')}</Button>
+              <Button icon="rotate-ccw" disabled={readOnly} onClick={() => onAssetAction({ assetId: selected.id, mode: 'replace', projectId })}>{t(locale, '替换选中图像', 'Replace selected image')}</Button>
             </div>
           ) : undefined}
         ><div
@@ -948,6 +967,7 @@ const TasksPage = ({
 
 const StoragePage = ({
   locale,
+  active,
   tab,
   onTabChange,
   libraryId,
@@ -955,6 +975,7 @@ const StoragePage = ({
   notify,
 }: {
   locale: Locale;
+  active: boolean;
   tab: StorageTab;
   onTabChange: (tab: StorageTab) => void;
   libraryId?: string;
@@ -968,6 +989,13 @@ const StoragePage = ({
   const [backupSchedule, setBackupSchedule] = useState<BackupSchedule>('manual');
   const [backupLastRunAt, setBackupLastRunAt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [preferencesReadyFor, setPreferencesReadyFor] = useState<string | null>(null);
+  const currentLibraryId = useRef(libraryId);
+  const setStorageBusy = useCallback((next: boolean): void => {
+    busyRef.current = next;
+    setBusy(next);
+  }, []);
   useEffect(() => {
     let cancelled = false;
     if (!libraryId || readOnly) {
@@ -985,6 +1013,8 @@ const StoragePage = ({
     return () => { cancelled = true; };
   }, [locale, notify, readOnly, libraryId]);
   useEffect(() => {
+    currentLibraryId.current = libraryId;
+    setPreferencesReadyFor(null);
     if (!libraryId) {
       setBackupPath(null);
       setBackupDestination(null);
@@ -1006,12 +1036,14 @@ const StoragePage = ({
       const next = stored.backup;
       applyPreferences(next);
       writeBackupPreferences(libraryId, next);
-    }).catch(() => undefined);
+    }).catch(() => undefined).finally(() => {
+      if (!cancelled) setPreferencesReadyFor(libraryId);
+    });
     return () => { cancelled = true; };
   }, [libraryId]);
   const restore = async (projectId: string): Promise<void> => {
     if (!libraryId || readOnly) return;
-    setBusy(true);
+    setStorageBusy(true);
     try {
       const result = await getDesktopApi().restoreProjectFromTrash?.({ libraryId, projectId });
       if (result) {
@@ -1020,11 +1052,11 @@ const StoragePage = ({
       }
     } catch {
       notify?.(t(locale, '恢复失败，请重试', 'Restore failed; try again'));
-    } finally { setBusy(false); }
+    } finally { setStorageBusy(false); }
   };
   const purge = async (projectId: string): Promise<void> => {
     if (!libraryId || readOnly || !window.confirm(t(locale, '永久删除此项目？', 'Permanently delete this project?'))) return;
-    setBusy(true);
+    setStorageBusy(true);
     try {
       const result = await getDesktopApi().purgeProjectFromTrash?.({ libraryId, projectId });
       if (result) {
@@ -1033,27 +1065,55 @@ const StoragePage = ({
       }
     } catch {
       notify?.(t(locale, '删除失败，项目可能仍被引用', 'Delete failed; the project may still be referenced'));
-    } finally { setBusy(false); }
+    } finally { setStorageBusy(false); }
   };
-  const performBackup = useCallback(async (destinationParentDirectory: string): Promise<void> => {
-    if (!libraryId || readOnly || busy) return;
-    setBusy(true);
+  const performBackup = useCallback(async (destinationParentDirectory: string): Promise<boolean> => {
+    if (!libraryId || readOnly || busyRef.current) return false;
+    setStorageBusy(true);
     try {
       const artifact = await getDesktopApi().createWorkspaceBackup?.(libraryId, destinationParentDirectory);
       if (artifact) {
         const lastRunAt = artifact.createdAt;
-        setBackupPath(artifact.directory);
-        setBackupLastRunAt(lastRunAt);
-        persistBackupPreferences(libraryId, { destinationParentDirectory, schedule: backupSchedule, lastRunAt, lastArtifactPath: artifact.directory });
+        if (currentLibraryId.current === libraryId) {
+          setBackupPath(artifact.directory);
+          setBackupLastRunAt(lastRunAt);
+        }
+        persistBackupPreferences(libraryId, { ...readBackupPreferences(libraryId), lastRunAt, lastArtifactPath: artifact.directory });
         notify?.(t(locale, '备份已创建', 'Backup created'));
+        return true;
       }
     } catch {
       notify?.(t(locale, '备份失败，请重试', 'Backup failed; try again'));
-    } finally { setBusy(false); }
-  }, [backupSchedule, busy, locale, notify, readOnly, libraryId]);
+    } finally { setStorageBusy(false); }
+    return false;
+  }, [locale, notify, readOnly, libraryId, setStorageBusy]);
+  useEffect(() => {
+    if (!libraryId || preferencesReadyFor !== libraryId || readOnly) return;
+    const check = (): void => {
+      const preferences = readBackupPreferences(libraryId);
+      const destination = preferences.destinationParentDirectory;
+      if (!destination || busyRef.current) return;
+      void runtimeBackupScheduler.check({
+        libraryId,
+        schedule: preferences.schedule,
+        lastRunAt: preferences.lastRunAt,
+        run: () => performBackup(destination),
+      });
+    };
+    const unsubscribe = runtimeBackupScheduler.subscribe(libraryId, check);
+    check();
+    const timer = window.setInterval(check, BACKUP_CHECK_INTERVAL_MS);
+    return () => {
+      unsubscribe();
+      window.clearInterval(timer);
+    };
+  }, [backupDestination, backupSchedule, libraryId, performBackup, preferencesReadyFor, readOnly]);
+  useEffect(() => {
+    if (active && libraryId) runtimeBackupScheduler.requestCheck(libraryId);
+  }, [active, libraryId]);
   const chooseBackupDestination = async (): Promise<void> => {
     if (!libraryId || readOnly || busy) return;
-    setBusy(true);
+    setStorageBusy(true);
     try {
       const destination = await getDesktopApi().chooseWorkspaceBackupDirectory?.('destination');
       if (!destination) return;
@@ -1063,7 +1123,7 @@ const StoragePage = ({
       notify?.(t(locale, '备份位置已更新', 'Backup destination updated'));
     } catch {
       notify?.(t(locale, '无法选择备份位置', 'Could not choose a backup destination'));
-    } finally { setBusy(false); }
+    } finally { setStorageBusy(false); }
   };
   const createBackup = async (): Promise<void> => {
     if (!libraryId || readOnly) return;
@@ -1076,7 +1136,7 @@ const StoragePage = ({
     setBackupDestination(destination);
     const preferences = readBackupPreferences(libraryId);
     persistBackupPreferences(libraryId, { ...preferences, destinationParentDirectory: destination, schedule: backupSchedule });
-    await performBackup(destination);
+    await runtimeBackupScheduler.run(libraryId, () => performBackup(destination));
   };
   const updateBackupSchedule = (schedule: BackupSchedule): void => {
     if (!libraryId) return;
@@ -1084,19 +1144,9 @@ const StoragePage = ({
     const preferences = readBackupPreferences(libraryId);
     persistBackupPreferences(libraryId, { ...preferences, schedule });
   };
-  useEffect(() => {
-    if (!libraryId || readOnly || !backupDestination) return undefined;
-    const interval = backupIntervalMs(backupSchedule);
-    if (interval === null) return undefined;
-    const timer = window.setInterval(() => {
-      const preferences = readBackupPreferences(libraryId);
-      if (shouldRunScheduledBackup({ schedule: backupSchedule, lastRunAt: preferences.lastRunAt ?? backupLastRunAt, now: Date.now() })) void performBackup(backupDestination);
-    }, Math.min(interval, 60 * 1000));
-    return () => window.clearInterval(timer);
-  }, [backupDestination, backupLastRunAt, backupSchedule, performBackup, readOnly, libraryId]);
   const restoreBackup = async (): Promise<void> => {
     if (!libraryId || readOnly || busy) return;
-    setBusy(true);
+    setStorageBusy(true);
     try {
       const api = getDesktopApi();
       const backupDirectory = await api.chooseWorkspaceBackupDirectory?.('source');
@@ -1108,7 +1158,7 @@ const StoragePage = ({
       notify?.(t(locale, `备份已恢复到 ${result.directory}`, `Backup restored to ${result.directory}`));
     } catch {
       notify?.(t(locale, '恢复失败，请重试', 'Restore failed; try again'));
-    } finally { setBusy(false); }
+    } finally { setStorageBusy(false); }
   };
   const hasWorkspace = Boolean(libraryId);
   return (
@@ -1466,6 +1516,9 @@ export const LibraryPages = ({
   designerCreateRequestId,
   onDesignerProfilesChange,
 }: LibraryPagesProps) => {
+  useEffect(() => {
+    if (view === 'settings' && active && libraryId) runtimeBackupScheduler.requestCheck(libraryId);
+  }, [active, libraryId, view]);
   const [imageToolJobs, setImageToolJobs] = useState<Array<{ job: ImageToolJob; items: ImageToolItem[] }>>([]);
   const refreshImageToolJobs = useCallback(async (): Promise<void> => {
     const api = getDesktopApi();
@@ -1571,6 +1624,7 @@ export const LibraryPages = ({
     storage: (
       <StoragePage
         locale={locale}
+        active={active}
         tab={storageTab}
         onTabChange={setStorageTab}
         libraryId={libraryId}

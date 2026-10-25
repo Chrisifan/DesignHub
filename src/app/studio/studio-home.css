@@ -23,8 +23,7 @@
   :root:not([data-theme='light']) .studio-home__brand-mark--dark { display: block; }
 }
 
-.studio-home-projects,
-.studio-user-menu__popover {
+.studio-home-projects {
   border: 1px solid var(--shell-glass-border);
   background: var(--shell-glass);
   backdrop-filter: var(--shell-backdrop);
@@ -39,8 +38,6 @@
   border-radius: var(--radius-ui);
   box-shadow: inset 0 1px 0 color-mix(in srgb, white 8%, transparent);
 }
-
-.studio-user-menu__popover { box-shadow: var(--shadow-overlay); }
 
 .studio-home-projects__heading,
 .home-designer-rail__heading,
@@ -126,5 +123,5 @@
 
 @media (prefers-reduced-transparency: reduce) {
   .studio-home-projects,
-  .studio-user-menu__popover { background: var(--surface-container); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .studio-user-menu__popover { background: var(--glass-solid); backdrop-filter: none; -webkit-backdrop-filter: none; }
 }
