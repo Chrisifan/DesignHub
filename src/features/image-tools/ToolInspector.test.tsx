@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { ToolInspector } from './ToolInspector';
 
@@ -8,16 +8,17 @@ it('renders tool controls from explicit definitions', () => {
   expect(screen.getByRole('spinbutton', { name: /height/i })).toBeTruthy();
 });
 
-it('shows a mask editor for regional tools and forwards an applied region', () => {
+it('renders descriptive tool fields as multiline textareas', () => {
+  render(<ToolInspector tool="inpaint" params={{ prompt: 'Keep the sky' }} onToolChange={() => undefined} onParamsChange={() => undefined} />);
+  expect(screen.getByRole('textbox', { name: 'Prompt' }).tagName).toBe('TEXTAREA');
+});
+
+it('shows a multi-region editor for regional tools', () => {
   const onApply = vi.fn();
-  render(<ToolInspector tool="remove-object" params={{}} image={{ width: 100, height: 100 }} onApplyRegion={onApply} onToolChange={() => undefined} onParamsChange={() => undefined} />);
-  expect(screen.getByRole('form', { name: /mask editor/i })).toBeTruthy();
-  const x = screen.getByLabelText(/x/i);
-  expect(x).toBeTruthy();
-  fireEvent.change(screen.getByLabelText(/width/i), { target: { value: '20' } });
-  fireEvent.change(screen.getByLabelText(/height/i), { target: { value: '20' } });
-  fireEvent.click(screen.getByRole('button', { name: /apply mask/i }));
-  expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ width: 20, height: 20 }));
+  render(<ToolInspector tool="inpaint" params={{}} image={{ width: 100, height: 100 }} onApplyRegion={onApply} onToolChange={() => undefined} onParamsChange={() => undefined} />);
+  expect(screen.getByRole('form', { name: 'Region selection' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Select regions' }));
+  expect(screen.getByText(/Drag on the image/)).toBeInTheDocument();
 });
 
 it('localizes enum values in the parameter controls', () => {
@@ -77,43 +78,14 @@ it('offers existing assets and local image selection for the asset source', () =
 
   const assetSelect = screen.getByLabelText('背景素材');
   fireEvent.click(assetSelect);
-  const assetMenu = document.querySelector('.ui-select__menu--portal');
-  expect(assetMenu).not.toBeNull();
-  fireEvent.click((assetMenu as HTMLElement).querySelectorAll('button')[1] as HTMLButtonElement);
+  fireEvent.click(screen.getByRole('option', { name: '已有背景' }));
   expect(onParamsChange).toHaveBeenCalledWith(expect.objectContaining({ backgroundAssetId: 'asset-existing' }));
 
   fireEvent.change(screen.getByLabelText('选择图片'), { target: { files: [file] } });
   expect(onChooseImage).toHaveBeenCalledWith(file);
 });
 
-it('automatically removes detected watermarks and shows the result actions', async () => {
-  const onAutoRunWatermarks = vi.fn(async () => ({ assetId: 'asset-result', url: 'data:image/png;base64,result' }));
-  const onConfirmWatermark = vi.fn();
-  render(<ToolInspector
-    tool="remove-watermark"
-    params={{ rightsConfirmed: 'confirmed', feather: 10 }}
-    image={{ width: 1000, height: 500 }}
-    onToolChange={() => undefined}
-    onParamsChange={() => undefined}
-    onDetectWatermarks={async () => [{ x: 0.1, y: 0.2, width: 0.3, height: 0.1 }]}
-    onAutoRunWatermarks={onAutoRunWatermarks}
-    onConfirmWatermark={onConfirmWatermark}
-    imagePreviewUrl="data:image/png;base64,preview"
-  />);
-
-  const result = await screen.findByRole('img', { name: 'Watermark removal result' });
-  expect(result).toHaveAttribute('src', 'data:image/png;base64,result');
-  expect(onAutoRunWatermarks).toHaveBeenCalledWith([{ x: 100, y: 100, width: 300, height: 50 }]);
-  expect(screen.getByRole('button', { name: 'Adjust region' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Confirm and add to canvas' })).toBeInTheDocument();
-  expect(screen.queryByRole('form', { name: 'Mask editor' })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm and add to canvas' }));
-  expect(onConfirmWatermark).toHaveBeenCalledOnce();
-});
-
-it('reveals manual adjustment only after the result action is selected', async () => {
-  const onApplyRegion = vi.fn();
-  const onAutoRunWatermarks = vi.fn(async () => ({ assetId: 'asset-result', url: 'data:image/png;base64,result' }));
+it('keeps the watermark fallback image hidden until region selection is opened', () => {
   render(<ToolInspector
     tool="remove-watermark"
     params={{ rightsConfirmed: 'confirmed', feather: 10 }}
@@ -121,50 +93,13 @@ it('reveals manual adjustment only after the result action is selected', async (
     imagePreviewUrl="data:image/png;base64,preview"
     onToolChange={() => undefined}
     onParamsChange={() => undefined}
-    onApplyRegion={onApplyRegion}
-    onDetectWatermarks={async () => [{ x: 0.1, y: 0.2, width: 0.3, height: 0.1 }]}
-    onAutoRunWatermarks={onAutoRunWatermarks}
   />);
-
-  expect(await screen.findByRole('img', { name: 'Watermark removal result' })).toBeInTheDocument();
-  expect(onAutoRunWatermarks).toHaveBeenCalledWith([{ x: 100, y: 100, width: 300, height: 50 }]);
-  expect(screen.getByRole('button', { name: 'Adjust region' })).toBeInTheDocument();
-  expect(screen.queryByRole('form', { name: 'Mask editor' })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Adjust region' }));
-  expect(screen.getByRole('form', { name: 'Mask editor' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Select watermark region 1' })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Select watermark region 1' }));
-  expect(onApplyRegion).toHaveBeenCalledWith({ x: 100, y: 100, width: 300, height: 50 });
-});
-
-it('shows an AI recognition overlay while detection is running', async () => {
-  let resolveDetection: ((regions: { x: number; y: number; width: number; height: number }[]) => void) | undefined;
-  const onDetectWatermarks = vi.fn(() => new Promise<{ x: number; y: number; width: number; height: number }[]>((resolve) => { resolveDetection = resolve; }));
-  render(<ToolInspector
-    tool="remove-watermark"
-    params={{ rightsConfirmed: 'confirmed', feather: 10 }}
-    image={{ width: 1000, height: 500 }}
-    imagePreviewUrl="data:image/png;base64,preview"
-    onToolChange={() => undefined}
-    onParamsChange={() => undefined}
-    onDetectWatermarks={onDetectWatermarks}
-  />);
-  expect(await screen.findByRole('status')).toHaveTextContent('Removing watermarks with AI');
-  resolveDetection?.([]);
-  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('No watermark detected'));
-});
-
-it('keeps manual selection available when AI detection returns no candidates', async () => {
-  render(<ToolInspector
-    tool="remove-watermark"
-    params={{ rightsConfirmed: 'confirmed', feather: 10 }}
-    image={{ width: 100, height: 100 }}
-    onToolChange={() => undefined}
-    onParamsChange={() => undefined}
-    onDetectWatermarks={async () => []}
-  />);
-  expect(await screen.findByRole('status')).toHaveTextContent('No watermark detected');
-  expect(screen.getByRole('form', { name: 'Mask editor' })).toBeInTheDocument();
+  expect(screen.queryByRole('img', { name: 'Source image for region selection' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('img', { name: 'Source image' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Select regions' }));
+  expect(screen.getByRole('img', { name: 'Source image for region selection' })).toHaveAttribute('src', 'data:image/png;base64,preview');
+  fireEvent.click(screen.getByRole('button', { name: 'Select regions' }));
+  expect(screen.queryByRole('img', { name: 'Source image for region selection' })).not.toBeInTheDocument();
 });
 
 it('localizes expansion and crop modes', () => {
@@ -190,7 +125,7 @@ it('localizes expansion and crop modes', () => {
 
 it('marks parameter and mask sections so regional controls can keep a stable layout', () => {
   const { container } = render(<ToolInspector
-    tool="remove-object"
+    tool="inpaint"
     locale="zh-CN"
     params={{ feather: 10 }}
     image={{ width: 100, height: 100 }}

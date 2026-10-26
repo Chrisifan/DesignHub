@@ -140,6 +140,7 @@ export const Select = ({
   const [activeIndex, setActiveIndex] = useState(() => Math.max(0, options.findIndex((option) => option.value === value)));
   const rootRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const usePortalMenu = Boolean(menuPosition && typeof menuRef.current?.showPopover === 'function');
   const selected = options.find((option) => option.value === value) ?? options[0];
 
   useEffect(() => {
@@ -187,7 +188,7 @@ export const Select = ({
 
   useLayoutEffect(() => {
     const menuElement = menuRef.current;
-    if (!menuPosition || !menuElement || typeof menuElement.showPopover !== 'function') return undefined;
+    if (!usePortalMenu || !menuPosition || !menuElement) return undefined;
     if (open) {
       menuElement.showPopover();
       return undefined;
@@ -196,7 +197,7 @@ export const Select = ({
       if (menuElement.matches(':popover-open')) menuElement.hidePopover();
     }, 160);
     return () => window.clearTimeout(closeTimer);
-  }, [open, menuPosition]);
+  }, [open, menuPosition, usePortalMenu]);
 
   const choose = (option: SelectOption): void => {
     if (option.disabled) return;
@@ -217,11 +218,11 @@ export const Select = ({
 
   const menu = <div
     ref={menuRef}
-    className={`ui-menu-surface ui-menu-surface--animated ui-select__menu ${open ? 'is-open' : 'is-closed'} ${menuPosition ? 'ui-select__menu--portal' : ''} ${menuPosition?.placement === 'above' ? 'is-above' : ''} ${menuClassName}`.trim()}
-    popover={menuPosition ? 'manual' : undefined}
+    className={`ui-menu-surface ui-menu-surface--animated ui-select__menu ${open ? 'is-open' : 'is-closed'} ${usePortalMenu ? 'ui-select__menu--portal' : ''} ${menuPosition?.placement === 'above' && usePortalMenu ? 'is-above' : ''} ${menuClassName}`.trim()}
+    popover={usePortalMenu ? 'manual' : undefined}
     aria-hidden={open ? undefined : true}
     role="listbox"
-    style={menuPosition ? { left: menuPosition.left, top: menuPosition.top, width: menuPosition.width, maxHeight: menuPosition.maxHeight } : undefined}
+    style={usePortalMenu && menuPosition ? { left: menuPosition.left, top: menuPosition.top, width: menuPosition.width, maxHeight: menuPosition.maxHeight } : undefined}
   >
     {options.map((option) => (
       <button
@@ -283,7 +284,7 @@ export const Select = ({
       />
       <span className="ui-select__value" aria-hidden="true">{renderValue ? renderValue(selected) : selected?.label}</span>
       <Icon name="chevron-down" size={15} />
-      {menuPosition ? createPortal(menu, document.body) : menu}
+      {usePortalMenu ? createPortal(menu, document.body) : menu}
     </div>
   );
 };

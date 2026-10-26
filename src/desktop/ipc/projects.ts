@@ -62,8 +62,10 @@ const isMetadataInput = (value: unknown): value is UpdateProjectMetadataInput =>
   if (typeof value !== 'object' || value === null) return false;
   const input = value as Record<string, unknown>;
   if (!isWorkspaceId(input.libraryId) || !isWorkspaceId(input.projectId) || typeof input.patch !== 'object' || input.patch === null || Array.isArray(input.patch)) return false;
-  return Object.keys(input.patch as Record<string, unknown>).every((key) => ['name', 'brief', 'generationRatio', 'activeDesignerVersionId', 'contributorDesignerVersionIds', 'designerSnapshot', 'coverAssetId', 'designs', 'canvasLayout', 'archived'].includes(key))
-    && ((input.patch as Record<string, unknown>).generationRatio === undefined || isProjectGenerationRatio((input.patch as Record<string, unknown>).generationRatio));
+  const patch = input.patch as Record<string, unknown>;
+  return Object.keys(patch).every((key) => ['name', 'brief', 'generationRatio', 'activeDesignerVersionId', 'contributorDesignerVersionIds', 'designerSnapshot', 'coverAssetId', 'designs', 'canvasLayout', 'category'].includes(key))
+    && (patch.category === undefined || patch.category === null || (typeof patch.category === 'string' && patch.category.length <= 80))
+    && (patch.generationRatio === undefined || isProjectGenerationRatio(patch.generationRatio));
 };
 
 const isProjectRef = (value: unknown): value is { libraryId: string; projectId: string } => {

@@ -54,7 +54,7 @@ export type Project = {
   artwork: Artwork;
   designs?: ProjectDesign[];
   canvasLayout?: ProjectCanvasLayout;
-  archived?: boolean;
+  category?: string;
   updatedAt?: string;
 };
 export type HomeConversationRequest = {

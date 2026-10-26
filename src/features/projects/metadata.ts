@@ -33,7 +33,7 @@ export type ProjectMetadata = {
   coverAssetId?: string;
   designs?: ProjectDesign[];
   canvasLayout?: ProjectCanvasLayout;
-  archived: boolean;
+  category?: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -52,15 +52,16 @@ export type ProjectMetadataInput = {
   coverAssetId?: string;
   designs?: ProjectDesign[];
   canvasLayout?: ProjectCanvasLayout;
-  archived?: boolean;
+  category?: string | null;
   createdAt?: string;
   updatedAt?: string;
 };
 
-export type ProjectMetadataPatch = Partial<Pick<ProjectMetadata, 'name' | 'brief' | 'generationRatio' | 'activeDesignerVersionId' | 'contributorDesignerVersionIds' | 'designerSnapshot' | 'coverAssetId' | 'archived'>> & {
+export type ProjectMetadataPatch = Partial<Pick<ProjectMetadata, 'name' | 'brief' | 'generationRatio' | 'activeDesignerVersionId' | 'contributorDesignerVersionIds' | 'designerSnapshot' | 'coverAssetId'>> & {
   [key: string]: unknown;
   designs?: ProjectDesign[];
   canvasLayout?: ProjectCanvasLayout;
+  category?: string | null;
 };
 
 const clone = <T>(value: T): T => structuredClone(value);
@@ -141,6 +142,7 @@ export const createProjectMetadata = (input: ProjectMetadataInput): ProjectMetad
   const workspaceId = input.workspaceId ?? input.libraryId;
   if (!input.projectId || !workspaceId || !input.name.trim()) throw new Error('INVALID_PROJECT_METADATA');
   if (input.generationRatio !== undefined && !isProjectGenerationRatio(input.generationRatio)) throw new Error('INVALID_PROJECT_METADATA');
+  if (input.category !== undefined && input.category !== null && (typeof input.category !== 'string' || input.category.trim().length > 80)) throw new Error('INVALID_PROJECT_METADATA');
   const createdAt = input.createdAt ?? new Date().toISOString();
   const updatedAt = input.updatedAt ?? createdAt;
   if (Number.isNaN(Date.parse(createdAt)) || Number.isNaN(Date.parse(updatedAt))) throw new Error('INVALID_PROJECT_METADATA');
@@ -156,7 +158,7 @@ export const createProjectMetadata = (input: ProjectMetadataInput): ProjectMetad
     ...(input.coverAssetId === undefined ? {} : { coverAssetId: input.coverAssetId }),
     designs: normalizeDesigns(input.designs, input.projectId),
     ...(input.canvasLayout ? { canvasLayout: normalizeCanvasLayout(input.canvasLayout, normalizeDesigns(input.designs, input.projectId)) } : {}),
-    archived: input.archived ?? false,
+    ...(typeof input.category === 'string' && input.category.trim() ? { category: input.category.trim() } : {}),
     createdAt,
     updatedAt,
   };
@@ -167,6 +169,7 @@ export const updateProjectMetadata = (metadata: ProjectMetadata, patch: ProjectM
   assertNoRemovedDocumentSchema(patch);
   if (patch.name !== undefined && !patch.name.trim()) throw new Error('INVALID_PROJECT_METADATA');
   if (patch.generationRatio !== undefined && !isProjectGenerationRatio(patch.generationRatio)) throw new Error('INVALID_PROJECT_METADATA');
+  if (patch.category !== undefined && patch.category !== null && (typeof patch.category !== 'string' || patch.category.trim().length > 80)) throw new Error('INVALID_PROJECT_METADATA');
   const now = Date.now();
   const previous = Date.parse(metadata.updatedAt);
   const updatedAt = new Date(Math.max(now, Number.isNaN(previous) ? now : previous + 1)).toISOString();
@@ -187,7 +190,7 @@ export const updateProjectMetadata = (metadata: ProjectMetadata, patch: ProjectM
     ...(patch.coverAssetId === undefined ? {} : { coverAssetId: patch.coverAssetId }),
     designs: clone(nextDesigns),
     ...(patch.canvasLayout === undefined ? (metadata.canvasLayout ? { canvasLayout: normalizeCanvasLayout(metadata.canvasLayout, nextDesigns) } : {}) : { canvasLayout: normalizeCanvasLayout(patch.canvasLayout, nextDesigns) }),
-    ...(patch.archived === undefined ? {} : { archived: patch.archived }),
+    ...(patch.category === undefined ? {} : patch.category === null || !patch.category.trim() ? { category: undefined } : { category: patch.category.trim() }),
     updatedAt,
   };
 };

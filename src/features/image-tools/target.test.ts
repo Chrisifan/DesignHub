@@ -1,26 +1,28 @@
 import { expect, it } from 'vitest';
-import { defaultToolParams, getToolDefinition, needsRegion, validateToolParams } from './target';
+import { defaultToolParams, getToolDefinition, imageTools, needsRegion, validateToolParams } from './target';
 
 it('local and regional target rules are explicit', () => {
-  expect(needsRegion('remove-object')).toBe(true);
   expect(needsRegion('inpaint')).toBe(true);
   expect(needsRegion('remove-background')).toBe(false);
   expect(needsRegion('resize')).toBe(false);
 });
 
 it('exposes a schema and capability for every declared tool', () => {
-  const tools = ['remove-background', 'replace-background', 'remove-object', 'inpaint', 'expand', 'smart-crop', 'upscale', 'resize', 'remove-watermark'] as const;
+  const tools = ['remove-background', 'replace-background', 'inpaint', 'expand', 'smart-crop', 'upscale', 'resize', 'remove-watermark'] as const;
   for (const tool of tools) {
-    expect(getToolDefinition(tool).schema.length).toBeGreaterThan(0);
+    expect(tool === 'remove-background' ? getToolDefinition(tool).schema.length === 0 : getToolDefinition(tool).schema.length > 0).toBeTruthy();
     expect(getToolDefinition(tool).capability).toBeTruthy();
   }
 });
 
 it('marks regional tools explicitly for the inspector and execution boundary', () => {
-  expect(getToolDefinition('remove-object').requiresRegion).toBe(true);
   expect(getToolDefinition('inpaint').requiresRegion).toBe(true);
   expect(getToolDefinition('remove-background').requiresRegion).toBe(false);
   expect(getToolDefinition('resize').requiresRegion).toBe(false);
+});
+
+it('removes the object removal tool from the application tool catalog', () => {
+  expect(imageTools).not.toContain('remove-object');
 });
 
 it('validates tool-specific parameters instead of accepting generic JSON', () => {
@@ -41,4 +43,9 @@ it('uses a visible non-zero expansion as the default', () => {
   const params = defaultToolParams('expand', { width: 800, height: 600 });
 
   expect(params).toEqual({ mode: 'original-scene', top: 75, right: 75, bottom: 75, left: 75 });
+});
+
+it('does not expose parameter defaults for one-click background removal', () => {
+  expect(defaultToolParams('remove-background', { width: 800, height: 600 })).toEqual({});
+  expect(getToolDefinition('remove-background').schema).toEqual([]);
 });

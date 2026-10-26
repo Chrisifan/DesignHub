@@ -13,6 +13,18 @@ const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mP4z
 const jpegBase64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBD';
 
 describe('OpenAI-compatible provider adapter', () => {
+  it('treats the complete alpha mask as the edit area instead of restricting watermark removal to the first rectangle', async () => {
+    const adapter = createOpenAICompatibleAdapter({ baseUrl: 'https://example.test/v1', apiKey: 'secret-key', fetch: async (_url, init) => {
+      const form = init?.body as FormData;
+      expect(form.has('mask')).toBe(true);
+      expect(form.has('region')).toBe(false);
+      expect(String(form.get('prompt'))).toContain('transparent');
+      expect(String(form.get('prompt'))).toContain('every');
+      expect(String(form.get('prompt'))).not.toContain('Target region:');
+      return response({ data: [{ b64_json: pngBase64 }] });
+    } });
+    await adapter.editImage({ tool: 'remove-watermark', prompt: 'Remove watermarks', toolParams: { rightsConfirmed: 'confirmed' }, image: new Blob(['source']), mask: new Blob(['mask']), region: { x: 1, y: 2, width: 3, height: 4 } });
+  });
   it('exposes an explicit capability matrix', () => {
     expect(providerCapabilityMatrix).toEqual({
       conversation: true,
@@ -32,7 +44,7 @@ describe('OpenAI-compatible provider adapter', () => {
       apiKey: 'secret-key',
       fetch: fetcher,
       toolCapabilities: [{
-        tool: 'remove-object',
+        tool: 'inpaint',
         supportsMask: false,
         supportsTransparency: true,
         maxWidth: 1024,
@@ -41,10 +53,10 @@ describe('OpenAI-compatible provider adapter', () => {
         parameterRanges: { feather: { min: 0, max: 20 } },
       }],
     });
-    expect(adapter.toolCapabilities).toEqual([expect.objectContaining({ tool: 'remove-object', maxWidth: 1024 })]);
-    await expect(adapter.editImage({ tool: 'remove-object', prompt: 'remove', image: new Blob(['image']), mask: new Blob(['mask']) })).rejects.toMatchObject({ kind: 'capability', providerCode: 'PROVIDER_MASK_UNSUPPORTED' });
-    await expect(adapter.editImage({ tool: 'remove-object', prompt: 'remove', image: new Blob(['image']), width: 2048 })).rejects.toMatchObject({ providerCode: 'PROVIDER_SIZE_UNSUPPORTED' });
-    await expect(adapter.editImage({ tool: 'remove-object', prompt: 'remove', image: new Blob(['image']), toolParams: { feather: 21 } })).rejects.toMatchObject({ providerCode: 'PROVIDER_PARAMETER_OUT_OF_RANGE' });
+    expect(adapter.toolCapabilities).toEqual([expect.objectContaining({ tool: 'inpaint', maxWidth: 1024 })]);
+    await expect(adapter.editImage({ tool: 'inpaint', prompt: 'remove', image: new Blob(['image']), mask: new Blob(['mask']) })).rejects.toMatchObject({ kind: 'capability', providerCode: 'PROVIDER_MASK_UNSUPPORTED' });
+    await expect(adapter.editImage({ tool: 'inpaint', prompt: 'remove', image: new Blob(['image']), width: 2048 })).rejects.toMatchObject({ providerCode: 'PROVIDER_SIZE_UNSUPPORTED' });
+    await expect(adapter.editImage({ tool: 'inpaint', prompt: 'remove', image: new Blob(['image']), toolParams: { feather: 21 } })).rejects.toMatchObject({ providerCode: 'PROVIDER_PARAMETER_OUT_OF_RANGE' });
     expect(fetcher).not.toHaveBeenCalled();
   });
 
@@ -52,7 +64,7 @@ describe('OpenAI-compatible provider adapter', () => {
     expect(() => createOpenAICompatibleAdapter({
       baseUrl: 'https://example.test/v1',
       apiKey: 'secret-key',
-      toolCapabilities: [{ tool: 'remove-object' } as never],
+      toolCapabilities: [{ tool: 'inpaint' } as never],
     })).toThrow('PROVIDER_CAPABILITY_INVALID');
   });
 
@@ -403,10 +415,11 @@ describe('OpenAI-compatible provider adapter', () => {
       expect(payload.input[0]?.content).toEqual(expect.arrayContaining([
         { type: 'input_image', image_url: 'data:image/png;base64,c291cmNl' },
         { type: 'input_image', image_url: 'data:image/png;base64,bWFzaw==' },
-        expect.objectContaining({ type: 'input_text', text: expect.stringContaining('remove-object') }),
+        expect.objectContaining({ type: 'input_text', text: expect.stringContaining('inpaint') }),
       ]));
       expect(payload.input[0]?.content.find((item) => item.type === 'input_text')?.text).toContain('"feather":12');
-      expect(payload.input[0]?.content.find((item) => item.type === 'input_text')?.text).toContain('"width":30');
+      expect(payload.input[0]?.content.find((item) => item.type === 'input_text')?.text).toContain('mask uses alpha');
+      expect(payload.input[0]?.content.find((item) => item.type === 'input_text')?.text).not.toContain('Target region');
       return response({ output: [{ type: 'image_generation_call', result: pngBase64 }] });
     });
     const adapter = createOpenAICompatibleAdapter({ baseUrl: 'https://gateway.example.test/v1', apiKey: 'secret-key', imageTransport: 'responses', fetch: fetcher });
@@ -415,10 +428,30 @@ describe('OpenAI-compatible provider adapter', () => {
       prompt: 'Remove the selected object',
       image: new Blob(['source'], { type: 'image/png' }),
       mask: new Blob(['mask'], { type: 'image/png' }),
-      tool: 'remove-object',
+      tool: 'inpaint',
       toolParams: { feather: 12 },
       region: { x: 1, y: 2, width: 30, height: 40 },
     })).resolves.toEqual({ images: [{ base64: pngBase64 }], cost: null });
+  });
+
+  it('tells background removal edits to preserve subject pixels and dimensions', async () => {
+    const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body)) as { input: Array<{ content: Array<{ type: string; text?: string }> }> };
+      const instruction = payload.input[0]?.content.find((item) => item.type === 'input_text')?.text ?? '';
+      expect(instruction).toContain('Preserve the subject exactly');
+      expect(instruction).toContain('original image dimensions');
+      return response({ output: [{ type: 'image_generation_call', result: pngBase64 }] });
+    });
+    const adapter = createOpenAICompatibleAdapter({
+      baseUrl: 'https://gateway.example.test/v1', apiKey: 'secret-key', imageTransport: 'responses', fetch: fetcher,
+    });
+
+    await expect(adapter.editImage({
+      prompt: 'Remove the background',
+      image: new Blob(['source'], { type: 'image/png' }),
+      tool: 'remove-background',
+      requiresTransparency: true,
+    })).resolves.toMatchObject({ images: [{ base64: pngBase64 }] });
   });
 
   it('rejects unsupported multi-image Responses requests before making a network call', async () => {
@@ -510,13 +543,13 @@ describe('OpenAI-compatible provider adapter', () => {
   it('sends image tool metadata, parameters, and region with edit requests', async () => {
     const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
       const form = init?.body as FormData;
-      expect(form.get('tool')).toBe('remove-object');
+      expect(form.get('tool')).toBe('inpaint');
       expect(form.get('tool_params')).toBe(JSON.stringify({ feather: 12 }));
       expect(form.get('region')).toBe(JSON.stringify({ x: 1, y: 2, width: 30, height: 40 }));
       return response({ data: [] });
     });
     const adapter = createOpenAICompatibleAdapter({ baseUrl: 'https://example.test/v1', apiKey: 'secret-key', fetch: fetcher });
-    await adapter.editImage({ prompt: 'remove object', image: new Blob(['image']), tool: 'remove-object', toolParams: { feather: 12 }, region: { x: 1, y: 2, width: 30, height: 40 } });
+    await adapter.editImage({ prompt: 'remove object', image: new Blob(['image']), tool: 'inpaint', toolParams: { feather: 12 }, region: { x: 1, y: 2, width: 30, height: 40 } });
   });
 
   it('reports rate limits without leaking credentials and exposes local-only cancellation', async () => {

@@ -235,11 +235,23 @@ const responsesImages = (payload: Record<string, unknown>): GeneratedImage[] => 
 };
 
 const editInstruction = (request: ImageEditRequest): string => [
+  ...(request.tool === 'remove-background'
+    ? [
+      'Remove only the background from the supplied image.',
+      'Preserve the subject exactly: do not redraw, regenerate, reshape, retouch, resize, crop, or change the subject pixels.',
+      'Return the original image dimensions with transparent alpha pixels replacing the background.',
+    ]
+    : []),
   request.prompt,
-  ...(request.mask ? ['The second input image is an edit mask guide. Apply changes only within its marked region.'] : []),
+  ...(request.tool === 'remove-watermark' ? [
+    'Remove every watermark instance inside all transparent mask regions, including faint repeated lettering, logos and small symbols across the subject and background.',
+    'Preserve the identity, face, body, pose, proportions, clothing, scene, composition and original aspect ratio. Reconstruct only the obscured detail; do not redraw or stretch the image.',
+  ] : []),
+  ...(request.mask ? ['The supplied mask uses alpha: transparent pixels are editable and opaque pixels must remain unchanged. Apply the edit to every transparent region; the mask is authoritative, not a single rectangle.'] : []),
+  'Return the requested image dimensions without stretching, squeezing, reframing or changing the aspect ratio.',
   ...(request.tool ? [`Requested edit tool: ${request.tool}.`] : []),
   ...(request.toolParams ? [`Tool parameters: ${JSON.stringify(request.toolParams)}.`] : []),
-  ...(request.region ? [`Target region: ${JSON.stringify(request.region)}.`] : []),
+  ...(request.region && !request.mask ? [`Target region: ${JSON.stringify(request.region)}.`] : []),
 ].join('\n\n');
 
 const imageResponse = (payload: Record<string, unknown>): ImageResponse => ({
@@ -691,12 +703,12 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
       return { images, cost: null };
     }
     const form = new FormData();
-    form.append('prompt', request.prompt);
+    form.append('prompt', editInstruction(request));
     appendImages(form, [request.image, ...(request.referenceImages ?? [])]);
     if (request.mask) form.append('mask', request.mask);
     if (request.tool) form.append('tool', request.tool);
     if (request.toolParams) form.append('tool_params', JSON.stringify(request.toolParams));
-    if (request.region) form.append('region', JSON.stringify(request.region));
+    if (request.region && !request.mask) form.append('region', JSON.stringify(request.region));
     const model = configuredModel('image-editing', request.model);
     if (model) form.append('model', model);
     if (request.size) form.append('size', request.size);

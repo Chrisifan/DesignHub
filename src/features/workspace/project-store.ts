@@ -48,7 +48,7 @@ export type ActiveProject = {
   coverAssetId?: string;
   designs?: ProjectDesign[];
   canvasLayout?: ProjectCanvasLayout;
-  archived?: boolean;
+  category?: string;
   createdAt?: string;
   updatedAt?: string;
 };

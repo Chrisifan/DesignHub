@@ -265,6 +265,19 @@ describe('project canvas math', () => {
     })));
   });
 
+  it('persists a completed watermark result at its detection placeholder without another sibling shift', async () => {
+    const source = { id: 'source', width: 400, height: 300, sourceTaskId: 'generation', title: 'Source', assetId: 'source', createdAt: '2026-10-26T00:00:00Z' };
+    const sibling = { ...source, id: 'sibling', assetId: 'sibling' };
+    const result = { ...source, id: 'result', assetId: 'output', sourceTaskId: 'watermark-task' };
+    const onLayoutChange = vi.fn();
+    const base = { projectId: 'project', initialNodes: { source: { x: 100, y: 20 }, sibling: { x: 524, y: 20 } }, onSelect: vi.fn(), onLayoutChange };
+    const { rerender } = render(<ProjectCanvasStage {...base} designs={[source, sibling]} />);
+    await act(async () => rerender(<ProjectCanvasStage {...base} designs={[source, sibling]} pendingDesigns={[{ id: 'detection', anchorId: 'source', width: 400, height: 300, status: 'running' }]} />));
+    onLayoutChange.mockClear();
+    await act(async () => rerender(<ProjectCanvasStage {...base} designs={[source, sibling, result]} designAnchors={{ result: 'source' }} designNodeIds={{ result: 'detection' }} />));
+    expect(onLayoutChange).toHaveBeenCalledWith(expect.objectContaining({ nodes: { source: { x: 100, y: 20 }, result: { x: 524, y: 20 }, sibling: { x: 948, y: 20 } } }));
+  });
+
   it('centers each automatic row within the layout width', () => {
     const positions = layoutProjectDesigns([
       { id: 'a', width: 400, height: 300, rowKey: 'task-1' },

@@ -30,6 +30,7 @@ vi.mock('./ProjectCanvasStage', async (importOriginal) => ({
       onDrop={(event) => onImportImages?.(Array.from(event.dataTransfer.files))}
     >
       <button type="button" aria-label="画布空白" onClick={onCanvasBackground}>画布空白</button>
+      <button type="button" aria-label="取消图片选择" onClick={() => onSelect(null)}>取消图片选择</button>
       {pendingDesigns.map((design) => <span key={design.id} aria-label={`正在处理图片 ${design.id}`}>{design.width} × {design.height}</span>)}
       {designs.map((design) => (
         <button
@@ -105,6 +106,36 @@ const renderProjectCanvasWithTasks = (
     />,
   );
 };
+
+it('keeps the project menu open while the compact category panel opens beside it', () => {
+  window.designhub = { listTasks: vi.fn(async () => []) };
+  render(
+    <ProjectCanvas
+      locale="zh-CN"
+      project={{ id: 'project-1', libraryId: 'workspace-1', name: '海报项目', enName: 'Poster', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [] }}
+      libraryId="workspace-1"
+      readOnly={false}
+      conversationConnected
+      designer={null}
+      categories={['活动']}
+      onSetCategory={vi.fn()}
+      notify={vi.fn()}
+      onBack={vi.fn()}
+      onConnections={vi.fn()}
+      onSubmitConversation={vi.fn(async () => null)}
+      onSubmitDesignGeneration={vi.fn(async () => null)}
+    />,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: '项目操作' }));
+  const categoryItem = screen.getByRole('menuitem', { name: '设置分类' });
+  expect(categoryItem.querySelector('.ui-icon')).toHaveAttribute('style', expect.stringContaining('tag.svg'));
+  fireEvent.click(categoryItem);
+  expect(screen.getByRole('menuitem', { name: '设置分类' })).toBeVisible();
+  const picker = screen.getByRole('dialog', { name: '设置分类' });
+  expect(picker.parentElement).toHaveClass('project-canvas-menu__popover');
+  expect(picker).toHaveClass('project-category-picker');
+});
 
 describe('getAnalysisHistory', () => {
   it('includes the displayed analysis, orders newest first, and counts every conversation in the thread', () => {
@@ -1146,18 +1177,16 @@ describe('ProjectCanvas design references', () => {
     expect(screen.getByRole('toolbar', { name: '图片工具' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '画布图像工具' })).not.toBeInTheDocument();
     const toolButtons = [...screen.getByRole('toolbar', { name: '图片工具' }).querySelectorAll('button')];
-    expect(toolButtons).toHaveLength(9);
-    expect(toolButtons.map((button) => button.querySelector('.ui-icon')?.getAttribute('style'))).toEqual([
-      expect.stringContaining('eye-off.svg'),
-      expect.stringContaining('palette.svg'),
-      expect.stringContaining('trash-2.svg'),
-      expect.stringContaining('pencil.svg'),
-      expect.stringContaining('arrow-up-right.svg'),
-      expect.stringContaining('crop.svg'),
-      expect.stringContaining('zoom-in.svg'),
-      expect.stringContaining('maximize-2.svg'),
-      expect.stringContaining('layout-grid.svg'),
-    ]);
+    expect(toolButtons).toHaveLength(8);
+    expect(toolButtons.map((button) => button.querySelector('.ui-icon')?.getAttribute('style'))).toEqual(
+      imageTools.map((tool) => expect.stringContaining(`image-tool-${tool}.svg`)),
+    );
+    const exportIcon = screen.getByRole('button', { name: '导出所选设计稿' }).querySelector('.ui-icon');
+    expect(exportIcon).toHaveStyle({ width: '20px', height: '20px' });
+    expect(exportIcon?.getAttribute('style')).toContain('canvas-export.svg');
+    toolButtons.forEach((button) => {
+      expect(button.querySelector('.ui-icon')).toHaveStyle({ width: '20px', height: '20px' });
+    });
     fireEvent.click(screen.getByRole('button', { name: '去除背景' }));
     fireEvent.click(screen.getByRole('button', { name: '执行' }));
 
@@ -1173,9 +1202,8 @@ describe('ProjectCanvas design references', () => {
   // Each declared toolbar tool must submit its own valid contract and selected source.
   // Regional tools additionally protect against dropping the mask entered in the UI.
   const submissionCases: Record<ImageTool, { label: string; params: ToolParams; prompt?: string; regional?: boolean }> = {
-    'remove-background': { label: 'Remove background', params: { edgeRefinement: 50 } },
+    'remove-background': { label: 'Remove background', params: {} },
     'replace-background': { label: 'Replace background', prompt: 'A sunlit studio', params: { source: 'description', prompt: 'A sunlit studio', lighting: 'match-original' } },
-    'remove-object': { label: 'Remove object', params: { feather: 10 }, regional: true },
     inpaint: { label: 'Inpaint', prompt: 'A small green plant', params: { prompt: 'A small green plant', strength: 0.5 }, regional: true },
     expand: { label: 'Expand image', params: { mode: 'original-scene', top: 75, right: 75, bottom: 75, left: 75 } },
     'smart-crop': { label: 'Smart crop', params: { width: 800, height: 600, focus: 'subject' } },
@@ -1224,11 +1252,12 @@ describe('ProjectCanvas design references', () => {
     if (testCase.prompt) fireEvent.change(dialog.getByRole('textbox', { name: 'Prompt' }), { target: { value: testCase.prompt } });
     if (testCase.regional) {
       expect(dialog.getByRole('button', { name: 'Apply mask' })).toBeDisabled();
-      const mask = within(dialog.getByRole('form', { name: 'Mask editor' }));
-      fireEvent.change(mask.getByRole('spinbutton', { name: 'X' }), { target: { value: '20' } });
-      fireEvent.change(mask.getByRole('spinbutton', { name: 'Y' }), { target: { value: '30' } });
-      fireEvent.change(mask.getByRole('spinbutton', { name: 'Width' }), { target: { value: '120' } });
-      fireEvent.change(mask.getByRole('spinbutton', { name: 'Height' }), { target: { value: '90' } });
+      fireEvent.click(dialog.getByRole('button', { name: 'Select regions' }));
+      const mask = dialog.getByRole('form', { name: 'Region selection' });
+      const stage = mask.querySelector('.canvas-mask-editor__stage') as HTMLElement;
+      Object.defineProperty(stage, 'getBoundingClientRect', { value: () => ({ left: 0, top: 0, width: 800, height: 600 }) });
+      fireEvent.mouseDown(stage, { clientX: 20, clientY: 30, buttons: 1 });
+      fireEvent.mouseUp(stage, { clientX: 140, clientY: 120, buttons: 0 });
       fireEvent.click(dialog.getByRole('button', { name: 'Apply mask' }));
     } else {
       fireEvent.click(dialog.getByRole('button', { name: 'Run' }));
@@ -1240,7 +1269,7 @@ describe('ProjectCanvas design references', () => {
       params: testCase.params,
       baseRevisionId: null,
       targetLayerId: 'design-matrix-selected',
-      ...(testCase.regional ? { region: { x: 20, y: 30, width: 120, height: 90 } } : {}),
+      ...(testCase.regional ? { region: { x: 20, y: 30, width: 120, height: 90 }, regions: [{ x: 20, y: 30, width: 120, height: 90 }] } : {}),
       beforeScene: expect.objectContaining({
         width: 800,
         height: 600,
@@ -1315,9 +1344,8 @@ describe('ProjectCanvas design references', () => {
     const dialog = screen.getByRole('dialog', { name: '替换背景' });
     fireEvent.click(within(dialog).getByRole('combobox', { name: '背景来源' }));
     fireEvent.click(screen.getByRole('option', { name: '素材' }));
-    await waitFor(() => expect(screen.getByRole('option', { name: '已有背景' })).toBeInTheDocument());
     fireEvent.click(within(dialog).getByRole('combobox', { name: '背景素材' }));
-    fireEvent.click(screen.getByRole('option', { name: '已有背景' }));
+    fireEvent.click(await screen.findByRole('option', { name: '已有背景' }));
     expect(within(dialog).getByRole('combobox', { name: '背景素材' })).toHaveAttribute('aria-valuetext', '已有背景');
 
     const file = new File(['background'], '新背景.png', { type: 'image/png' });
@@ -1714,6 +1742,73 @@ describe('ProjectCanvas design references', () => {
     expect(screen.getByTestId('project-canvas')).toHaveAttribute('data-analysis-dock-view', 'working');
   });
 
+  it.each([1, 3] as const)('shows %i generation placeholders before submission returns and keeps them through polling', async (count) => {
+    vi.useFakeTimers();
+    const analysis: TaskRecord = {
+      ...conversation({ id: 'analysis-instant', createdAt: '2026-10-26T00:00:00.000Z' }),
+      source: { kind: 'project', id: 'project-1' }, result: { text: '分析结果' },
+      designContext: { version: 1, libraryId: 'workspace-1', projectId: 'project-1', brief: '',
+        canvas: { width: 1276, height: 1913, currentImageAssetIds: [] }, attachmentAssetIds: [], userMessage: '', baseRevisionId: null },
+    };
+    const submission = deferred<TaskRecord | null>();
+    let records: TaskRecord[] = [analysis];
+    renderProjectCanvasWithTasks(() => records, undefined, () => submission.promise);
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.click(screen.getByRole('button', { name: count === 1 ? '生成单张' : '生成多张' }));
+    const placeholders = screen.getAllByLabelText(/正在处理图片/u);
+    expect(placeholders).toHaveLength(count);
+    placeholders.forEach((placeholder) => expect(placeholder).toHaveTextContent('1276 × 1913'));
+    const ids = placeholders.map((placeholder) => placeholder.getAttribute('aria-label'));
+    const generation: TaskRecord = {
+      ...analysis, id: 'generation-instant', capability: 'design-generation', state: 'running', parentConversationTaskId: analysis.id,
+      generationSlots: (['primary', 'composition', 'expressive'] as const).slice(0, count).map((id) => ({ id, direction: id, state: 'running', attempt: 1 })),
+    };
+    // Polling can observe the task before the IPC submission has returned.
+    records = [analysis, generation];
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
+    expect(screen.getAllByLabelText(/正在处理图片/u).map((placeholder) => placeholder.getAttribute('aria-label'))).toEqual(ids);
+    await act(async () => { submission.resolve(generation); });
+    expect(screen.getAllByLabelText(/正在处理图片/u).map((placeholder) => placeholder.getAttribute('aria-label'))).toEqual(ids);
+  });
+
+  it('does not resurrect placeholders when polling finishes before submission returns', async () => {
+    vi.useFakeTimers();
+    const analysis: TaskRecord = { ...conversation({ id: 'analysis-fast', createdAt: '2026-10-26T00:00:00.000Z' }),
+      source: { kind: 'project', id: 'project-1' }, result: { text: '分析结果' } };
+    const generation: TaskRecord = { ...analysis, id: 'generation-fast', capability: 'design-generation', state: 'completed',
+      parentConversationTaskId: analysis.id, generationSlots: [{ id: 'primary', direction: 'primary', state: 'completed', attempt: 1 }] };
+    const submission = deferred<TaskRecord | null>();
+    let records = [analysis];
+    renderProjectCanvasWithTasks(() => records, undefined, () => submission.promise);
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.click(screen.getByRole('button', { name: '生成单张' }));
+    expect(screen.getAllByLabelText(/正在处理图片/u)).toHaveLength(1);
+    records = [analysis, generation];
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
+    expect(screen.queryAllByLabelText(/正在处理图片/u)).toHaveLength(0);
+    const refresh = deferred<TaskRecord[]>();
+    window.designhub!.listTasks = () => refresh.promise;
+    await act(async () => {
+      submission.resolve({ ...generation, state: 'queued', generationSlots: [{ id: 'primary', direction: 'primary', state: 'queued', attempt: 1 }] });
+    });
+    expect(screen.queryAllByLabelText(/正在处理图片/u)).toHaveLength(0);
+    expect(screen.getByRole('button', { name: '生成单张' })).toBeEnabled();
+  });
+
+  it('removes optimistic generation placeholders when submission is rejected and permits retry', async () => {
+    const analysis: TaskRecord = {
+      ...conversation({ id: 'analysis-retry', createdAt: '2026-10-26T00:00:00.000Z' }),
+      source: { kind: 'project', id: 'project-1' }, result: { text: '分析结果' },
+    };
+    const submission = deferred<TaskRecord | null>();
+    renderProjectCanvasWithTasks([analysis], undefined, () => submission.promise);
+    fireEvent.click(await screen.findByRole('button', { name: '生成多张' }));
+    expect(screen.getAllByLabelText(/正在处理图片/u)).toHaveLength(3);
+    await act(async () => { submission.resolve(null); });
+    expect(screen.queryAllByLabelText(/正在处理图片/u)).toHaveLength(0);
+    expect(screen.getByRole('button', { name: '生成多张' })).toBeEnabled();
+  });
+
   it.each(['completed', 'failed'] as const)('does not replay terminal feedback for an initially %s task', async (state) => {
     const terminal = { ...conversation({ id: 'terminal-1', createdAt: '2026-10-19T10:00:00.000Z', state }), source: { kind: 'project' as const, id: 'project-1' }, result: state === 'completed' ? { text: '已完成' } : undefined };
 
@@ -1778,12 +1873,11 @@ describe('ProjectCanvas design references', () => {
     records = [{ ...running, state: 'completed', result: { text: '完成的分析结果' } }];
     await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
     expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'success');
-    expect(document.querySelector('.project-canvas-analysis-panel')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('设计分析')).toBeVisible();
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
     const panel = document.querySelector('.project-canvas-analysis-panel')!;
     expect(panel).toHaveClass('project-canvas-analysis-panel--enter-from-presence');
-    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'idle');
+    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'success');
 
     const end = new Event('animationend', { bubbles: true });
     Object.defineProperty(end, 'animationName', { value: animationName });
@@ -1827,7 +1921,7 @@ it('syncs reference selection, blocks design operations and removes only its can
   const reference: ProjectDesign = { id: 'reference', kind: 'reference', assetId: 'asset', sourceTaskId: 'task', title: 'Reference', width: 400, height: 300, createdAt: '2026-10-21T00:00:00Z' };
   const onCanvasLayoutChange = vi.fn();
   const onDesignsChange = vi.fn();
-  const updateProjectMetadata = vi.fn(async ({ patch }) => ({ projectId: 'project', workspaceId: 'workspace', name: 'Test', archived: false, createdAt: reference.createdAt, updatedAt: reference.createdAt, ...patch }));
+  const updateProjectMetadata = vi.fn(async ({ patch }) => ({ projectId: 'project', workspaceId: 'workspace', name: 'Test', createdAt: reference.createdAt, updatedAt: reference.createdAt, ...patch }));
   const readAsset = vi.fn();
   window.designhub = { updateProjectMetadata, readAsset };
   render(<ProjectCanvas locale="zh-CN" project={{ id: 'project', name: 'Test', enName: 'Test', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [reference] }} libraryId="workspace" readOnly={false} conversationConnected={false} designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onCanvasLayoutChange={onCanvasLayoutChange} onDesignsChange={onDesignsChange} onSubmitConversation={vi.fn(async () => null)} onSubmitDesignGeneration={vi.fn(async () => null)} />);
@@ -1841,4 +1935,102 @@ it('syncs reference selection, blocks design operations and removes only its can
   await waitFor(() => expect(screen.queryByRole('button', { name: '设计稿 Reference' })).not.toBeInTheDocument());
   expect(updateProjectMetadata).toHaveBeenCalledWith(expect.objectContaining({ patch: expect.objectContaining({ designs: [], canvasLayout: expect.objectContaining({ selectedDesignIds: [], nodes: {} }) }) }));
   expect(onDesignsChange).toHaveBeenCalledWith([]);
+});
+
+
+describe('canvas automatic watermark removal', () => {
+  const source: ProjectDesign = { id: 'watermark-source', projectId: 'project-1', assetId: 'watermark-asset', sourceTaskId: 'generation-1', width: 800, height: 600, title: 'Watermarked image', createdAt: '2026-10-26T00:00:00.000Z' };
+  const mount = (onDetectWatermarks: NonNullable<Parameters<typeof ProjectCanvas>[0]['onDetectWatermarks']>, onSubmitImageTask = vi.fn<NonNullable<Parameters<typeof ProjectCanvas>[0]['onSubmitImageTask']>>(async () => ({ id: 'watermark-task', requestId: 'watermark-request', state: 'running', capability: 'image-editing', tool: 'remove-watermark', source: { kind: 'project', id: 'project-1' }, sourceAssetId: source.assetId, sourceDesignId: source.id, cancelRequested: false, attempt: 1 } as TaskRecord))) => {
+    let submittedTask: TaskRecord | null = null;
+    window.designhub = { listProjectDesigns: vi.fn(async () => [source]), loadProjectCanvasLayout: vi.fn(async () => null), listTasks: vi.fn(async () => submittedTask ? [submittedTask] : []), readAsset: vi.fn(async () => new Uint8Array([1, 2])), listAssets: vi.fn(async () => []) };
+    const view = render(<ProjectCanvas locale="en" project={{ id: 'project-1', libraryId: 'workspace-1', name: 'Poster', enName: 'Poster', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [source] }} libraryId="workspace-1" readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onDetectWatermarks={onDetectWatermarks} onSubmitImageTask={async (input) => { submittedTask = await onSubmitImageTask(input) ?? null; return submittedTask; }} onSubmitConversation={vi.fn(async () => null)} onSubmitDesignGeneration={vi.fn(async () => null)} />);
+    fireEvent.click(screen.getByRole('button', { name: '设计稿 Watermarked image' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Remove watermark$/ }));
+    return { submit: onSubmitImageTask, ...view };
+  };
+
+  it('detects and submits directly to the canvas without a preview dialog or reading result assets', async () => {
+    const detection = deferred<Array<{ x: number; y: number; width: number; height: number }>>();
+    const { submit } = mount(() => detection.promise);
+    const placeholder = screen.getByLabelText(/正在处理图片/).getAttribute('aria-label');
+    expect(screen.queryByRole('dialog', { name: 'Remove watermark' })).not.toBeInTheDocument();
+    expect(await screen.findByLabelText(/Detecting watermarks/)).toBeInTheDocument();
+    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'working');
+    await act(async () => detection.resolve([{ x: 0.1, y: 0.2, width: 0.3, height: 0.1 }]));
+    await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({ tool: 'remove-watermark', targetLayerId: source.id, region: { x: 80, y: 120, width: 240, height: 60 }, regions: [{ x: 80, y: 120, width: 240, height: 60 }] })));
+    expect(submit.mock.calls[0]?.[0]).not.toHaveProperty('commitToCanvas');
+    expect(screen.getAllByLabelText(/正在处理图片/)).toHaveLength(1);
+    expect(screen.getByLabelText(/正在处理图片/)).toHaveAttribute('aria-label', placeholder);
+    expect(screen.queryByRole('dialog', { name: 'Remove watermark' })).not.toBeInTheDocument();
+    expect(window.designhub?.readAsset).not.toHaveBeenCalled();
+  });
+
+  it('keeps one placeholder when polling sees the edit before submission returns', async () => {
+    const submission = deferred<TaskRecord>();
+    const { submit } = mount(async () => [{ x: 0.1, y: 0.2, width: 0.3, height: 0.1 }], vi.fn(() => submission.promise));
+    const placeholder = screen.getByLabelText(/正在处理图片/).getAttribute('aria-label');
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    const running = { id: 'watermark-early', requestId: 'early-request', state: 'running' as const, capability: 'image-editing' as const, tool: 'remove-watermark' as const, source: { kind: 'project' as const, id: 'project-1' }, sourceAssetId: source.assetId, sourceDesignId: source.id, cancelRequested: false, attempt: 1 };
+    vi.mocked(window.designhub!.listTasks!).mockResolvedValue([running]);
+    await waitFor(() => expect(window.designhub!.listTasks).toHaveBeenCalledTimes(2), { timeout: 2500 });
+    expect(screen.getAllByLabelText(/正在处理图片/)).toHaveLength(1);
+    expect(screen.getByLabelText(/正在处理图片/)).toHaveAttribute('aria-label', placeholder);
+    await act(async () => submission.resolve(running));
+    expect(screen.getAllByLabelText(/正在处理图片/)).toHaveLength(1);
+  });
+
+  it('opens manual fallback on detection failure and only reveals the source after selecting regions', async () => {
+    mount(async () => { throw new Error('WATERMARK_DETECTION_INVALID_RESPONSE'); });
+    const dialog = await screen.findByRole('dialog', { name: 'Remove watermark' });
+    expect(within(dialog).getByRole('status')).toHaveTextContent('WATERMARK_DETECTION_INVALID_RESPONSE');
+    expect(dialog.querySelector('img')).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Select regions' }));
+    expect(await within(dialog).findByRole('img', { name: 'Source image for region selection' })).toBeInTheDocument();
+  });
+
+  it('opens manual fallback if the submitted task fails instead of reporting a preview error', async () => {
+    const failed: TaskRecord = { id: 'failed-watermark-task', requestId: 'failed-request', state: 'failed', capability: 'image-editing', tool: 'remove-watermark', errorCode: 'MASK_ASSET_MISSING', cancelRequested: false, attempt: 1 };
+    mount(async () => [{ x: 0.1, y: 0.2, width: 0.3, height: 0.1 }], vi.fn(async () => failed));
+    const dialog = await screen.findByRole('dialog', { name: 'Remove watermark' });
+    expect(within(dialog).getByRole('status')).toHaveTextContent('MASK_ASSET_MISSING');
+    expect(dialog.querySelector('img')).not.toBeInTheDocument();
+  });
+
+  it('opens an empty manual selector when detection finds no watermark', async () => {
+    const { submit } = mount(async () => []);
+    const dialog = await screen.findByRole('dialog', { name: 'Remove watermark' });
+    expect(within(dialog).getByRole('status')).toHaveTextContent('WATERMARK_NOT_DETECTED');
+    expect(dialog.querySelector('img')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Apply mask' })).toBeDisabled();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('opens manual fallback when a queued task fails during refresh', async () => {
+    const failure = deferred<TaskRecord[]>();
+    const { submit } = mount(async () => [{ x: 0.1, y: 0.2, width: 0.3, height: 0.1 }]);
+    vi.mocked(window.designhub!.listTasks!).mockImplementation(() => failure.promise);
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('dialog', { name: 'Remove watermark' })).not.toBeInTheDocument();
+    await act(async () => failure.resolve([{ id: 'watermark-task', requestId: 'watermark-request', state: 'failed', capability: 'image-editing', tool: 'remove-watermark', source: { kind: 'project', id: 'project-1' }, errorCode: 'PROVIDER_UNAVAILABLE', cancelRequested: false, attempt: 1 }]));
+    const dialog = await screen.findByRole('dialog', { name: 'Remove watermark' });
+    expect(within(dialog).getByRole('status')).toHaveTextContent('PROVIDER_UNAVAILABLE');
+    expect(dialog.querySelector('img')).not.toBeInTheDocument();
+  });
+
+  it('does not submit a late detection result after the canvas unmounts', async () => {
+    const detection = deferred<Array<{ x: number; y: number; width: number; height: number }>>();
+    const { submit, unmount } = mount(() => detection.promise);
+    unmount();
+    await act(async () => detection.resolve([{ x: 0.1, y: 0.2, width: 0.3, height: 0.1 }]));
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('ignores detection results after the source image is deselected', async () => {
+    const detection = deferred<Array<{ x: number; y: number; width: number; height: number }>>();
+    const { submit } = mount(() => detection.promise);
+    fireEvent.click(screen.getByRole('button', { name: '取消图片选择' }));
+    await act(async () => detection.resolve([{ x: 0.1, y: 0.2, width: 0.3, height: 0.1 }]));
+    expect(submit).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog', { name: 'Remove watermark' })).not.toBeInTheDocument();
+  });
 });

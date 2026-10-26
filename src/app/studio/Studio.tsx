@@ -82,7 +82,7 @@ const toStudioProject = (entry: ActiveProject, libraryId: string): Project => {
     artwork: 'blank',
     designs: entry.designs,
     canvasLayout: entry.canvasLayout,
-    archived: entry.archived,
+    category: entry.category,
     updatedAt: entry.updatedAt,
   };
 };
@@ -94,7 +94,7 @@ const mergeProjectMetadata = (current: Project, metadata: ProjectMetadata): Proj
   generationRatio: metadata.generationRatio ?? current.generationRatio ?? 'original',
   description: metadata.brief ?? current.description,
   enDescription: metadata.brief ?? current.enDescription,
-  archived: metadata.archived,
+  category: metadata.category,
   activeDesignerVersionId: metadata.activeDesignerVersionId,
   contributorDesignerVersionIds: metadata.contributorDesignerVersionIds,
   designerSnapshot: metadata.designerSnapshot,
@@ -136,7 +136,7 @@ export const Studio = ({
   const [projectsReloadKey, setProjectsReloadKey] = useState(0);
   const [, setHomeCreationBusy] = useState(false);
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<'active' | 'archived' | 'all'>('active');
+  const [filter, setFilter] = useState<'all' | 'category'>('all');
   const [selected, setSelected] = useState<Project | null>(null);
   const [connectionsDialogOpen, setConnectionsDialogOpen] = useState(false);
   const [providerRefreshKey, setProviderRefreshKey] = useState(0);
@@ -159,6 +159,7 @@ export const Studio = ({
   const [projectDialog, setProjectDialog] = useState<'rename' | null>(null);
   const [projectNameDraft, setProjectNameDraft] = useState('');
   const [designerOptions, setDesignerOptions] = useState<PersonaProfile[]>(initialDesignerOptions);
+  const [designerOptionsLoading, setDesignerOptionsLoading] = useState(Boolean(workspace));
   const [conversationConnected, setConversationConnected] = useState(false);
   const [conversationConnectionId, setConversationConnectionId] = useState<string | null>(null);
   const [imageConnectionId, setImageConnectionId] = useState<string | null>(null);
@@ -182,11 +183,14 @@ export const Studio = ({
       setProjects(initialProjects);
       setProjectsLoadFailed(false);
       setDesignerOptions(initialDesignerOptions);
+      setDesignerOptionsLoading(Boolean(workspace));
       setDraft((current) => ({ ...current, personaId: '' }));
     } else {
       setProjects([]);
       setProjectsLoadFailed(false);
-      setDesignerOptions([]);
+      // Keep the seed options mounted until the workspace-scoped state resolves.
+      // The home view is vertically centered, so removing the rail here causes a visible layout jump.
+      setDesignerOptions(initialDesignerOptions);
       setDraft((current) => ({ ...current, personaId: '' }));
       const request = getDesktopApi().listActiveProjects?.(workspace.libraryId);
       if (!request) {
@@ -251,9 +255,14 @@ export const Studio = ({
   }, [providerRefreshKey, workspace?.libraryId]);
   useEffect(() => {
     let cancelled = false;
-    if (!workspace) { setDesignerOptions(initialDesignerOptions); return () => { cancelled = true; }; }
+    if (!workspace) { setDesignerOptions(initialDesignerOptions); setDesignerOptionsLoading(false); return () => { cancelled = true; }; }
+    setDesignerOptionsLoading(true);
     const request = getDesktopApi().loadDesignerState?.(workspace.libraryId);
-    void request?.then((state) => {
+    if (!request) {
+      setDesignerOptionsLoading(false);
+      return () => { cancelled = true; };
+    }
+    void request.then((state) => {
       if (cancelled) return;
       const profiles = (state?.profiles ?? [])
         .filter((profile) => !legacySeededDesignerIds.has(profile.id))
@@ -261,13 +270,14 @@ export const Studio = ({
         ? { ...profile, status: 'published' as const }
         : profile);
       setDesignerOptions(profiles);
+      setDesignerOptionsLoading(false);
       setDraft((current) => ({
         ...current,
         personaId: profiles.some((profile) => profile.id === current.personaId)
           ? current.personaId
           : '',
       }));
-    }).catch(() => undefined);
+    }).catch(() => { if (!cancelled) setDesignerOptionsLoading(false); });
     return () => { cancelled = true; };
   }, [initialDesignerOptions, workspace]);
   const refreshProjectList = async (): Promise<void> => {
@@ -367,7 +377,7 @@ export const Studio = ({
       setProjects((current) => current.map((project) => project.id === selected.id ? mergeProjectMetadata(project, metadata) : project));
       setSelected((current) => current ? mergeProjectMetadata(current, metadata) : current);
       if (patch.name) notify(t(locale, '项目已重命名', 'Project renamed'));
-      else if (patch.archived) notify(t(locale, '项目已归档', 'Project archived'));
+      else if (patch.category !== undefined) notify(t(locale, '项目分类已更新', 'Project category updated'));
       return metadata;
     } catch {
       notify(t(locale, '项目更新失败，请重试', 'Project update failed; try again'));
@@ -379,7 +389,7 @@ export const Studio = ({
     try {
       const result = await getDesktopApi().duplicateProject?.({ libraryId: workspace.libraryId, sourceProjectId: selected.id, operationId: crypto.randomUUID() });
       if (!result) return;
-      const duplicate: Project = { ...selected, id: result.projectId, name: `${selected.name} copy`, enName: `${selected.enName} copy`, archived: false };
+      const duplicate: Project = { ...selected, id: result.projectId, name: `${selected.name} copy`, enName: `${selected.enName} copy` };
       setProjects((current) => [duplicate, ...current]);
       notify(t(locale, '项目已复制', 'Project duplicated'));
     } catch {
@@ -416,7 +426,7 @@ export const Studio = ({
       title: `${project.name} ${project.enName}`,
       brief: `${project.description} ${project.enDescription}`,
       size: `${project.designs?.length ?? 0} designs`,
-      tags: project.designers,
+      tags: [...project.designers, ...(project.category ? [project.category] : [])],
       updatedAt: undefined,
       contributorIds: [...new Set([
         ...(project.activeDesignerVersionId ? [project.activeDesignerVersionId] : []),
@@ -439,9 +449,7 @@ export const Studio = ({
     return () => { cancelled = true; };
   }, [projects, query, workspace?.libraryId]);
   const visibleProjectIds = new Set((persistedSearchIds ?? searchIndex(indexedProjects, { libraryId: workspace?.libraryId ?? 'preview', query }).map((item) => item.projectId)));
-  const visibleProjects = projects.filter((project) =>
-    (filter === 'all' || Boolean(project.archived) === (filter === 'archived')) && visibleProjectIds.has(project.id),
-  );
+  const visibleProjects = projects.filter((project) => visibleProjectIds.has(project.id));
   const openProject = (project: Project) => {
     setSelected(project);
     setTransitionDirection('forward');
@@ -579,7 +587,7 @@ export const Studio = ({
       setSelected(project);
       setView('projects');
       setQuery('');
-      setFilter('active');
+      setFilter('all');
       if (submittedCover?.previewUrl) URL.revokeObjectURL(submittedCover.previewUrl);
       setDraft({ name: '', goal: '', brief: '', personaId: '', size: '1080 × 1440', mode: 'manual' });
       notify(coverSaveFailed
@@ -612,7 +620,7 @@ export const Studio = ({
     setSelected(project);
     setView('projects');
     setQuery('');
-    setFilter('active');
+    setFilter('all');
     setDraft({
       name: '',
       goal: '',
@@ -730,7 +738,6 @@ export const Studio = ({
       const toolLabel = ({
         'remove-background': t(locale, '去除背景', 'background removed'),
         'replace-background': t(locale, '替换背景', 'background replaced'),
-        'remove-object': t(locale, '移除对象', 'object removed'),
         inpaint: t(locale, '局部重绘', 'inpainted'),
         expand: t(locale, '扩展图片', 'expanded'),
         'smart-crop': t(locale, '智能裁切', 'smart cropped'),
@@ -741,7 +748,7 @@ export const Studio = ({
       const editingModel = requiredConnection ? providerConfigs?.[requiredConnection as keyof ProviderConfigMap]?.image.models['image-editing'] : undefined;
       let maskAssetId: string | undefined;
       const maskRegions = input.regions?.length ? input.regions : input.region ? [input.region] : [];
-      if (maskRegions.length > 0 && (input.tool === 'remove-object' || input.tool === 'inpaint' || input.tool === 'remove-watermark')) {
+      if (maskRegions.length > 0 && (input.tool === 'inpaint' || input.tool === 'remove-watermark')) {
         if (!scene || !api.importAssets) throw new Error('MASK_PERSISTENCE_UNAVAILABLE');
         const mask = rasterizeMask({ width: Math.round(scene.width), height: Math.round(scene.height), shapes: maskRegions.map((region) => ({ kind: 'rectangle' as const, region })) });
         const imported = await api.importAssets({ libraryId: workspace.libraryId, projectId: project.id, items: [{ name: `mask-${crypto.randomUUID()}.png`, mimeType: mask.mimeType, data: mask.bytes, metadata: { purpose: 'image-tool-mask', tool: input.tool } }] });
@@ -800,7 +807,6 @@ export const Studio = ({
         {workspace?.openMode === 'writable' && selected.libraryId && <>
           <IconButton name="settings" label={t(locale, '重命名', 'Rename')} onClick={() => { setProjectNameDraft(selected.name); setProjectDialog('rename'); }} />
           <IconButton name="copy" label={t(locale, '复制', 'Duplicate')} onClick={() => { void duplicateSelected(); }} />
-          {!selected.archived && <IconButton name="folder" label={t(locale, '归档', 'Archive')} onClick={() => { void updateProject({ archived: true }); }} />}
         </>}
       </>
     ) : null;
@@ -852,6 +858,7 @@ export const Studio = ({
               projects={projects}
               visibleProjects={visibleProjects}
               profiles={designerOptions}
+              designersLoading={designerOptionsLoading}
               filter={filter}
               transitionDirection={transitionDirection}
               query={query}
@@ -916,7 +923,8 @@ export const Studio = ({
               onBack={() => { setTransitionDirection('backward'); setSelected(null); void refreshProjectList(); }}
                 onRename={() => { setProjectNameDraft(selected.name); setProjectDialog('rename'); }}
                 onDuplicate={() => { void duplicateSelected(); }}
-              onArchive={() => { void updateProject({ archived: true }); setTransitionDirection('backward'); setSelected(null); }}
+              categories={[...new Set(projects.flatMap((project) => project.category ? [project.category] : []))].sort((left, right) => left.localeCompare(right, locale))}
+              onSetCategory={(category) => { void updateProject({ category }); }}
                 onConnections={() => navigate('connections')}
                 onSubmitConversation={(message, attachments, context) => submitProjectConversation(selected, message, attachments, context)}
                 onSubmitDesignGeneration={(conversationTaskId, generationRatio, count) => submitProjectDesignGeneration(selected, conversationTaskId, null, generationRatio, count)}

@@ -9,11 +9,12 @@ import { Icon, t } from './ui';
 type HomeDesignerRailProps = {
   locale: Locale;
   profiles: PersonaProfile[];
+  loading?: boolean;
   selectedId: string;
   onInspect: (profile: PersonaProfile) => void;
 };
 
-export const HomeDesignerRail = ({ locale, profiles, selectedId, onInspect }: HomeDesignerRailProps) => {
+export const HomeDesignerRail = ({ locale, profiles, loading = false, selectedId, onInspect }: HomeDesignerRailProps) => {
   const available = profiles.filter((profile) => profile.status !== 'archived');
   const scrollHorizontally = (event: WheelEvent<HTMLDivElement>): void => {
     const element = event.currentTarget;
@@ -23,7 +24,7 @@ export const HomeDesignerRail = ({ locale, profiles, selectedId, onInspect }: Ho
   };
 
   return (
-    <section className="home-designer-rail" aria-label={t(locale, '设计师灵感', 'Designer inspiration')}>
+    <section className={`home-designer-rail${loading ? ' home-designer-rail--loading' : ''}`} aria-label={t(locale, '设计师灵感', 'Designer inspiration')} aria-busy={loading}>
       <div className="home-designer-rail__heading">
         <div>
           <p>{t(locale, '需要灵感？', 'Need inspiration?')}</p>

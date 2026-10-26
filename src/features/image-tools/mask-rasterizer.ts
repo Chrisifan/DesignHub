@@ -43,7 +43,7 @@ const crc32 = (bytes: Uint8Array): number => {
 
 const chunk = (type: string, data: Uint8Array): Uint8Array => {
   const typeBytes = new TextEncoder().encode(type);
-  const output = new Uint8Array(12 + typeBytes.length + data.length);
+  const output = new Uint8Array(12 + data.length);
   writeUint32(output, 0, data.length);
   output.set(typeBytes, 4);
   output.set(data, 8);
@@ -105,12 +105,18 @@ const encodePng = (width: number, height: number, pixels: Uint8Array): Uint8Arra
   const header = new Uint8Array(13);
   writeUint32(header, 0, width);
   writeUint32(header, 4, height);
-  header[8] = 8; // grayscale, 8 bits per sample
-  header[9] = 0; // colour type: grayscale
-  const rows = new Uint8Array((width + 1) * height);
+  header[8] = 8; // 8 bits per channel
+  header[9] = 6; // RGBA: transparent pixels are editable, opaque pixels are preserved
+  const stride = width * 4 + 1;
+  const rows = new Uint8Array(stride * height);
   for (let y = 0; y < height; y += 1) {
-    rows[y * (width + 1)] = 0;
-    rows.set(pixels.subarray(y * width, (y + 1) * width), y * (width + 1) + 1);
+    for (let x = 0; x < width; x += 1) {
+      const offset = y * stride + 1 + x * 4;
+      rows[offset] = 255;
+      rows[offset + 1] = 255;
+      rows[offset + 2] = 255;
+      rows[offset + 3] = 255 - pixels[y * width + x]!;
+    }
   }
   return concat(PNG_SIGNATURE, chunk('IHDR', header), chunk('IDAT', zlibSync(rows)), chunk('IEND', new Uint8Array()));
 };

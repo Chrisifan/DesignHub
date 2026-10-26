@@ -64,7 +64,7 @@ const createProviderConformanceHarness = (
         const result = await adapter.editImage({
           prompt: 'Apply a conformance edit',
           image: new Blob(['image'], { type: 'image/png' }),
-          tool: 'remove-object',
+          tool: 'inpaint',
           toolParams: { feather: 1 },
           region: { x: 0, y: 0, width: 1, height: 1 },
         });

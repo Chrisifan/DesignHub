@@ -12,7 +12,7 @@ it('adds the selected designer to the next home conversation only', async () => 
       projects={[]}
       visibleProjects={[]}
       profiles={personaProfiles}
-      filter="active"
+      filter="all"
       query=""
       loadFailed={false}
       readOnly={false}
@@ -41,7 +41,7 @@ it('clears the pending designer when the workspace changes', async () => {
     projects: [],
     visibleProjects: [],
     profiles: personaProfiles,
-    filter: 'active' as const,
+    filter: 'all' as const,
     query: '',
     loadFailed: false,
     readOnly: false,
@@ -69,7 +69,7 @@ it('opens a designer profile from the home rail without selecting it for the con
       projects={[]}
       visibleProjects={[]}
       profiles={personaProfiles}
-      filter="active"
+      filter="all"
       query=""
       loadFailed={false}
       readOnly={false}
@@ -98,7 +98,7 @@ it('moves product identity into the home body and widens the empty-state convers
       projects={[]}
       visibleProjects={[]}
       profiles={[]}
-      filter="active"
+      filter="all"
       query=""
       loadFailed={false}
       readOnly={false}
@@ -130,7 +130,7 @@ it('hides the designer inspiration rail when no usable designer exists', () => {
       projects={[{ id: 'p1', name: '项目', enName: 'Project', description: '', enDescription: '', designers: [], artwork: 'blank' }]}
       visibleProjects={[]}
       profiles={[{ ...personaProfiles[0], status: 'archived' }]}
-      filter="active"
+      filter="all"
       query=""
       loadFailed={false}
       readOnly={false}

@@ -13,6 +13,7 @@ import {
   projectTrashChannel,
   restoreProjectFromTrashHandler,
   saveProjectCanvasLayoutHandler,
+  updateProjectMetadataHandler,
 } from './projects';
 
 it('accepts reference designs and atomic layout updates, rejecting invalid kinds or layouts before storage', async () => {
@@ -105,4 +106,16 @@ it('passes a complete canvas layout selection through the trusted save boundary'
     layout: { ...layout, selectedDesignIds: 'design-1' },
   })).resolves.toBeNull();
   expect(save).toHaveBeenCalledOnce();
+});
+
+it('allows bounded category metadata updates and rejects unknown metadata keys', async () => {
+  const { window, event, trustedUrl } = createFixture();
+  const workspace = { library: { libraryId: 'workspace-1', openMode: 'writable' } } as never;
+  const metadata = { projectId: 'project-1', name: 'Project', category: 'Campaign' };
+  const update = vi.fn(async () => metadata as never);
+  const handler = updateProjectMetadataHandler(window as never, trustedUrl, () => workspace, update);
+  await expect(handler(event as never, { libraryId: 'workspace-1', projectId: 'project-1', patch: { category: 'Campaign' } })).resolves.toEqual(metadata);
+  await expect(handler(event as never, { libraryId: 'workspace-1', projectId: 'project-1', patch: { archived: true } })).resolves.toBeNull();
+  await expect(handler(event as never, { libraryId: 'workspace-1', projectId: 'project-1', patch: { category: 'x'.repeat(81) } })).resolves.toBeNull();
+  expect(update).toHaveBeenCalledOnce();
 });

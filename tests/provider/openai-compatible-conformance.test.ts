@@ -33,7 +33,7 @@ describe('provider conformance harness', () => {
       if (url.endsWith('/images/edits')) {
         const form = init?.body as FormData;
         expect(form.get('model')).toBe('edit-model');
-        expect(form.get('tool')).toBe('remove-object');
+        expect(form.get('tool')).toBe('inpaint');
         expect(form.get('region')).toBe('{"x":0,"y":0,"width":1,"height":1}');
         return jsonResponse({ data: [{ b64_json: pngBase64 }] });
       }

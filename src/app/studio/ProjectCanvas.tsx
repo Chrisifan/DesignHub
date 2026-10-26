@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ConversationImageAttachment } from '../../features/agent/task-service';
 import type { ProjectDesign, ProjectCanvasLayout } from '../../features/projects/metadata';
-import type { ProjectGenerationRatio } from '../../features/projects/size';
-import type { TaskRecord } from '../../features/tasks/state';
+import { resolveGenerationRatioSize, type ProjectGenerationRatio } from '../../features/projects/size';
+import { createDesignGenerationSlots, type TaskRecord } from '../../features/tasks/state';
 import { createScene, type DesignScene } from '../../features/canvas/scene';
 import type { Region } from '../../features/canvas/selection';
-import { defaultToolParams, imageTools, validateToolParams, type ImageTool, type ToolParams } from '../../features/image-tools/target';
-import { ToolInspector, ToolInspectorActions, type WatermarkPreviewResult } from '../../features/image-tools/ToolInspector';
+import { defaultToolParams, getToolDefinition, imageTools, validateToolParams, type ImageTool, type ToolParams } from '../../features/image-tools/target';
+import { ToolInspector, ToolInspectorActions } from '../../features/image-tools/ToolInspector';
 import type { NormalizedWatermarkRegion } from '../../features/image-tools/watermark-detection';
 import { getDesktopApi } from '../../platform/runtime';
 import type { Locale } from '../i18n';
@@ -15,7 +15,7 @@ import type { Project } from './types';
 import { ConversationDock, type ConversationDockAttachment } from './ConversationDock';
 import { AnalysisPanel, type AnalysisPanelRequest } from './AnalysisPanel';
 import { layoutProjectDesigns, ProjectCanvasStage } from './ProjectCanvasStage';
-import { Icon, IconButton, Modal, t } from './ui';
+import { Icon, IconButton, t } from './ui';
 import { Tooltip } from './Tooltip';
 import './workbench.css';
 import './project-canvas.css';
@@ -42,7 +42,8 @@ type ProjectCanvasProps = {
   onBack: () => void;
   onRename?: () => void;
   onDuplicate?: () => void;
-  onArchive?: () => void;
+  categories?: string[];
+  onSetCategory?: (category: string | null) => void;
   onConnections: () => void;
   onSubmitImageTask?: (input: { tool: ImageTool; prompt: string; params: ToolParams; baseRevisionId: string | null; targetLayerId: string; region?: Region; regions?: Region[]; commitToCanvas?: boolean; beforeScene: DesignScene }) => TaskRecord | null | void | Promise<TaskRecord | null | void>;
   onDetectWatermarks?: (input: { sourceAssetId: string }) => Promise<NormalizedWatermarkRegion[]>;
@@ -51,18 +52,27 @@ type ProjectCanvasProps = {
 };
 
 const imageToolCopy: Record<ImageTool, { zh: string; en: string; icon: string; prompt: string }> = {
-  'remove-background': { zh: '去除背景', en: 'Remove background', icon: 'eye-off', prompt: 'Remove the background and preserve the subject with clean edges' },
-  'replace-background': { zh: '替换背景', en: 'Replace background', icon: 'palette', prompt: 'Replace the background while preserving the original subject' },
-  'remove-object': { zh: '移除对象', en: 'Remove object', icon: 'trash-2', prompt: 'Remove the selected object and reconstruct the surrounding detail' },
-  inpaint: { zh: '局部重绘', en: 'Inpaint', icon: 'pencil', prompt: 'Inpaint the selected region according to the requested direction' },
-  expand: { zh: '扩展图片', en: 'Expand image', icon: 'arrow-up-right', prompt: 'Expand the image edges while preserving the primary composition' },
-  'smart-crop': { zh: '智能裁切', en: 'Smart crop', icon: 'crop', prompt: 'Smart crop while preserving the primary subject' },
-  upscale: { zh: '放大图像', en: 'Upscale image', icon: 'zoom-in', prompt: 'Upscale the image while preserving important details' },
-  resize: { zh: '调整尺寸', en: 'Resize', icon: 'maximize-2', prompt: 'Resize the image' },
-  'remove-watermark': { zh: '移除水印', en: 'Remove watermark', icon: 'layout-grid', prompt: 'Remove a watermark only from an explicitly selected region' },
+  'remove-background': { zh: '去除背景', en: 'Remove background', icon: 'image-tool-remove-background', prompt: 'Remove the background and preserve the subject with clean edges' },
+  'replace-background': { zh: '替换背景', en: 'Replace background', icon: 'image-tool-replace-background', prompt: 'Replace the background while preserving the original subject' },
+  inpaint: { zh: '局部重绘', en: 'Inpaint', icon: 'image-tool-inpaint', prompt: 'Inpaint the selected region according to the requested direction' },
+  expand: { zh: '扩展图片', en: 'Expand image', icon: 'image-tool-expand', prompt: 'Expand the image edges while preserving the primary composition' },
+  'smart-crop': { zh: '智能裁切', en: 'Smart crop', icon: 'image-tool-smart-crop', prompt: 'Smart crop while preserving the primary subject' },
+  upscale: { zh: '放大图像', en: 'Upscale image', icon: 'image-tool-upscale', prompt: 'Upscale the image while preserving important details' },
+  resize: { zh: '调整尺寸', en: 'Resize', icon: 'image-tool-resize', prompt: 'Resize the image' },
+  'remove-watermark': { zh: '移除水印', en: 'Remove watermark', icon: 'image-tool-remove-watermark', prompt: 'Remove a watermark only from an explicitly selected region' },
 };
 
+const canvasToolbarIconSize = 20;
 const canvasLayoutSaveDelayMs = 250;
+
+type GenerationSubmission = {
+  id: string;
+  conversationTaskId: string;
+  knownTaskIds: Set<string>;
+  slots: ReturnType<typeof createDesignGenerationSlots>;
+  size: { width: number; height: number };
+  taskId?: string;
+};
 
 type PendingCanvasLayoutSave = {
   libraryId: string;
@@ -225,7 +235,7 @@ const getAnalysisStatus = (task: TaskRecord, locale: Locale): { icon: string; ki
 
 type AnalysisDockView = 'presence' | 'history' | 'thinking' | 'working' | 'result';
 
-export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversationConnected, designer, designerOptions = [], focusDesignId, onCanvasLayoutChange, onDesignerChange, onDesignsChange, onGenerationRatioChange, notify, onBack, onRename, onDuplicate, onArchive, onConnections, onSubmitImageTask, onDetectWatermarks, onSubmitConversation, onSubmitDesignGeneration }: ProjectCanvasProps) => {
+export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversationConnected, designer, designerOptions = [], focusDesignId, onCanvasLayoutChange, onDesignerChange, onDesignsChange, onGenerationRatioChange, notify, onBack, onRename, onDuplicate, categories = [], onSetCategory, onConnections, onSubmitImageTask, onDetectWatermarks, onSubmitConversation, onSubmitDesignGeneration }: ProjectCanvasProps) => {
   const [designs, setDesigns] = useState<ProjectDesign[]>(project.designs ?? []);
   const onDesignsChangeRef = useRef(onDesignsChange);
   onDesignsChangeRef.current = onDesignsChange;
@@ -240,9 +250,11 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
   const [toolParams, setToolParams] = useState<ToolParams>({});
   const [backgroundAssets, setBackgroundAssets] = useState<ManagedAsset[]>([]);
   const [watermarkPreviewUrl, setWatermarkPreviewUrl] = useState<string>();
-  const [manualWatermarkAdjustment, setManualWatermarkAdjustment] = useState(false);
-  const [watermarkPreviewResult, setWatermarkPreviewResult] = useState<WatermarkPreviewResult>();
-  const [toolRegion, setToolRegion] = useState<Region>();
+  const [watermarkFailureMessage, setWatermarkFailureMessage] = useState('');
+  const [detectingWatermark, setDetectingWatermark] = useState<{ id: string; design: ProjectDesign } | null>(null);
+  const [imageToolNodeIds, setImageToolNodeIds] = useState<Record<string, string>>({});
+  const watermarkAttemptRef = useRef<{ libraryId?: string; projectId: string; design: ProjectDesign; params: ToolParams; taskId?: string; nodeId: string; knownTaskIds: Set<string> } | null>(null);
+  const [toolRegions, setToolRegions] = useState<Region[]>([]);
   const [imageToolSubmitting, setImageToolSubmitting] = useState(false);
   const [message, setMessage] = useState('');
   const [attachments, setAttachments] = useState<ConversationDockAttachment[]>([]);
@@ -255,10 +267,14 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
   const [analysisHistoryOpen, setAnalysisHistoryOpen] = useState(false);
   const [analysisThinking, setAnalysisThinking] = useState(false);
   const [designGenerationSubmitting, setDesignGenerationSubmitting] = useState(false);
+  const [generationSubmissions, setGenerationSubmissions] = useState<GenerationSubmission[]>([]);
   const [terminalPresenceFeedback, setTerminalPresenceFeedback] = useState<{ taskId: string; mode: Extract<PresenceMode, 'success' | 'failure'> } | null>(null);
   const [analysisPanelArrivalTaskId, setAnalysisPanelArrivalTaskId] = useState<string>();
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuMounted, setMenuMounted] = useState(false);
+  const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
+  const [categoryQuery, setCategoryQuery] = useState('');
+  const categoryPickerRef = useRef<HTMLDivElement>(null);
   const menuCloseTimerRef = useRef<number | undefined>(undefined);
   const [referencedAssetIds, setReferencedAssetIds] = useState<string[]>([]);
   const imageTaskStatesRef = useRef<Map<string, TaskRecord['state']>>(new Map());
@@ -274,6 +290,9 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
   const localLayoutAuthorityRef = useRef<Set<string>>(new Set());
   const layoutMutationVersionRef = useRef(0);
   const projectScopeRef = useRef({ libraryId, projectId: project.id });
+  useEffect(() => () => {
+    watermarkAttemptRef.current = null;
+  }, [libraryId, project.id]);
   const openProjectMenu = (): void => {
     if (menuCloseTimerRef.current) window.clearTimeout(menuCloseTimerRef.current);
     setMenuMounted(true);
@@ -290,6 +309,34 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
   useEffect(() => () => {
     if (menuCloseTimerRef.current) window.clearTimeout(menuCloseTimerRef.current);
   }, []);
+  useEffect(() => {
+    if (!categoryPickerOpen) return undefined;
+    const dismissOnOutsidePointer = (event: PointerEvent): void => {
+      if (!categoryPickerRef.current?.contains(event.target as Node)) setCategoryPickerOpen(false);
+    };
+    const dismissOnEscape = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setCategoryPickerOpen(false);
+    };
+    document.addEventListener('pointerdown', dismissOnOutsidePointer);
+    document.addEventListener('keydown', dismissOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOnOutsidePointer);
+      document.removeEventListener('keydown', dismissOnEscape);
+    };
+  }, [categoryPickerOpen]);
+  useEffect(() => {
+    if (!activeTool) return;
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setActiveTool(null);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [activeTool]);
   if (projectScopeRef.current.libraryId !== libraryId || projectScopeRef.current.projectId !== project.id) {
     projectScopeRef.current = { libraryId, projectId: project.id };
   }
@@ -389,6 +436,16 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
     }
     if (nextTasks) {
       const projectTasks = nextTasks.filter((task) => task.source?.kind === 'project' && task.source.id === project.id);
+      const attempt = watermarkAttemptRef.current;
+      if (attempt && attempt.projectId === project.id && attempt.libraryId === libraryId && !attempt.taskId) {
+        const earlyTask = projectTasks.find((task) => !attempt.knownTaskIds.has(task.id)
+          && task.tool === 'remove-watermark' && task.sourceAssetId === attempt.design.assetId
+          && (!task.sourceDesignId || task.sourceDesignId === attempt.design.id));
+        if (earlyTask) {
+          attempt.taskId = earlyTask.id;
+          setImageToolNodeIds((current) => ({ ...current, [earlyTask.id]: attempt.nodeId }));
+        }
+      }
       if (!imageTaskStatesInitializedRef.current) {
         imageTaskStatesRef.current = new Map(projectTasks
           .filter(isImageToolTask)
@@ -411,7 +468,12 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
     setLayout(project.canvasLayout);
     setSelectedDesignIds(project.canvasLayout?.selectedDesignIds ?? []);
     setAnalysisThinking(false);
+    setActiveTool(null);
+    setDetectingWatermark(null);
+    setImageToolNodeIds({});
+    setWatermarkFailureMessage('');
     setDesignGenerationSubmitting(false);
+    setGenerationSubmissions([]);
     setTerminalPresenceFeedback(null);
     setAnalysisPanelArrivalTaskId(undefined);
     presenceTaskStatesRef.current.clear();
@@ -463,17 +525,52 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
     && analysisTask.visualContextPlan?.clarificationRequired !== true
     && !tasks.some((task) => task.capability === 'design-generation' && (task.state === 'queued' || task.state === 'running'));
   const designTasks = tasks.filter((task) => task.capability === 'design-generation');
+  // Keep the same canvas nodes from click through polling, IPC acknowledgement, and final output.
+  const generationNodeIds: Record<string, string> = {};
+  const generationRowKeys: Record<string, string> = {};
+  const submittingDesigns = generationSubmissions.flatMap((submission) => {
+    const task = designTasks.find((candidate) => submission.taskId
+      ? candidate.id === submission.taskId
+      : !submission.knownTaskIds.has(candidate.id) && candidate.parentConversationTaskId === submission.conversationTaskId);
+    if (task) {
+      generationRowKeys[task.id] = submission.id;
+      submission.slots.forEach((slot) => { generationNodeIds[`${task.id}-${slot.id}`] = `${submission.id}-${slot.id}`; });
+      return [];
+    }
+    if (submission.taskId || !designGenerationSubmitting) return [];
+    return submission.slots.map((slot) => ({ id: `${submission.id}-${slot.id}`, rowKey: submission.id, ...submission.size }));
+  });
   const pendingDesigns = [
-    ...designTasks.flatMap((task) => task.generationSlots?.filter((slot) => slot.state === 'queued' || slot.state === 'running').map((slot) => ({ id: `${task.id}-${slot.id}`, rowKey: task.id, width: task.designContext?.canvas.width ?? 1080, height: task.designContext?.canvas.height ?? 1440 })) ?? []),
-    ...getPendingCanvasDesigns(tasks, designs.filter((design) => design.kind !== 'reference')),
+    ...submittingDesigns,
+    ...designTasks.flatMap((task) => task.generationSlots?.filter((slot) => slot.state === 'queued' || slot.state === 'running').map((slot) => ({ id: generationNodeIds[`${task.id}-${slot.id}`] ?? `${task.id}-${slot.id}`, rowKey: generationRowKeys[task.id] ?? task.id, width: task.designContext?.canvas.width ?? 1080, height: task.designContext?.canvas.height ?? 1440 })) ?? []),
+    ...getPendingCanvasDesigns(tasks, designs.filter((design) => design.kind !== 'reference')).map((pending) => ({ ...pending, id: imageToolNodeIds[pending.id] ?? pending.id })),
+    ...(detectingWatermark && !Object.values(imageToolNodeIds).includes(detectingWatermark.id) ? [{ id: detectingWatermark.id, anchorId: detectingWatermark.design.id, rowKey: detectingWatermark.design.sourceTaskId, width: detectingWatermark.design.width, height: detectingWatermark.design.height, status: 'running' as const }] : []),
   ];
   const selectedReferences = designs.filter((design) => selectedDesignIds.includes(design.id) && design.kind === 'reference');
   const selectedDesigns = designs.filter((design) => selectedDesignIds.includes(design.id) && design.kind !== 'reference');
   const selectedSourceAssetId = selectedDesigns.length === 1 ? selectedDesigns[0]!.assetId : undefined;
   useEffect(() => {
+    const attempt = watermarkAttemptRef.current;
+    if (!attempt) return;
+    if (attempt.libraryId !== libraryId || attempt.projectId !== project.id || attempt.design.assetId !== selectedSourceAssetId) {
+      watermarkAttemptRef.current = null;
+      setDetectingWatermark(null);
+      return;
+    }
+    const task = attempt.taskId ? tasks.find((candidate) => candidate.id === attempt.taskId) : undefined;
+    if (task?.state === 'failed' || task?.state === 'unknown') {
+      watermarkAttemptRef.current = null;
+      setActiveTool('remove-watermark');
+      setToolParams(attempt.params);
+      setWatermarkFailureMessage(t(locale, '自动去水印失败，请框选区域后重试。', 'Automatic removal failed. Select regions and try again.') + (task.errorCode ? ' (' + task.errorCode + ')' : ''));
+    } else if (task?.state === 'completed' || task?.state === 'cancelled') {
+      watermarkAttemptRef.current = null;
+    }
+  }, [libraryId, project.id, selectedSourceAssetId, tasks, locale]);
+  useEffect(() => {
     let cancelled = false;
     setWatermarkPreviewUrl(undefined);
-    if (activeTool !== 'remove-watermark' || !libraryId || !selectedSourceAssetId) {
+    if (!activeTool || !getToolDefinition(activeTool).requiresRegion || !libraryId || !selectedSourceAssetId) {
       return () => { cancelled = true; };
     }
     const sourceAssetId = selectedSourceAssetId;
@@ -496,25 +593,31 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
   const designRowKeys = imageToolDesignRowKeys(tasks, contentDesigns);
   const designAnchors = imageToolDesignAnchors(tasks, contentDesigns);
   const designNodeIds = generationDesignNodeIds(tasks, contentDesigns);
+  contentDesigns.forEach((design) => {
+    const generationNodeId = designNodeIds[design.id];
+    if (generationNodeId && generationNodeIds[generationNodeId]) designNodeIds[design.id] = generationNodeIds[generationNodeId]!;
+    if (generationRowKeys[design.sourceTaskId]) designRowKeys[design.id] = generationRowKeys[design.sourceTaskId]!;
+    const task = imageToolTaskForDesign(tasks, design);
+    if (task && imageToolNodeIds[task.id]) designNodeIds[design.id] = imageToolNodeIds[task.id]!;
+  });
   const analysisHistory = getAnalysisHistory(tasks, threadId, analysisTask);
   const analysisRunning = analysisThinking || analysisTask?.state === 'queued' || analysisTask?.state === 'running';
   const presenceTasks = analysisTask && !tasks.some((task) => task.id === analysisTask.id) ? [...tasks, analysisTask] : tasks;
   const foregroundPresenceTask = getForegroundPresenceTask(presenceTasks, threadId);
-  const presenceBusy = analysisRunning || designGenerationSubmitting || foregroundPresenceTask?.mode === 'working';
+  const imageToolBusy = Boolean(detectingWatermark) || imageToolSubmitting;
+  const presenceBusy = analysisRunning || designGenerationSubmitting || imageToolBusy || foregroundPresenceTask?.mode === 'working';
   const hasAnalysisHistory = analysisHistory.length > 0;
   const analysisDockView: AnalysisDockView = presenceBusy
-    ? designGenerationSubmitting || foregroundPresenceTask?.mode === 'working' ? 'working' : 'thinking'
+    ? designGenerationSubmitting || imageToolBusy || foregroundPresenceTask?.mode === 'working' ? 'working' : 'thinking'
     : analysisCollapsed || !hasAnalysisHistory
       ? 'presence'
       : analysisHistoryOpen
         ? 'history'
         : 'result';
-  const analysisPresenceMode: PresenceMode = terminalPresenceFeedback?.mode
-    ?? (designGenerationSubmitting ? 'working' : undefined)
+  const analysisPresenceMode: PresenceMode = (imageToolBusy || designGenerationSubmitting ? 'working' : undefined)
     ?? foregroundPresenceTask?.mode
+    ?? terminalPresenceFeedback?.mode
     ?? (analysisRunning ? 'thinking' : 'idle');
-  const holdAnalysisResultForSuccessFeedback = terminalPresenceFeedback?.taskId === analysisTask?.id
-    && terminalPresenceFeedback?.mode === 'success';
 
   useEffect(() => {
     const previousStates = presenceTaskStatesRef.current;
@@ -613,13 +716,36 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
   };
   const generate = async (count: 1 | 3): Promise<void> => {
     if (!analysisTask || !canGenerate || designGenerationSubmitting) return;
+    const scope = projectScopeRef.current;
+    const ratio = project.generationRatio ?? 'original';
+    const submission: GenerationSubmission = {
+      id: `generation-pending-${crypto.randomUUID()}`,
+      conversationTaskId: analysisTask.id,
+      knownTaskIds: new Set(designTasks.map((task) => task.id)),
+      slots: createDesignGenerationSlots(count),
+      size: resolveGenerationRatioSize(ratio, analysisTask.designContext?.canvas),
+    };
+    setGenerationSubmissions((current) => [...current, submission]);
     setDesignGenerationSubmitting(true);
     try {
-      const task = await onSubmitDesignGeneration(analysisTask.id, project.generationRatio ?? 'original', count);
-      if (task) setTasks((current) => [...current.filter((candidate) => candidate.id !== task.id), task]);
+      const task = await onSubmitDesignGeneration(analysisTask.id, ratio, count);
+      if (projectScopeRef.current !== scope) return;
+      if (task) {
+        setGenerationSubmissions((current) => current.map((entry) => entry.id === submission.id ? { ...entry, taskId: task.id } : entry));
+        // Polling may already have a newer state than the submission's initial snapshot.
+        setTasks((current) => current.some((candidate) => candidate.id === task.id) ? current : [...current, task]);
+      } else {
+        setGenerationSubmissions((current) => current.filter((entry) => entry.id !== submission.id));
+      }
+    } catch {
+      if (projectScopeRef.current !== scope) return;
+      setGenerationSubmissions((current) => current.filter((entry) => entry.id !== submission.id));
+      notify(t(locale, '设计稿生成失败，请重试。', 'Design draft generation failed; try again.'));
     } finally {
-      setDesignGenerationSubmitting(false);
-      void refresh();
+      if (projectScopeRef.current === scope) {
+        setDesignGenerationSubmitting(false);
+        void refresh();
+      }
     }
   };
   const configureImageTool = (tool: ImageTool): void => {
@@ -628,11 +754,18 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
       notify(t(locale, '请先选择一张图片。', 'Select an image first.'));
       return;
     }
-    setActiveTool(tool);
-    setToolParams(defaultToolParams(tool, design));
-    setToolRegion(undefined);
-    setManualWatermarkAdjustment(false);
-    setWatermarkPreviewResult(undefined);
+    const params = defaultToolParams(tool, design);
+    setToolParams(params);
+    setToolRegions([]);
+    setWatermarkFailureMessage('');
+    if (tool === 'remove-watermark' && onDetectWatermarks) {
+      setActiveTool(null);
+      void startAutomaticWatermarkRemoval(design, params);
+    } else {
+      watermarkAttemptRef.current = null;
+      setActiveTool(tool);
+      if (tool === 'remove-background') void runImageTool(undefined, undefined, tool, params);
+    }
   };
   const chooseBackgroundImage = async (file: File): Promise<void> => {
     const api = getDesktopApi();
@@ -652,65 +785,49 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
       notify(t(locale, '背景图片导入失败。', 'Background image import failed.'));
     }
   };
-  const waitForImageTaskResult = async (taskId: string): Promise<TaskRecord | null> => {
-    if (!libraryId || !getDesktopApi().listTasks) return null;
-    const deadline = Date.now() + 120_000;
-    while (Date.now() < deadline) {
-      const latest = (await getDesktopApi().listTasks?.(libraryId))?.find((candidate) => candidate.id === taskId);
-      if (latest?.state === 'completed' || latest?.state === 'failed' || latest?.state === 'cancelled') return latest;
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 500));
+  const startAutomaticWatermarkRemoval = async (design: ProjectDesign, params: ToolParams): Promise<void> => {
+    const detectionId = 'watermark-detection-' + crypto.randomUUID();
+    const attempt = { libraryId, projectId: project.id, design, params, taskId: undefined as string | undefined, nodeId: detectionId, knownTaskIds: new Set(tasks.map((task) => task.id)) };
+    watermarkAttemptRef.current = attempt;
+    setDetectingWatermark({ id: detectionId, design });
+    const isCurrent = (): boolean => watermarkAttemptRef.current === attempt
+      && projectScopeRef.current.libraryId === libraryId && projectScopeRef.current.projectId === project.id;
+    try {
+      const candidates = await onDetectWatermarks!({ sourceAssetId: design.assetId });
+      if (!isCurrent()) return;
+      if (!candidates.length) throw new Error('WATERMARK_NOT_DETECTED');
+      const regions = candidates.map((candidate) => {
+        const x = Math.min(design.width - 1, Math.max(0, Math.round(candidate.x * design.width)));
+        const y = Math.min(design.height - 1, Math.max(0, Math.round(candidate.y * design.height)));
+        const right = Math.min(design.width, Math.max(x + 1, Math.round((candidate.x + candidate.width) * design.width)));
+        const bottom = Math.min(design.height, Math.max(y + 1, Math.round((candidate.y + candidate.height) * design.height)));
+        return { x, y, width: right - x, height: bottom - y };
+      });
+      const submitted = await runImageTool(regions, { pendingNodeId: detectionId }, 'remove-watermark', params, design);
+      if (!isCurrent()) return;
+      if (!submitted) throw new Error('WATERMARK_SUBMISSION_FAILED');
+      if (submitted.state === 'failed' || submitted.state === 'unknown') throw new Error(submitted.errorCode ?? 'WATERMARK_REMOVAL_FAILED');
+      if (submitted.state === 'completed' || submitted.state === 'cancelled') watermarkAttemptRef.current = null;
+      else attempt.taskId = submitted.id;
+    } catch (error) {
+      if (!isCurrent()) return;
+      watermarkAttemptRef.current = null;
+      const message = error instanceof Error ? error.message : '';
+      const code = message.match(/\b[A-Z][A-Z0-9_]{2,63}\b/u)?.[0];
+      setWatermarkFailureMessage(t(locale, '自动去水印失败，请框选区域后重试。', 'Automatic removal failed. Select regions and try again.') + (code ? ' (' + code + ')' : ''));
+      setToolParams(params);
+      setToolRegions([]);
+      setActiveTool('remove-watermark');
+    } finally {
+      setDetectingWatermark((current) => current?.id === detectionId ? null : current);
     }
-    return null;
   };
-  const autoRemoveWatermarks = async (regions: Region[]): Promise<WatermarkPreviewResult> => {
-    const submitted = await runImageTool(regions[0], { regions, closeAfterRun: false, commitToCanvas: false });
-    const task = submitted?.result?.assetIds?.length ? submitted : submitted?.id ? await waitForImageTaskResult(submitted.id) : null;
-    const assetId = task?.result?.assetIds?.[0];
-    if (!assetId || !libraryId) throw new Error('WATERMARK_RESULT_UNAVAILABLE');
-    const bytes = await getDesktopApi().readAsset?.({ libraryId, projectId: project.id, assetId });
-    if (!bytes?.length) throw new Error('WATERMARK_RESULT_UNAVAILABLE');
-    const assets = await getDesktopApi().listAssets?.({ libraryId, projectId: project.id });
-    const mimeType = assets?.find((asset) => asset.id === assetId)?.mimeType ?? 'image/png';
-    const result = { assetId, url: bytesToDataUrl(mimeType, bytes) };
-    setWatermarkPreviewResult(result);
-    return result;
-  };
-  const confirmWatermarkResult = async (): Promise<void> => {
-    const result = watermarkPreviewResult;
-    const design = selectedDesigns[0];
-    const api = getDesktopApi();
-    if (!result || !design || !libraryId || !api.addProjectDesigns) return;
-    const next = await api.addProjectDesigns({
-      libraryId,
-      projectId: project.id,
-      designs: [{
-        id: `design-${crypto.randomUUID()}`,
-        projectId: project.id,
-        assetId: result.assetId,
-        sourceTaskId: `watermark-removal-${crypto.randomUUID()}`,
-        width: design.width,
-        height: design.height,
-        title: locale === 'zh-CN' ? `${design.title}（已移除水印）` : `${design.title} (watermark removed)`,
-        createdAt: new Date().toISOString(),
-      }],
-    });
-    if (!next?.length) {
-      notify(t(locale, '结果无法放入画布。', 'The result could not be added to the canvas.'));
-      return;
-    }
-    setDesigns(next);
-    onDesignsChangeRef.current?.(next);
-    const added = next.at(-1)!;
-    setSelectedDesignIds([added.id]);
-    setWatermarkPreviewResult(undefined);
-    setManualWatermarkAdjustment(false);
-    setActiveTool(null);
-    void refresh();
-  };
-  const runImageTool = async (region?: Region, options?: { regions?: Region[]; closeAfterRun?: boolean; commitToCanvas?: boolean }): Promise<TaskRecord | null> => {
-    const design = selectedDesigns.length === 1 ? selectedDesigns[0] : undefined;
-    if (!activeTool || !design || readOnly || imageToolSubmitting) return null;
-    if (!validateToolParams(activeTool, toolParams).ok) {
+  const runImageTool = async (regions?: Region[], options?: { closeAfterRun?: boolean; commitToCanvas?: boolean; pendingNodeId?: string }, toolOverride?: ImageTool, paramsOverride?: ToolParams, designOverride?: ProjectDesign): Promise<TaskRecord | null> => {
+    const design = designOverride ?? (selectedDesigns.length === 1 ? selectedDesigns[0] : undefined);
+    const tool = toolOverride ?? activeTool;
+    const params = paramsOverride ?? toolParams;
+    if (!tool || !design || readOnly || imageToolSubmitting) return null;
+    if (!validateToolParams(tool, params).ok) {
       notify(t(locale, '参数无效', 'Invalid parameters'));
       return null;
     }
@@ -726,10 +843,13 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
     });
     setImageToolSubmitting(true);
     try {
-      const task = (await onSubmitImageTask({ tool: activeTool, prompt: imageToolCopy[activeTool].prompt, params: toolParams, baseRevisionId: null, targetLayerId: design.id, ...(region ? { region } : {}), ...(options?.regions ? { regions: options.regions } : {}), ...(options?.commitToCanvas === false ? { commitToCanvas: false } : {}), beforeScene })) ?? null;
-      if (task) setTasks((current) => [...current.filter((candidate) => candidate.id !== task.id), task]);
+      const task = (await onSubmitImageTask({ tool, prompt: imageToolCopy[tool].prompt, params, baseRevisionId: null, targetLayerId: design.id, ...(regions?.length ? { region: regions[0], regions } : {}), ...(options?.commitToCanvas === false ? { commitToCanvas: false } : {}), beforeScene })) ?? null;
+      if (task) {
+        if (options?.pendingNodeId) setImageToolNodeIds((current) => ({ ...current, [task.id]: options.pendingNodeId! }));
+        setTasks((current) => [...current.filter((candidate) => candidate.id !== task.id), task]);
+      }
       if (options?.closeAfterRun !== false) setActiveTool(null);
-      setToolRegion(undefined);
+      setToolRegions([]);
       void refresh();
       return task;
     } finally {
@@ -890,13 +1010,30 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
     <section className="project-canvas-surface" data-testid="project-canvas" data-analysis-dock-view={analysisDockView} aria-label={t(locale, '设计画布', 'Design canvas')}>
       <div className={`project-canvas-toolbar project-canvas-toolbar--top${menuOpen ? ' project-canvas-toolbar--menu-open' : ''}`}>
         <div className="project-canvas-toolbar__group">
-          <div className="project-canvas-menu">
+            <div className={`project-canvas-menu${categoryPickerOpen ? ' project-canvas-menu--category-open' : ''}`} ref={categoryPickerRef}>
             <IconButton name="menu" label={t(locale, '项目操作', 'Project actions')} aria-expanded={menuOpen} onClick={() => (menuOpen ? closeProjectMenu() : openProjectMenu())} />
             {menuMounted && <div className={`ui-menu-surface ui-menu-surface--animated project-canvas-menu__popover ${menuOpen ? 'is-open' : 'is-closed'}`} role="menu" aria-hidden={menuOpen ? undefined : true}>
               <button type="button" role="menuitem" onClick={() => { closeProjectMenu(); onBack(); }}><Icon name="arrow-left" size={15} />{t(locale, '返回首页', 'Back to home')}</button>
               {onRename && <button type="button" role="menuitem" disabled={readOnly} onClick={() => { closeProjectMenu(); onRename(); }}><Icon name="pencil" size={15} />{t(locale, '重命名项目', 'Rename project')}</button>}
               {onDuplicate && <button type="button" role="menuitem" disabled={readOnly} onClick={() => { closeProjectMenu(); onDuplicate(); }}><Icon name="copy" size={15} />{t(locale, '复制项目', 'Duplicate project')}</button>}
-              {onArchive && <button type="button" role="menuitem" disabled={readOnly} onClick={() => { closeProjectMenu(); onArchive(); }}><Icon name="folder" size={15} />{t(locale, '归档项目', 'Archive project')}</button>}
+              {onSetCategory && <button type="button" role="menuitem" disabled={readOnly} onClick={() => { setCategoryQuery(''); setCategoryPickerOpen(true); }}><Icon name="tag" size={15} />{t(locale, '设置分类', 'Set category')}</button>}
+              {categoryPickerOpen && onSetCategory && <section className="ui-menu-surface project-category-picker" role="dialog" aria-label={t(locale, '设置分类', 'Set category')}>
+                <div className="project-category-picker__entry">
+                  <label className="project-category-picker__search">
+                    <Icon name="search" size={15} />
+                    <input autoFocus value={categoryQuery} aria-label={t(locale, '筛选或新建分类', 'Filter or create category')} onChange={(event) => setCategoryQuery(event.target.value)} />
+                  </label>
+                  <button type="button" className="project-category-picker__create" disabled={readOnly || !categoryQuery.trim()} onClick={() => { onSetCategory(categoryQuery.trim()); setCategoryPickerOpen(false); }}>
+                    <Icon name="plus" size={15} />{t(locale, '新建并设置', 'Create and set')}
+                  </button>
+                </div>
+                <div className="project-category-picker__list" role="listbox" aria-label={t(locale, '分类', 'Categories')}>
+                  <button type="button" role="option" aria-selected={!project.category} onClick={() => { onSetCategory(null); setCategoryPickerOpen(false); }}>{t(locale, '未分类', 'Uncategorized')}</button>
+                  {categories.filter((category) => category.toLocaleLowerCase(locale).includes(categoryQuery.trim().toLocaleLowerCase(locale))).map((category) => (
+                    <button type="button" role="option" aria-selected={project.category === category} key={category} onClick={() => { onSetCategory(category); setCategoryPickerOpen(false); }}>{category}</button>
+                  ))}
+                </div>
+              </section>}
             </div>}
           </div>
           <span className="project-canvas-toolbar__title">{project.name}</span>
@@ -904,9 +1041,11 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
       </div>
       <aside className="project-canvas-image-tools" aria-label={t(locale, '图片工具', 'Image tools')}>
         <div className="project-canvas-toolbar__actions">
-          {selectedReferences.length > 0 && <IconButton name="trash-2" tooltipPlacement="right" label={t(locale, '移除参考图层', 'Remove reference layers')} disabled={readOnly || removingReference} onClick={() => { void removeSelectedReferences(); }} />}
-          <IconButton name="download" tooltipPlacement="right" label={t(locale, '导出所选设计稿', 'Export selected design')} disabled={selectedDesigns.length === 0} onClick={() => { void exportSelected(); }} />
+          {selectedReferences.length > 0 && <IconButton name="canvas-remove-reference" iconSize={canvasToolbarIconSize} tooltipPlacement="right" label={t(locale, '移除参考图层', 'Remove reference layers')} disabled={readOnly || removingReference} onClick={() => { void removeSelectedReferences(); }} />}
+          <IconButton name="canvas-export" iconSize={canvasToolbarIconSize} tooltipPlacement="right" label={t(locale, '导出所选设计稿', 'Export selected design')} disabled={selectedDesigns.length === 0} onClick={() => { void exportSelected(); }} />
         </div>
+        {detectingWatermark && <span className="sr-only" role="status" aria-label={t(locale, '正在识别水印', 'Detecting watermarks')}>{t(locale, '正在识别水印…', 'Detecting watermarks…')}</span>}
+        <div className="project-canvas-image-tools__tool-stack">
         <Tooltip
           content={selectedDesigns.length === 1 ? t(locale, `当前图片：${selectedDesigns[0]!.title}`, `Current image: ${selectedDesigns[0]!.title}`) : t(locale, '选择一张图片后使用工具', 'Select one image to use a tool')}
           asChild
@@ -914,10 +1053,44 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
           <div role="toolbar" aria-label={t(locale, '图片工具', 'Image tools')}>
             {imageTools.map((tool) => {
               const copy = imageToolCopy[tool];
-              return <IconButton key={tool} name={copy.icon} tooltipPlacement="right" label={t(locale, copy.zh, copy.en)} aria-pressed={activeTool === tool} disabled={readOnly || selectedDesigns.length !== 1 || imageToolSubmitting} onClick={() => configureImageTool(tool)} />;
+              return <IconButton key={tool} name={copy.icon} iconSize={canvasToolbarIconSize} tooltipPlacement="right" label={t(locale, copy.zh, copy.en)} aria-pressed={activeTool === tool} disabled={readOnly || selectedDesigns.length !== 1 || imageToolSubmitting || Boolean(detectingWatermark)} onClick={() => configureImageTool(tool)} />;
             })}
           </div>
         </Tooltip>
+      {activeTool && selectedDesigns.length === 1 && <div className="project-canvas-tool-panel" role="dialog" aria-label={t(locale, imageToolCopy[activeTool].zh, imageToolCopy[activeTool].en)}>
+        <header className="project-canvas-tool-panel__heading">
+          <h2>{t(locale, imageToolCopy[activeTool].zh, imageToolCopy[activeTool].en)}</h2>
+          <IconButton name="x" label={t(locale, '关闭', 'Close')} onClick={() => setActiveTool(null)} />
+        </header>
+        <div className="project-canvas-tool-panel__content">
+        {activeTool === 'remove-watermark' && watermarkFailureMessage && <p role="status">{watermarkFailureMessage}</p>}
+        <ToolInspector
+          key={`${activeTool}-${selectedDesigns[0]!.assetId}`}
+          tool={activeTool}
+          tools={[activeTool]}
+          params={toolParams}
+          locale={locale}
+          readOnly={readOnly || imageToolSubmitting}
+          hideActions
+          image={{ width: selectedDesigns[0]!.width, height: selectedDesigns[0]!.height }}
+          imagePreviewUrl={watermarkPreviewUrl}
+          regions={toolRegions}
+          onToolChange={configureImageTool}
+          onParamsChange={setToolParams}
+          onRegionChange={setToolRegions}
+          onApplyRegion={setToolRegions}
+          onCancelRegion={() => setActiveTool(null)}
+          onClearRegion={() => setToolRegions([])}
+          assetOptions={backgroundAssets.map((asset) => ({ id: asset.id, label: asset.name }))}
+          onChooseImage={libraryId ? (file) => { void chooseBackgroundImage(file); } : undefined}
+          onRun={(regions) => { void runImageTool(regions); }}
+        />
+        </div>
+        <div className="project-canvas-tool-panel__footer">
+          <ToolInspectorActions tool={activeTool} locale={locale} readOnly={readOnly || imageToolSubmitting} regions={toolRegions} onApplyRegion={setToolRegions} onCancelRegion={() => setActiveTool(null)} onClearRegion={() => setToolRegions([])} onRun={(regions) => { void runImageTool(regions); }} />
+        </div>
+      </div>}
+        </div>
       </aside>
       <ProjectCanvasStage
         libraryId={libraryId}
@@ -943,7 +1116,7 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
         onLayoutChange={saveLayout}
         onImportImages={importImages}
       />
-      {analysisOpen && (analysisHistory.length > 0 || (analysisTask && !analysisRunning && !analysisCollapsed && !holdAnalysisResultForSuccessFeedback)) && <div className="project-canvas-analysis-stack">
+      {analysisOpen && (analysisHistory.length > 0 || (analysisTask && !analysisRunning && !analysisCollapsed)) && <div className="project-canvas-analysis-stack">
         {analysisHistory.length > 0 && <section className={`project-canvas-analysis-history${analysisHistoryOpen ? ' is-open' : ''}`} aria-label={t(locale, '分析历史列表', 'Analysis history')}>
           <button type="button" className="project-canvas-analysis-history__trigger" aria-expanded={analysisHistoryOpen} onClick={() => setAnalysisHistoryOpen((open) => !open)}>
             <span>{t(locale, '分析历史', 'Analysis history')}</span><span className="project-canvas-analysis-history__count">{analysisHistory.length}</span><Icon name="chevron-down" size={14} />
@@ -953,8 +1126,8 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
             return <button type="button" className={`project-canvas-analysis-history__item${task.id === analysisTask?.id ? ' is-selected' : ''}`} key={task.id} onClick={() => selectAnalysis(task.id)}><span className={`project-canvas-analysis-history__status is-${status.kind}`} data-testid={`analysis-status-${status.kind}`}><Icon name={status.icon} size={13} /></span><span className="project-canvas-analysis-history__copy"><strong>{task.requestText || t(locale, '未命名分析', 'Untitled analysis')}</strong><span>{status.label}</span></span></button>;
           })}</div>}
         </section>}
-        {analysisTask && !analysisRunning && !analysisCollapsed && !holdAnalysisResultForSuccessFeedback && <div
-          // Retain the arrival animation's final frame; switching to expanded here replays its fade-in.
+        {analysisTask && !analysisRunning && !analysisCollapsed && <div
+          // Keep the arrival class after completion so subsequent renders do not replay the animation.
           className={`project-canvas-analysis-panel ${analysisPanelArrivalTaskId === analysisTask.id ? 'project-canvas-analysis-panel--enter-from-presence' : 'project-canvas-analysis-panel--expanded'}`}
         >
           <AnalysisPanel locale={locale} message={analysisTask.requestText ?? ''} attachments={analysisAttachments} task={analysisTask} canGenerate={Boolean(canGenerate) && !designGenerationSubmitting} onGenerate={(count) => { void generate(count); }} onCopyRequest={copyAnalysisRequest} />
@@ -1000,34 +1173,7 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
           </div>
         </div>}
       </div>
-      {activeTool && selectedDesigns.length === 1 && <Modal wide={activeTool === 'remove-watermark'} title={t(locale, imageToolCopy[activeTool].zh, imageToolCopy[activeTool].en)} locale={locale} onClose={() => setActiveTool(null)} footer={<ToolInspectorActions tool={activeTool} locale={locale} readOnly={readOnly || imageToolSubmitting} region={toolRegion} manualAdjustment={activeTool !== 'remove-watermark' || manualWatermarkAdjustment || !onDetectWatermarks} onApplyRegion={setToolRegion} onCancelRegion={() => setActiveTool(null)} onClearRegion={() => setToolRegion(undefined)} onRun={(region) => { void runImageTool(region); }} />}>
-        <ToolInspector
-          key={`${activeTool}-${selectedDesigns[0]!.assetId}`}
-          tool={activeTool}
-          tools={[activeTool]}
-          params={toolParams}
-          locale={locale}
-          readOnly={readOnly || imageToolSubmitting}
-          hideActions
-          image={{ width: selectedDesigns[0]!.width, height: selectedDesigns[0]!.height }}
-          imagePreviewUrl={watermarkPreviewUrl}
-          region={toolRegion}
-          manualAdjustment={manualWatermarkAdjustment}
-          onToolChange={configureImageTool}
-          onParamsChange={setToolParams}
-          onRegionChange={setToolRegion}
-          onApplyRegion={(region) => setToolRegion(region)}
-          onCancelRegion={() => setActiveTool(null)}
-          onClearRegion={() => setToolRegion(undefined)}
-          assetOptions={backgroundAssets.map((asset) => ({ id: asset.id, label: asset.name }))}
-          onChooseImage={libraryId ? (file) => { void chooseBackgroundImage(file); } : undefined}
-          onDetectWatermarks={activeTool === 'remove-watermark' && onDetectWatermarks ? () => onDetectWatermarks({ sourceAssetId: selectedDesigns[0]!.assetId }) : undefined}
-          onManualAdjustment={() => setManualWatermarkAdjustment(true)}
-          onConfirmWatermark={activeTool === 'remove-watermark' ? confirmWatermarkResult : undefined}
-          onAutoRunWatermarks={activeTool === 'remove-watermark' ? autoRemoveWatermarks : undefined}
-          onRun={(region) => { void runImageTool(region); }}
-        />
-      </Modal>}
+
     </section>
   );
 };

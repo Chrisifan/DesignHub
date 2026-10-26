@@ -1,4 +1,4 @@
-export const imageTools = ['remove-background', 'replace-background', 'remove-object', 'inpaint', 'expand', 'smart-crop', 'upscale', 'resize', 'remove-watermark'] as const;
+export const imageTools = ['remove-background', 'replace-background', 'inpaint', 'expand', 'smart-crop', 'upscale', 'resize', 'remove-watermark'] as const;
 export type ImageTool = (typeof imageTools)[number];
 export type ToolCapability = 'image-editing' | 'image-generation' | 'local-transform';
 export type ToolField = { key: string; label: string; type: 'number' | 'text' | 'select'; required: boolean; options?: readonly string[] };
@@ -6,9 +6,8 @@ export type ToolDefinition = { tool: ImageTool; capability: ToolCapability; requ
 export type ToolParams = Record<string, string | number>;
 
 const definitions: Record<ImageTool, ToolDefinition> = {
-  'remove-background': { tool: 'remove-background', capability: 'image-editing', requiresConnection: true, requiresRegion: false, requiresMask: false, requiresTransparency: true, schema: [{ key: 'edgeRefinement', label: 'Edge refinement', type: 'number', required: false }] },
+  'remove-background': { tool: 'remove-background', capability: 'image-editing', requiresConnection: true, requiresRegion: false, requiresMask: false, requiresTransparency: true, schema: [] },
   'replace-background': { tool: 'replace-background', capability: 'image-generation', requiresConnection: true, requiresRegion: false, requiresMask: false, requiresTransparency: false, schema: [{ key: 'source', label: 'Background source', type: 'select', required: true, options: ['description', 'asset', 'solid-color'] }, { key: 'prompt', label: 'Background prompt', type: 'text', required: false }, { key: 'backgroundAssetId', label: 'Background asset', type: 'text', required: false }, { key: 'backgroundColor', label: 'Background color', type: 'text', required: false }, { key: 'lighting', label: 'Lighting', type: 'select', required: false, options: ['match-original', 'studio', 'natural'] }] },
-  'remove-object': { tool: 'remove-object', capability: 'image-editing', requiresConnection: true, requiresRegion: true, requiresMask: true, requiresTransparency: false, schema: [{ key: 'feather', label: 'Feather', type: 'number', required: false }] },
   inpaint: { tool: 'inpaint', capability: 'image-editing', requiresConnection: true, requiresRegion: true, requiresMask: true, requiresTransparency: false, schema: [{ key: 'prompt', label: 'Inpaint prompt', type: 'text', required: false }, { key: 'strength', label: 'Strength', type: 'number', required: false }] },
   expand: { tool: 'expand', capability: 'image-generation', requiresConnection: true, requiresRegion: false, requiresMask: false, requiresTransparency: false, schema: [{ key: 'mode', label: 'Expansion mode', type: 'select', required: false, options: ['original-scene', 'atmospheric'] }, { key: 'top', label: 'Top', type: 'number', required: true }, { key: 'right', label: 'Right', type: 'number', required: true }, { key: 'bottom', label: 'Bottom', type: 'number', required: true }, { key: 'left', label: 'Left', type: 'number', required: true }] },
   'smart-crop': { tool: 'smart-crop', capability: 'image-editing', requiresConnection: true, requiresRegion: false, requiresMask: false, requiresTransparency: false, schema: [{ key: 'width', label: 'Width', type: 'number', required: true }, { key: 'height', label: 'Height', type: 'number', required: true }, { key: 'safeArea', label: 'Safe area', type: 'number', required: false }, { key: 'focus', label: 'Focus', type: 'select', required: false, options: ['subject', 'center', 'face', 'manual'] }] },
@@ -21,9 +20,8 @@ export const needsRegion = (tool: ImageTool): boolean => definitions[tool].requi
 export const getToolDefinition = (tool: ImageTool): ToolDefinition => definitions[tool];
 
 export const defaultToolParams = (tool: ImageTool, dimensions: { width: number; height: number }): ToolParams => {
-  if (tool === 'remove-background') return { edgeRefinement: 50 };
+  if (tool === 'remove-background') return {};
   if (tool === 'replace-background') return { source: 'description', prompt: '', lighting: 'match-original' };
-  if (tool === 'remove-object') return { feather: 10 };
   if (tool === 'inpaint') return { prompt: '', strength: 0.5 };
   if (tool === 'expand') {
     const margin = Math.max(1, Math.round(Math.min(dimensions.width, dimensions.height) * 0.125));

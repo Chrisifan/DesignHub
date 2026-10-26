@@ -1,9 +1,51 @@
 import { expect, it, vi } from 'vitest';
+import { Blob as NodeBlob } from 'node:buffer';
+import sharp from 'sharp';
 
-import type { ImageRequest } from '../providers/adapter';
+import type { ImageEditRequest, ImageRequest } from '../providers/adapter';
 import { createTaskRuntime } from '../tasks/runtime';
 import { createAgentTaskService } from './task-service';
 import { createScene } from '../canvas/scene';
+import { rasterizeMask } from '../image-tools/mask-rasterizer';
+import { normalizeProviderImage } from '../../desktop/provider-image-input';
+
+it('sends a decodable transparent watermark mask and persists the result directly with its task identity', async () => {
+  const mask = rasterizeMask({ width: 8, height: 6, shapes: [{ kind: 'rectangle', region: { x: 1, y: 2, width: 3, height: 1 } }] });
+  const sourceBytes = await sharp({ create: { width: 8, height: 6, channels: 4, background: '#ffffff' } }).png().toBuffer();
+  const runtime = createTaskRuntime();
+  const persistProjectDesigns = vi.fn(async () => undefined);
+  const editImage = vi.fn(async (request: ImageEditRequest) => {
+    const { data, info } = await sharp(Buffer.from(await request.mask!.arrayBuffer())).raw().toBuffer({ resolveWithObject: true });
+    expect([info.width, info.height, info.channels]).toEqual([8, 6, 4]);
+    expect(data[3]).toBe(255);
+    expect(data[(2 * 8 + 1) * 4 + 3]).toBe(0);
+    return { images: [{ base64: sourceBytes.toString('base64'), mimeType: 'image/png' }], cost: null };
+  });
+  const service = createAgentTaskService({
+    runtime,
+    resolveAdapter: async () => ({ chat: async () => ({ text: '', cost: null }), editImage }),
+    loadSourceImage: async () => new NodeBlob([new Uint8Array(sourceBytes).buffer], { type: 'image/png' }) as unknown as Blob,
+    loadMaskImage: async () => {
+      const normalized = await normalizeProviderImage({ bytes: mask.bytes, mimeType: mask.mimeType });
+      return new NodeBlob([new Uint8Array(normalized.bytes).buffer], { type: normalized.mimeType }) as unknown as Blob;
+    },
+    persistGeneratedImages: async () => ['watermark-result'],
+    persistProjectDesigns,
+  });
+  const task = await service.submitImageEdit({
+    projectId: 'project-1', connectionId: 'provider-1', sourceAssetId: 'source-1', sourceDesignId: 'design-1',
+    prompt: 'Remove the watermark inside the transparent mask', tool: 'remove-watermark',
+    toolParams: { rightsConfirmed: 'confirmed', feather: 10 }, maskAssetId: 'mask-1',
+    region: { x: 1, y: 2, width: 3, height: 1 },
+    projectDesign: { sourceTaskId: 'generation-1', width: 8, height: 6, title: 'Watermark removed' },
+  });
+  await service.flush();
+  expect(service.getTask(task.id)?.state).toBe('completed');
+  expect(editImage).toHaveBeenCalledOnce();
+  expect(persistProjectDesigns).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    projectId: 'project-1', designs: [expect.objectContaining({ assetId: 'watermark-result', sourceTaskId: task.id, width: 8, height: 6 })],
+  }));
+});
 
 it('detects watermark candidates with the configured vision model from a managed source image', async () => {
   const source = { type: 'image/jpeg', arrayBuffer: async () => new TextEncoder().encode('source-image').buffer } as Blob;
@@ -61,7 +103,7 @@ it('loads a managed source image before executing an image edit', async () => {
     prompt: 'remove background',
     sourceAssetId: 'asset-source',
     tool: 'remove-background',
-    toolParams: { edgeRefinement: 50 },
+    toolParams: {},
   } as never);
   await service.flush();
 
@@ -122,7 +164,7 @@ it('persists the selected target layer as the source design anchor', async () =>
     sourceAssetId: 'asset-source',
     targetLayerId: 'design-selected',
     tool: 'remove-background',
-    toolParams: { edgeRefinement: 50 },
+    toolParams: {},
   } as never);
 
   expect(task.sourceDesignId).toBe('design-selected');
@@ -162,7 +204,7 @@ it('persists an image tool result in the same task row as its placeholder', asyn
     prompt: 'remove background',
     sourceAssetId: 'asset-source',
     tool: 'remove-background',
-    toolParams: { edgeRefinement: 50 },
+    toolParams: {},
     projectDesign: {
       sourceTaskId: 'generation-source',
       width: 800,

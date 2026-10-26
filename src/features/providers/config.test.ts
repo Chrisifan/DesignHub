@@ -87,7 +87,7 @@ it('rejects malformed profiles, unsupported fields, and cross-profile model sett
 
 it('normalizes concrete tool capabilities and rejects invalid ranges or duplicates', () => {
   const capabilities = normalizeProviderToolCapabilities([{
-    tool: 'remove-object',
+    tool: 'inpaint',
     supportsMask: true,
     supportsTransparency: true,
     maxWidth: 4096,
@@ -97,7 +97,7 @@ it('normalizes concrete tool capabilities and rejects invalid ranges or duplicat
     parameterRanges: { feather: { min: 0, max: 100 } },
   }]);
   expect(capabilities).toEqual([{
-    tool: 'remove-object',
+    tool: 'inpaint',
     supportsMask: true,
     supportsTransparency: true,
     maxWidth: 4096,
@@ -108,14 +108,14 @@ it('normalizes concrete tool capabilities and rejects invalid ranges or duplicat
   }]);
   expect(normalizeProviderToolCapabilities([capabilities?.[0], capabilities?.[0]])).toBeNull();
   expect(normalizeProviderToolCapabilities([{
-    tool: 'remove-object', supportsMask: true, supportsTransparency: true,
+    tool: 'inpaint', supportsMask: true, supportsTransparency: true,
     maxWidth: 0, supportsRemoteCancellation: false, supportsStatusQuery: false,
   }])).toBeNull();
 });
 
 it('validates tool, mask, dimensions, transparency and parameter range requirements', () => {
   const capabilities = [{
-    tool: 'remove-object' as const,
+    tool: 'inpaint' as const,
     supportsMask: false,
     supportsTransparency: false,
     maxWidth: 1024,
@@ -123,10 +123,10 @@ it('validates tool, mask, dimensions, transparency and parameter range requireme
     supportsStatusQuery: false,
     parameterRanges: { feather: { min: 0, max: 20 } },
   }];
-  expect(validateProviderToolCapability({ tool: 'remove-object', hasMask: true }, capabilities)).toMatchObject({ ok: false, reason: 'MASK_UNSUPPORTED' });
-  expect(validateProviderToolCapability({ tool: 'remove-object', requiresTransparency: true }, capabilities)).toMatchObject({ ok: false, reason: 'TRANSPARENCY_UNSUPPORTED' });
-  expect(validateProviderToolCapability({ tool: 'remove-object', width: 2048 }, capabilities)).toMatchObject({ ok: false, reason: 'SIZE_UNSUPPORTED' });
-  expect(validateProviderToolCapability({ tool: 'remove-object', params: { feather: 21 } }, capabilities)).toMatchObject({ ok: false, reason: 'PARAMETER_OUT_OF_RANGE' });
+  expect(validateProviderToolCapability({ tool: 'inpaint', hasMask: true }, capabilities)).toMatchObject({ ok: false, reason: 'MASK_UNSUPPORTED' });
+  expect(validateProviderToolCapability({ tool: 'inpaint', requiresTransparency: true }, capabilities)).toMatchObject({ ok: false, reason: 'TRANSPARENCY_UNSUPPORTED' });
+  expect(validateProviderToolCapability({ tool: 'inpaint', width: 2048 }, capabilities)).toMatchObject({ ok: false, reason: 'SIZE_UNSUPPORTED' });
+  expect(validateProviderToolCapability({ tool: 'inpaint', params: { feather: 21 } }, capabilities)).toMatchObject({ ok: false, reason: 'PARAMETER_OUT_OF_RANGE' });
   expect(validateProviderToolCapability({ tool: 'inpaint' }, capabilities)).toMatchObject({ ok: false, reason: 'TOOL_UNSUPPORTED' });
 });
 

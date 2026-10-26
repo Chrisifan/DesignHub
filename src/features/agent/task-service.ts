@@ -14,7 +14,7 @@ import { createScene } from '../canvas/scene';
 import { getToolDefinition, type ImageTool, type ToolParams } from '../image-tools/target';
 import { defaultProviderToolCapabilities, validateProviderToolCapability, type ProviderToolCapability } from '../providers/config';
 import { analyzePortfolio, type PortfolioImageSource } from './analyze-portfolio';
-import { parseWatermarkDetectionResponse, type NormalizedWatermarkRegion } from '../image-tools/watermark-detection';
+import { parseWatermarkDetectionResponse, watermarkDetectionPrompt, type NormalizedWatermarkRegion } from '../image-tools/watermark-detection';
 import { buildDesignContextPrompt, type DesignGenerationContext } from './context';
 import {
   buildGenerationVisualManifest,
@@ -107,6 +107,16 @@ export type ImageEditInput = {
   sourceDesignId?: string;
   maskAssetId?: string;
   mask?: Blob;
+  originalImage?: Blob;
+  originalMask?: Blob;
+  providerCanvas?: {
+    width: number;
+    height: number;
+    left: number;
+    top: number;
+    contentWidth: number;
+    contentHeight: number;
+  };
   model?: string;
   size?: string;
   tool?: ImageTool;
@@ -254,7 +264,7 @@ export type AgentTaskServiceOptions = {
   executeLocalImageTool?: LocalImageToolExecutor;
   prepareImageEdit?: (input: ImageEditInput) => Promise<ImageEditInput>;
   normalizeImageResult?: (input: ImageEditInput | ImageGenerationInput | DesignerArtworkGenerationInput, images: readonly GeneratedImage[]) => Promise<GeneratedImage[]>;
-  validateImageResult?: (input: ImageEditInput | ImageGenerationInput | DesignerArtworkGenerationInput, images: readonly GeneratedImage[]) => Promise<void>;
+  validateImageResult?: (input: ImageEditInput | ImageGenerationInput | DesignerArtworkGenerationInput, images: readonly GeneratedImage[], signal?: AbortSignal) => Promise<void>;
   resolveDesignContext?: (input: { input: ConversationInput; attachmentAssetIds: string[] }) => Promise<DesignGenerationContext>;
   persistConversationAttachments?: (input: { projectId: string; attachments: ConversationImageAttachment[] }) => Promise<string[]>;
   loadContextImage?: (input: { projectId: string; assetId: string }) => Promise<ConversationImageAttachment | null>;
@@ -608,7 +618,8 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
           ? await options.normalizeImageResult(input, response.images)
           : response.images;
         if (normalizedImages.length === 0) throw new Error('IMAGE_RESULT_EMPTY');
-        if (options.validateImageResult) await options.validateImageResult(input, normalizedImages);
+        if (options.validateImageResult) await options.validateImageResult(input, normalizedImages, controller.signal);
+        controller.signal.throwIfAborted();
         const projectDesign = operation === 'edit' && 'projectDesign' in input ? input.projectDesign : undefined;
         const projectId = 'projectId' in input ? input.projectId : undefined;
         const outputImages = projectDesign ? normalizedImages.slice(0, 1) : normalizedImages;
@@ -1020,7 +1031,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
     let binary = '';
     for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
     const response = await adapter.analyzeVision({
-      prompt: 'Use this strict watermark standard: count a mark only when it is a visible overlay added on top of the image, such as semi-transparent or repeated branding, a source label, handle, logo, or text that is visually detached from the photographed/design content. Do not count faces, objects, clothing patterns, decorations, ordinary text that belongs to the artwork, or logos that are part of the original scene. Detect every mark that meets the standard and return only JSON in the exact format {"regions":[{"x":0,"y":0,"width":0,"height":0}]}. Coordinates are normalized from 0 to 1 relative to image width and height. Use a tight rectangle around each individual mark, at most 12 candidates. Return {"regions":[]} when no mark meets the standard.',
+      prompt: watermarkDetectionPrompt,
       images: [{ base64: btoa(binary), mimeType: image.type || 'image/png' }],
       ...(input.model?.trim() ? { model: input.model.trim() } : {}),
     });

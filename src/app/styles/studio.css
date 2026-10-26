@@ -999,18 +999,18 @@ button:disabled {
   gap: 12px;
   margin-top: 20px;
 }
-.canvas-mask-editor > label {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(96px, 1fr);
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  font-size: 12px;
-}
-.canvas-mask-editor > label input {
-  width: 100%;
-  min-width: 0;
-}
+.canvas-mask-editor__open { width: 100%; }
+.canvas-mask-editor__selector { display: grid; gap: 10px; min-width: 0; }
+.canvas-mask-editor__selector > p { margin: 0; color: var(--on-surface-variant); font-size: 12px; }
+.canvas-mask-editor__stage { position: relative; width: 100%; max-height: min(40vh, 320px); overflow: hidden; cursor: crosshair; touch-action: none; }
+.canvas-mask-editor__stage > img { display: block; width: 100%; max-height: min(40vh, 320px); object-fit: contain; user-select: none; }
+.canvas-mask-editor__empty { aspect-ratio: 4 / 3; display: grid; place-items: center; color: var(--on-surface-variant); background: var(--surface-container-high); font-size: 12px; }
+.canvas-mask-editor__stage > svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.canvas-mask-editor__stage rect { fill: color-mix(in srgb, var(--primary) 24%, transparent); stroke: var(--primary); stroke-width: 3; vector-effect: non-scaling-stroke; }
+.canvas-mask-editor__stage rect.is-drawing { fill: color-mix(in srgb, var(--primary) 12%, transparent); stroke-dasharray: 7 4; }
+.canvas-mask-editor__region { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; font-size: 11px; }
+.canvas-mask-editor__region span { overflow: hidden; text-overflow: ellipsis; }
+.canvas-mask-editor__region button { flex: 0 0 auto; }
 .canvas-mask-editor > p {
   margin: 0;
   color: var(--error);
@@ -1032,10 +1032,6 @@ button:disabled {
 @media (max-width: 420px) {
   .tool-inspector__fields--expand {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .canvas-mask-editor > label {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 6px;
   }
 }
 .ui-field {

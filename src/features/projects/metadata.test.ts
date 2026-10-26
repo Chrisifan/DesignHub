@@ -74,12 +74,19 @@ it('rejects the removed document metadata contract', () => {
   } as never)).toThrow('DOCUMENT_SCHEMA_REMOVED');
 });
 
-it('updates metadata without changing the previous snapshot', () => {
+it('updates project metadata without changing the previous snapshot', () => {
   const initial = createProjectMetadata({ projectId: 'project-1', name: '旧名称', workspaceId: 'workspace-1', generationRatio: '1:1' });
-  const updated = updateProjectMetadata(initial, { name: '新名称', archived: true, activeDesignerVersionId: 'designer-v2', generationRatio: '16:9' });
-  expect(initial).toMatchObject({ name: '旧名称', archived: false, generationRatio: '1:1' });
-  expect(updated).toMatchObject({ name: '新名称', archived: true, activeDesignerVersionId: 'designer-v2', generationRatio: '16:9' });
+  const updated = updateProjectMetadata(initial, { name: '新名称', category: '活动', activeDesignerVersionId: 'designer-v2', generationRatio: '16:9' });
+  expect(initial).toMatchObject({ name: '旧名称', generationRatio: '1:1' });
+  expect(updated).toMatchObject({ name: '新名称', category: '活动', activeDesignerVersionId: 'designer-v2', generationRatio: '16:9' });
   expect(updated.updatedAt).not.toBe(initial.updatedAt);
+});
+
+it('normalizes project categories and ignores the legacy archived flag', () => {
+  const legacy = createProjectMetadata({ projectId: 'legacy', workspaceId: 'workspace-1', name: 'Legacy', archived: true } as never);
+  expect(legacy).not.toHaveProperty('archived');
+  expect(updateProjectMetadata(legacy, { category: '   ' }).category).toBeUndefined();
+  expect(updateProjectMetadata(legacy, { category: ' 灵感 ' }).category).toBe('灵感');
 });
 
 it('defaults project generation ratio to the original image', () => {

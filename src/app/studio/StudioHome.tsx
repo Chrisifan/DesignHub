@@ -18,13 +18,14 @@ type StudioHomeProps = {
   projects: Project[];
   visibleProjects: Project[];
   profiles: PersonaProfile[];
-  filter: 'active' | 'archived' | 'all';
+  designersLoading?: boolean;
+  filter: 'all' | 'category';
   transitionDirection?: 'forward' | 'backward';
   query: string;
   loadFailed: boolean;
   readOnly: boolean;
   conversationConnected: boolean;
-  onFilterChange: (value: 'active' | 'archived' | 'all') => void;
+  onFilterChange: (value: 'all' | 'category') => void;
   onQueryChange: (value: string) => void;
   onOpenProject: (project: Project) => void;
   onRetry: () => void;
@@ -33,7 +34,7 @@ type StudioHomeProps = {
   notify: (message: string) => void;
 };
 
-const projectFilterOrder: StudioHomeProps['filter'][] = ['active', 'archived', 'all'];
+const projectFilterOrder: StudioHomeProps['filter'][] = ['all', 'category'];
 
 export const StudioHome = ({
   libraryId,
@@ -41,6 +42,7 @@ export const StudioHome = ({
   projects,
   visibleProjects,
   profiles,
+  designersLoading = false,
   filter,
   transitionDirection = 'forward',
   query,
@@ -125,10 +127,11 @@ export const StudioHome = ({
           onSubmit={submit}
           notify={notify}
         />
-        {hasDesigners ? (
+        {hasDesigners || designersLoading ? (
           <HomeDesignerRail
             locale={locale}
             profiles={profiles}
+            loading={designersLoading}
             selectedId={selectedDesignerId}
             onInspect={(profile) => setInspectedDesignerId(profile.id)}
           />

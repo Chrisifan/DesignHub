@@ -132,7 +132,7 @@ it('accepts image generation and edit only with validated project bindings', asy
     return task;
   });
   await expect(edited(fixture.event, { libraryId: 'workspace-1', projectId: 'project-1', connectionId: 'provider-1', prompt: 'remove', sourceAssetId: 'asset-1' })).resolves.toEqual(task);
-  await expect(edited(fixture.event, { libraryId: 'workspace-1', projectId: 'project-1', connectionId: 'provider-1', prompt: 'remove background', sourceAssetId: 'asset-1', tool: 'remove-background', toolParams: { edgeRefinement: 50 } })).resolves.toEqual(task);
+  await expect(edited(fixture.event, { libraryId: 'workspace-1', projectId: 'project-1', connectionId: 'provider-1', prompt: 'remove background', sourceAssetId: 'asset-1', tool: 'remove-background', toolParams: {} })).resolves.toEqual(task);
 });
 
 it('accepts image edits by managed source asset without renderer blobs', async () => {
@@ -151,7 +151,7 @@ it('accepts image edits by managed source asset without renderer blobs', async (
     prompt: 'remove background',
     sourceAssetId: 'asset-1',
     tool: 'remove-background',
-    toolParams: { edgeRefinement: 50 },
+    toolParams: {},
   })).resolves.toEqual(task);
   await expect(submit(fixture.event, {
     libraryId: 'workspace-1',
@@ -159,7 +159,7 @@ it('accepts image edits by managed source asset without renderer blobs', async (
     connectionId: 'provider-1',
     prompt: 'remove background',
     tool: 'remove-background',
-    toolParams: { edgeRefinement: 50 },
+    toolParams: {},
   })).resolves.toBeNull();
 });
 
@@ -195,11 +195,11 @@ it('accepts a managed mask asset id for image-edit tasks', async () => {
   });
   await expect(submit(fixture.event, {
     libraryId: 'workspace-1', projectId: 'project-1', connectionId: 'provider-1', prompt: 'remove object', sourceAssetId: 'asset-1',
-    maskAssetId: 'asset-mask', tool: 'remove-object', toolParams: { feather: 10 }, region: { x: 1, y: 1, width: 4, height: 4 },
+    maskAssetId: 'asset-mask', tool: 'inpaint', toolParams: { prompt: 'Remove the object', strength: 0.5 }, region: { x: 1, y: 1, width: 4, height: 4 },
   })).resolves.toEqual(task);
   await expect(submit(fixture.event, {
     libraryId: 'workspace-1', projectId: 'project-1', connectionId: 'provider-1', prompt: 'remove object', sourceAssetId: 'asset-1',
-    maskAssetId: ' ', tool: 'remove-object', toolParams: { feather: 10 }, region: { x: 1, y: 1, width: 4, height: 4 },
+    maskAssetId: ' ', tool: 'inpaint', toolParams: { prompt: 'Remove the object', strength: 0.5 }, region: { x: 1, y: 1, width: 4, height: 4 },
   })).resolves.toBeNull();
 });
 

@@ -685,7 +685,7 @@ const toActiveProject = (manifest: ProjectManifest): ActiveProject => {
     ...(metadata.designerSnapshot === undefined ? {} : { designerSnapshot: structuredClone(metadata.designerSnapshot) }),
     ...(metadata.designs === undefined ? {} : { designs: structuredClone(metadata.designs) }),
     ...(metadata.canvasLayout === undefined ? {} : { canvasLayout: structuredClone(metadata.canvasLayout) }),
-    archived: metadata.archived,
+    ...(metadata.category === undefined ? {} : { category: metadata.category }),
     createdAt: metadata.createdAt,
     updatedAt: metadata.updatedAt,
   };

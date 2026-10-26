@@ -31,8 +31,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
 });
-const enter = () => {
-  render(<Studio locale="zh-CN" theme="system" onLocaleChange={() => undefined} onThemeChange={() => undefined} onExit={() => undefined} initialProjects={exampleProjects} initialDesignerOptions={personaProfiles} initialAssets={previewAssets as never} />);
+const enter = (projects = exampleProjects) => {
+  render(<Studio locale="zh-CN" theme="system" onLocaleChange={() => undefined} onThemeChange={() => undefined} onExit={() => undefined} initialProjects={projects} initialDesignerOptions={personaProfiles} initialAssets={previewAssets as never} />);
 };
 
 const navigateFromUserMenu = (label: string): void => {
@@ -149,7 +149,7 @@ it('uses the first design asset as the project list cover', async () => {
       locale="zh-CN"
       allProjects={[project]}
       projects={[project]}
-      filter="active"
+      filter="all"
       query=""
       loadFailed={false}
       onFilterChange={() => undefined}
@@ -236,7 +236,7 @@ it('creates a project directly from the home composer using its selected designe
 it('orders project controls in the workspace toolbar', () => {
   enter();
   const panel = screen.getByRole('complementary', { name: '项目列表' });
-  expect(within(panel).getByRole('group', { name: '项目状态' })).toBeInTheDocument();
+  expect(within(panel).getByRole('group', { name: '项目视图' })).toBeInTheDocument();
   expect(within(panel).getByRole('searchbox', { name: '搜索项目' })).toBeInTheDocument();
   expect(within(panel).queryByRole('group', { name: '展示方式' })).not.toBeInTheDocument();
 });
@@ -245,10 +245,10 @@ it('animates the home project list in the direction of filter changes', () => {
   enter();
   const panel = screen.getByRole('complementary', { name: '项目列表' });
 
-  fireEvent.click(within(panel).getByRole('button', { name: '全部项目' }));
+  fireEvent.click(within(panel).getByRole('button', { name: '按分类' }));
   expect(panel.querySelector('.studio-home-projects__list')).toHaveClass('studio-project-list-enter-forward');
 
-  fireEvent.click(within(panel).getByRole('button', { name: '进行中' }));
+  fireEvent.click(within(panel).getByRole('button', { name: '全部项目' }));
   expect(panel.querySelector('.studio-home-projects__list')).toHaveClass('studio-project-list-enter-backward');
 });
 
@@ -313,6 +313,13 @@ it('searches the local index across project briefs and contributor tags', () => 
   expect(screen.getByText('没有匹配的项目。')).toBeInTheDocument();
 });
 
+it('searches projects by category', () => {
+  enter(exampleProjects.map((project, index) => index === 0 ? { ...project, category: '夏日活动' } : project));
+  fireEvent.change(screen.getByRole('searchbox', { name: '搜索项目' }), { target: { value: '夏日活动' } });
+  expect(screen.getByRole('button', { name: '春间市集' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '日常之物' })).not.toBeInTheDocument();
+});
+
 it('hydrates persisted workspace projects and creates through the desktop API', async () => {
   const listActiveProjects = vi.fn(async () => [{ projectId: 'project-1', name: 'Persisted project' }]);
   const createProjectContainer = vi.fn(async () => ({ projectId: 'project-2' }));
@@ -332,6 +339,33 @@ it('hydrates persisted workspace projects and creates through the desktop API', 
   fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
   await waitFor(() => expect(createProjectContainer).toHaveBeenCalledWith(expect.objectContaining({ libraryId: 'workspace-1', name: '未命名项目' })));
   expect(screen.getByTestId('project-canvas')).toBeInTheDocument();
+});
+
+it('keeps the home designer rail stable while loading the workspace designer state', async () => {
+  let releaseDesignerState!: (value: { profiles: typeof persistedProfiles; defaultId: string; drafts: Record<string, never> }) => void;
+  const loadDesignerState = vi.fn(() => new Promise<{ profiles: typeof persistedProfiles; defaultId: string; drafts: Record<string, never> }>((resolve) => {
+    releaseDesignerState = resolve;
+  }));
+  window.designhub = {
+    listActiveProjects: vi.fn(async () => []),
+    loadDesignerState,
+  };
+  render(
+    <Studio
+      locale="zh-CN"
+      theme="system"
+      library={{ libraryId: 'workspace-loading', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: 'writable' }}
+      onLocaleChange={() => undefined}
+      onThemeChange={() => undefined}
+      onExit={() => undefined}
+      initialDesignerOptions={personaProfiles}
+    />,
+  );
+
+  expect(screen.getByRole('region', { name: '设计师灵感' })).toBeInTheDocument();
+  await waitFor(() => expect(loadDesignerState).toHaveBeenCalledWith('workspace-loading'));
+  expect(screen.getByRole('region', { name: '设计师灵感' })).toBeInTheDocument();
+  releaseDesignerState({ profiles: persistedProfiles, defaultId: '', drafts: {} });
 });
 
 it('keeps an empty real workspace free of example projects and designers', async () => {
@@ -405,11 +439,12 @@ it('imports a project package and refreshes the persisted project list', async (
   expect(screen.getByTestId('project-canvas')).toBeInTheDocument();
 });
 
-it('renames, archives and duplicates a persisted project from its detail view', async () => {
+it('renames, categorizes and duplicates a persisted project from its detail view', async () => {
   let persisted: ProjectMetadata[] = [createProjectMetadata({ projectId: 'project-1', libraryId: 'workspace-1', name: 'Persisted project' })];
   const listActiveProjects = vi.fn(async () => persisted);
   const updateProjectMetadata = vi.fn(async ({ patch }: UpdateProjectMetadataInput) => {
-    persisted = persisted.map((project) => ({ ...project, ...patch }));
+    const { category, ...rest } = patch;
+    persisted = persisted.map((project) => ({ ...project, ...rest, ...(category === undefined || category === null ? {} : { category }) }));
     return persisted[0];
   });
   const duplicateProject = vi.fn(async () => {
@@ -429,12 +464,27 @@ it('renames, archives and duplicates a persisted project from its detail view', 
   fireEvent.click(screen.getByRole('menuitem', { name: '复制项目' }));
   await waitFor(() => expect(duplicateProject).toHaveBeenCalledWith(expect.objectContaining({ sourceProjectId: 'project-1' })));
   fireEvent.click(screen.getByRole('button', { name: '项目操作' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: '设置分类' }));
+  fireEvent.change(screen.getByRole('textbox', { name: '筛选或新建分类' }), { target: { value: '活动' } });
+  fireEvent.click(screen.getByRole('button', { name: '新建并设置' }));
+  await waitFor(() => expect(updateProjectMetadata).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'project-1', patch: { category: '活动' } })));
+  fireEvent.click(screen.getByRole('button', { name: '项目操作' }));
   fireEvent.click(screen.getByRole('menuitem', { name: '返回首页' }));
   expect(await screen.findByRole('button', { name: /Renamed project copy/ })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Renamed project' }));
   fireEvent.click(screen.getByRole('button', { name: '项目操作' }));
-  fireEvent.click(screen.getByRole('menuitem', { name: '归档项目' }));
-  await waitFor(() => expect(updateProjectMetadata).toHaveBeenCalledWith(expect.objectContaining({ patch: { archived: true } })));
+  fireEvent.click(screen.getByRole('menuitem', { name: '设置分类' }));
+  expect(screen.getByRole('option', { name: '活动' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('option', { name: '活动' }));
+  await waitFor(() => expect(updateProjectMetadata).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: 'project-1', patch: { category: '活动' } })));
+  fireEvent.click(screen.getByRole('button', { name: '项目操作' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: '设置分类' }));
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('dialog', { name: '设置分类' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '项目操作' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: '设置分类' }));
+  fireEvent.click(screen.getByRole('option', { name: '未分类' }));
+  await waitFor(() => expect(updateProjectMetadata).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: 'project-1', patch: { category: null } })));
 });
 
 it('submits project conversation through the desktop task bridge', async () => {
@@ -930,7 +980,7 @@ it('replaces the live canvas selection in the last opened project, retaining lay
   const design = { id: 'chosen', assetId: 'old-asset', title: 'Keep title', sourceTaskId: 'task', width: 300, height: 400, createdAt: '2026-10-21T00:00:00Z' };
   const projects = [createProjectMetadata({ projectId: 'first', libraryId: 'workspace', name: 'First' }), createProjectMetadata({ projectId: 'second', libraryId: 'workspace', name: 'Second', designs: [design] })];
   const listAssets = vi.fn(async () => [{ id: 'new-asset', name: 'Replacement', mimeType: 'image/png', format: 'PNG' as const, managed: true, contentHash: 'a'.repeat(64), decode: { width: 600, height: 800 } }]);
-  const updateProjectMetadata = vi.fn(async ({ projectId, patch }: UpdateProjectMetadataInput) => ({ ...projects.find((entry) => entry.projectId === projectId)!, ...patch }));
+  const updateProjectMetadata = vi.fn(async ({ projectId, patch }: UpdateProjectMetadataInput) => ({ ...projects.find((entry) => entry.projectId === projectId)!, ...patch } as ProjectMetadata));
   window.designhub = { listActiveProjects: vi.fn(async () => projects), listAssets, updateProjectMetadata };
   render(<Studio locale="zh-CN" theme="system" library={{ libraryId: 'workspace', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: 'writable' }} onLocaleChange={vi.fn()} onThemeChange={vi.fn()} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Second' }));

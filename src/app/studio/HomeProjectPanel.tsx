@@ -3,7 +3,7 @@ import { ProjectCoverImage } from './ProjectCoverImage';
 import type { Project } from './types';
 import { Icon, t } from './ui';
 
-type ProjectFilter = 'active' | 'archived' | 'all';
+type ProjectFilter = 'all' | 'category';
 
 type HomeProjectPanelProps = {
   locale: Locale;
@@ -20,9 +20,8 @@ type HomeProjectPanelProps = {
 };
 
 const filters: Array<{ value: ProjectFilter; zh: string; en: string }> = [
-  { value: 'active', zh: '进行中', en: 'Active' },
-  { value: 'archived', zh: '已归档', en: 'Archived' },
   { value: 'all', zh: '全部项目', en: 'All projects' },
+  { value: 'category', zh: '按分类', en: 'By category' },
 ];
 
 export const HomeProjectPanel = ({
@@ -39,13 +38,39 @@ export const HomeProjectPanel = ({
   onRetry,
 }: HomeProjectPanelProps) => {
   const projectName = (project: Project): string => locale === 'zh-CN' ? project.name : project.enName;
-  const activeCount = allProjects.filter((project) => !project.archived).length;
+  const projectCount = allProjects.length;
   const sortedProjects = [...projects].sort((left, right) => (Date.parse(right.updatedAt ?? '') || 0) - (Date.parse(left.updatedAt ?? '') || 0));
+  const categories = [...new Set(sortedProjects.flatMap((project) => project.category ? [project.category] : []))]
+    .sort((left, right) => left.localeCompare(right, locale));
+  const projectGroups = filter === 'category'
+    ? [...categories.map((category) => ({ key: `category:${category}`, category, projects: sortedProjects.filter((project) => project.category === category) })),
+      ...(sortedProjects.some((project) => !project.category) ? [{ key: 'uncategorized', category: t(locale, '未分类', 'Uncategorized'), projects: sortedProjects.filter((project) => !project.category) }] : [])]
+    : [];
   const formatDate = (value: string): string => new Intl.DateTimeFormat(locale, {
     month: 'short',
     day: 'numeric',
   }).format(new Date(value));
-
+  const renderProject = (project: Project) => (
+    <button
+      type="button"
+      className="studio-home-project-row"
+      aria-label={projectName(project)}
+      key={project.id}
+      onClick={() => onOpenProject(project)}
+    >
+      <span className="studio-home-project-row__cover">
+        <ProjectCoverImage libraryId={project.libraryId} projectId={project.id} coverAssetId={project.designs?.[0]?.assetId} alt="" />
+      </span>
+      <span className="studio-home-project-row__copy">
+        <strong>{projectName(project)}</strong>
+        <small>
+          {t(locale, `${project.designs?.length ?? 0} 份设计稿`, `${project.designs?.length ?? 0} design${project.designs?.length === 1 ? '' : 's'}`)}
+          {project.updatedAt ? <span>· {formatDate(project.updatedAt)}</span> : null}
+        </small>
+      </span>
+      <Icon name="chevron-right" size={15} />
+    </button>
+  );
   return (
     <aside className="studio-home-projects" aria-label={t(locale, '项目列表', 'Projects')}>
       <div className="studio-home-projects__heading">
@@ -53,9 +78,9 @@ export const HomeProjectPanel = ({
           <p>{t(locale, '工作区项目', 'Workspace projects')}</p>
           <h2>{t(locale, '创作中心', 'Creative library')}</h2>
         </div>
-        <span>{activeCount}</span>
+        <span>{projectCount}</span>
       </div>
-      <div className="studio-home-projects__filters" role="group" aria-label={t(locale, '项目状态', 'Project status')}>
+      <div className="studio-home-projects__filters" role="group" aria-label={t(locale, '项目视图', 'Project view')}>
         {filters.map((entry) => (
           <button
             type="button"
@@ -98,33 +123,14 @@ export const HomeProjectPanel = ({
               </button>
             ) : null}
           </div>
-        ) : sortedProjects.map((project) => (
-          <button
-            type="button"
-            className="studio-home-project-row"
-            aria-label={projectName(project)}
-            key={project.id}
-            onClick={() => onOpenProject(project)}
-          >
-            <span className="studio-home-project-row__cover">
-              <ProjectCoverImage
-                libraryId={project.libraryId}
-                projectId={project.id}
-                coverAssetId={project.designs?.[0]?.assetId}
-                alt=""
-              />
-            </span>
-            <span className="studio-home-project-row__copy">
-              <strong>{projectName(project)}</strong>
-              <small>
-                {t(locale, `${project.designs?.length ?? 0} 份设计稿`, `${project.designs?.length ?? 0} design${project.designs?.length === 1 ? '' : 's'}`)}
-                {project.updatedAt ? <span>· {formatDate(project.updatedAt)}</span> : null}
-              </small>
-            </span>
-            <Icon name="chevron-right" size={15} />
-          </button>
-        ))}
+        ) : filter === 'category' ? projectGroups.map((group) => (
+          <section className="studio-home-projects__category" key={group.key}>
+            <h3>{group.category}</h3>
+            {group.projects.map((project) => renderProject(project))}
+          </section>
+        )) : sortedProjects.map(renderProject)}
       </div>
     </aside>
   );
+
 };

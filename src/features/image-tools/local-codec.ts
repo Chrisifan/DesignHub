@@ -5,7 +5,7 @@ export type BatchTransformParams = ToolParams & {
   width?: number;
   height?: number;
   format?: 'png' | 'jpeg' | 'webp';
-  fit?: 'contain' | 'cover' | 'fill' | 'inside' | 'outside';
+  fit?: 'stretch' | 'contain' | 'cover' | 'fill' | 'inside' | 'outside';
   background?: string;
 };
 
@@ -19,7 +19,7 @@ export const transformImageBytes = async (bytes: Uint8Array, tool: 'resize' | 'f
   let pipeline = image;
   if (tool === 'resize') {
     if (!positiveInteger(params.width) || !positiveInteger(params.height)) throw new Error('INVALID_SIZE');
-    pipeline = pipeline.resize({ width: params.width, height: params.height, fit: params.fit ?? 'contain', background: params.background });
+    pipeline = pipeline.resize({ width: params.width, height: params.height, fit: params.fit === 'stretch' ? 'fill' : params.fit ?? 'contain', background: params.background });
   }
   if (format === 'jpeg' && metadata.hasAlpha && !params.background) throw new Error('JPEG_BACKGROUND_REQUIRED');
   if (format === 'png') pipeline = pipeline.png();

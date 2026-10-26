@@ -373,6 +373,7 @@ export const ProjectCanvasStage = ({
     const newest = designs.at(-1)!;
     // Pending placeholders retain focus while results or imported images arrive.
     if (activePendingDesigns.length > 0 || designNodeIds?.[newest.id] || designAnchors?.[newest.id]) {
+      if (activePendingDesigns.length === 0) notifyLayout(viewport, displayNodes);
       previousDesignCount.current = designs.length;
       return;
     }
@@ -384,7 +385,7 @@ export const ProjectCanvasStage = ({
       notifyLayout(next, displayNodes);
     }
     previousDesignCount.current = designs.length;
-  }, [activePendingDesigns.length, designAnchors, designNodeIds, designRowKeys, designs, displayNodes, notifyLayout, size.height, size.width, viewport.zoom]);
+  }, [activePendingDesigns.length, designAnchors, designNodeIds, designRowKeys, designs, displayNodes, notifyLayout, size.height, size.width, viewport]);
 
   useEffect(() => {
     if (!focusDesignId || focusedDesignRef.current === focusDesignId || activePendingDesigns.length > 0) return;
