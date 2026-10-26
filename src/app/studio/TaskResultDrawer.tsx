@@ -5,6 +5,7 @@ import type { DesignGenerationSlotId, DesignGenerationSlotState, TaskCandidate, 
 import { getDesktopApi } from '../../platform/runtime';
 import { Drawer } from './Drawer';
 import { Badge, Icon, IconButton, t, type BadgeTone } from './ui';
+import { taskErrorCodeMessage } from './task-errors';
 
 type ResultItem = {
   key: string;
@@ -152,7 +153,7 @@ export const TaskResultDrawer = ({ locale, libraryId, task, onClose, onRetrySlot
           <div className="task-result-card__meta">
             <strong>{item.label}</strong>
             <Badge tone={stateTone(item.state)}>{stateLabel(locale, item.state)}</Badge>
-            {item.errorCode ? <small title={item.errorCode}>{item.errorCode}</small> : null}
+            {item.errorCode ? <small title={item.errorCode}>{taskErrorCodeMessage(locale, item.errorCode)}</small> : null}
             {!batchActive && item.slotId && (item.state === 'failed' || item.state === 'cancelled') ? <IconButton
               name="rotate-ccw"
               label={t(locale, `重试${item.label}`, `Retry ${item.label}`)}

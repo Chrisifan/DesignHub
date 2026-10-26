@@ -16,6 +16,7 @@ import { transformImageBytes } from '../../features/image-tools/local-codec';
 import sharp from 'sharp';
 import { normalizeExpandedImageResult, prepareExpandedImage } from './expand-image';
 import { parseWatermarkDetectionResponse, watermarkDetectionPrompt } from '../../features/image-tools/watermark-detection';
+import { resolveGenerationRatioSize } from '../../features/projects/size';
 
 export type TaskServiceFactoryDependencies = {
   workspace: ProjectLibraryHandle;
@@ -28,6 +29,7 @@ export type TaskServiceFactoryDependencies = {
 
 type ImageResultDimensionInput = {
   tool?: string;
+  targetSize?: { width: number; height: number };
   toolParams?: Record<string, string | number>;
   projectDesign?: { width: number; height: number };
   image?: Blob;
@@ -72,7 +74,7 @@ export const expectedImageResultSize = (
   if (input.tool === 'upscale' && sourceMetadata?.width && sourceMetadata.height) {
     return { width: Math.round(sourceMetadata.width * Number(input.toolParams?.scale ?? 1)), height: Math.round(sourceMetadata.height * Number(input.toolParams?.scale ?? 1)) };
   }
-  return undefined;
+  return input.targetSize;
 };
 
 export const normalizeProviderImageResults = async (
@@ -80,15 +82,19 @@ export const normalizeProviderImageResults = async (
   images: readonly GeneratedImage[],
   loadImage: (image: GeneratedImage) => Promise<{ bytes: Uint8Array; mimeType: string }>,
 ): Promise<GeneratedImage[]> => {
-  if (!input.tool || input.tool === 'resize') return [...images];
+  if ((!input.tool && !input.targetSize) || input.tool === 'resize') return [...images];
   const source = input.originalImage ?? input.image;
   const sourceMetadata = source ? await sharp(Buffer.from(await source.arrayBuffer()), { animated: false }).metadata() : undefined;
   const target = expectedImageResultSize(input, sourceMetadata);
   if (!target) return [...images];
 
   return Promise.all(images.map(async (image) => {
-    const generated = await loadImage(image);
-    const metadata = await sharp(Buffer.from(generated.bytes), { animated: false }).metadata();
+    let generated = await loadImage(image);
+    let metadata = await sharp(Buffer.from(generated.bytes), { animated: false }).metadata();
+    if (!input.tool && metadata.orientation && metadata.orientation !== 1) {
+      generated = { bytes: await sharp(Buffer.from(generated.bytes), { animated: false }).autoOrient().png().toBuffer(), mimeType: 'image/png' };
+      metadata = await sharp(Buffer.from(generated.bytes), { animated: false }).metadata();
+    }
     if (!metadata.width || !metadata.height) throw new Error('INVALID_PROVIDER_IMAGE');
     if (input.tool === 'expand') {
       const bytes = await normalizeExpandedImageResult(generated.bytes, target.width, target.height);
@@ -124,7 +130,9 @@ export const normalizeProviderImageResults = async (
         }
       }
       bytes = await sharp(original.data, { raw: { width: target.width, height: target.height, channels: 4 } }).png().toBuffer();
-    } else if (!frame && metadata.width === target.width && metadata.height === target.height) return image;
+    } else if (!frame && metadata.width === target.width && metadata.height === target.height) return input.tool
+      ? image
+      : { base64: Buffer.from(generated.bytes).toString('base64'), mimeType: generated.mimeType };
     return { base64: bytes.toString('base64'), mimeType: 'image/png' };
   }));
 };
@@ -230,6 +238,13 @@ export const createAgentTaskServiceForLibrary = async ({
     if (!asset || !bytes) return null;
     return { name: asset.name, ...(normalize ? await normalizeProviderImage({ bytes, mimeType: asset.mimeType }) : { bytes, mimeType: asset.mimeType }) };
   };
+  const loadImageDimensions = async ({ projectId, assetId }: { projectId: string; assetId: string }) => {
+    const image = await loadManagedProviderImage(projectId, assetId, false);
+    if (!image) return null;
+    const metadata = await sharp(Buffer.from(image.bytes), { animated: false }).metadata();
+    const { width, height } = metadata.autoOrient;
+    return width && height ? { width, height } : null;
+  };
 
   const resolveAdapter = async (connectionId: string) => {
     if (connectionId !== 'openai-compatible') throw new Error('PROVIDER_NOT_CONFIGURED');
@@ -246,6 +261,11 @@ export const createAgentTaskServiceForLibrary = async ({
 
   return createAgentTaskService({
     runtime,
+    loadImageDimensions,
+    normalizeDesignGenerationResult: async (size, image) => {
+      const normalized = await normalizeProviderImageResults({ targetSize: size }, [image], generatedImageBytes);
+      return normalized[0]!;
+    },
     persistGeneratedImages: async ({ projectId, images }) => {
       const items = await Promise.all(images.map(async (image, index) => {
         const generated = await generatedImageBytes(image);
@@ -329,12 +349,17 @@ export const createAgentTaskServiceForLibrary = async ({
       if (!metadata || metadata.workspaceId !== input.libraryId) throw new Error('PROJECT_NOT_FOUND');
       const currentImageAssetIds = (metadata.designs ?? []).map((design) => design.assetId);
       const firstDesign = metadata.designs?.[0];
+      const sourceId = attachmentAssetIds[0] ?? input.referencedAssetIds?.[0] ?? firstDesign?.assetId;
+      const originalSize = sourceId ? await loadImageDimensions({ projectId: input.projectId, assetId: sourceId }) : null;
+      const generationRatio = metadata.generationRatio ?? 'original';
+      const size = resolveGenerationRatioSize(generationRatio, originalSize ?? { width: firstDesign?.width ?? 1080, height: firstDesign?.height ?? 1440 });
       return {
         version: 1 as const,
         libraryId: input.libraryId,
         projectId: input.projectId,
         brief: metadata.brief ?? '',
-        canvas: { width: firstDesign?.width ?? 1080, height: firstDesign?.height ?? 1440, currentImageAssetIds },
+        generationRatio,
+        canvas: { ...size, currentImageAssetIds },
         attachmentAssetIds: [...attachmentAssetIds],
         userMessage: input.message,
         ...(metadata.designerSnapshot && typeof metadata.designerSnapshot === 'object' ? { designerSnapshot: structuredClone(metadata.designerSnapshot) as Record<string, unknown> } : {}),

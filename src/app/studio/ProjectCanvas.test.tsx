@@ -1380,6 +1380,57 @@ describe('ProjectCanvas design references', () => {
     expect(screen.getByRole('button', { name: '生成多张' })).toBeDisabled();
   });
 
+  it('reanalyzes a blocked saved analysis with its original images and thread', async () => {
+    const analysis: TaskRecord = {
+      ...conversation({ id: 'blocked-analysis', createdAt: '2026-10-26T08:20:00.000Z' }),
+      requestText: '参考图一构图，使用图二人物新建海报。',
+      source: { kind: 'project', id: 'project-1' },
+      contextAssetIds: ['asset-layout', 'asset-person'],
+      result: { text: '新建海报。' },
+      visualContextPlan: { version: 1, items: [], clarificationRequired: true },
+    };
+    const submit = vi.fn(async () => ({ ...analysis, id: 'reanalyzed-task', state: 'running' as const }));
+    renderProjectCanvasWithTasks([analysis], submit);
+
+    fireEvent.click(await screen.findByRole('button', { name: '重新分析' }));
+
+    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith(
+      '参考图一构图，使用图二人物新建海报。', [], {
+        analysisThreadId: 'thread-1', conversationParentTaskId: 'blocked-analysis',
+        referencedAssetIds: ['asset-layout', 'asset-person'],
+      },
+    ));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '重新分析' })).not.toBeInTheDocument());
+  });
+
+  it('keeps the next project usable when switching during an analysis resubmission', async () => {
+    const analysis: TaskRecord = {
+      ...conversation({ id: 'blocked-analysis', createdAt: '2026-10-26T08:20:00.000Z' }),
+      source: { kind: 'project', id: 'project-1' }, result: { text: '设计说明' },
+      visualContextPlan: { version: 1, items: [], clarificationRequired: true },
+    };
+    const submission = deferred<TaskRecord | null>();
+    window.designhub = {
+      listProjectDesigns: async () => [], loadProjectCanvasLayout: async () => null,
+      listTasks: async () => [analysis],
+    };
+    const props = {
+      locale: 'zh-CN' as const, libraryId: 'workspace-1', readOnly: false, conversationConnected: true,
+      designer: null, notify: vi.fn(), onBack: vi.fn(), onConnections: vi.fn(),
+      onSubmitImageTask: vi.fn(async () => undefined), onSubmitConversation: () => submission.promise,
+      onSubmitDesignGeneration: vi.fn(async () => null),
+    };
+    const project = { id: 'project-1', libraryId: 'workspace-1', name: '项目一', enName: 'One', description: '', enDescription: '', designers: [], artwork: 'blank' as const, designs: [] };
+    const view = render(<ProjectCanvas {...props} project={project} />);
+    fireEvent.click(await screen.findByRole('button', { name: '重新分析' }));
+    view.rerender(<ProjectCanvas {...props} project={{ ...project, id: 'project-2', name: '项目二' }} />);
+    fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: '新项目需求' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: '发送' })).toBeEnabled());
+    await act(async () => { submission.resolve({ ...analysis, id: 'stale-reanalysis', state: 'running' }); });
+    expect(screen.getByRole('button', { name: '发送' })).toBeEnabled();
+    expect(screen.queryByText('设计说明')).not.toBeInTheDocument();
+  });
+
   it('removes the analysis toolbar action and exposes background removal for one selected design', async () => {
     const design: ProjectDesign = {
       id: 'design-1', projectId: 'project-1', assetId: 'asset-1', sourceTaskId: 'generation-1',

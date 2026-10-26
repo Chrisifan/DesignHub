@@ -12,6 +12,42 @@ afterEach(() => vi.unstubAllGlobals());
 const { expectedImageResultSize } = taskServiceFactory;
 
 describe('image task result dimensions', () => {
+  it.each([
+    { width: 633, height: 1125, valid: true },
+    { width: 1125, height: 633, valid: false },
+  ])('validates generated JPEG dimensions after applying EXIF orientation (%j)', async ({ width, height, valid }) => {
+    const bytes = await sharp({ create: { width, height, channels: 3, background: '#336699' } }).withMetadata({ orientation: 6 }).jpeg().toBuffer();
+    const result = taskServiceFactory.normalizeProviderImageResults(
+      { targetSize: { width: 1125, height: 633 } }, [{ base64: bytes.toString('base64'), mimeType: 'image/jpeg' }],
+      async () => ({ bytes, mimeType: 'image/jpeg' }),
+    );
+    if (!valid) {
+      await expect(result).rejects.toThrow('RESULT_ASPECT_RATIO_INVALID');
+      return;
+    }
+    const normalized = await result;
+    expect(await sharp(Buffer.from(normalized[0]!.base64!, 'base64')).metadata()).toMatchObject({ width: 1125, height: 633 });
+  });
+
+  it.each([
+    { width: 1288, height: 1221, valid: false },
+    { width: 2250, height: 1266, valid: true },
+    { width: 1125, height: 633, valid: true },
+  ])('validates generated design bytes against the requested landscape canvas (%j)', async ({ width, height, valid }) => {
+    const bytes = await sharp({ create: { width, height, channels: 3, background: '#336699' } }).png().toBuffer();
+    const result = taskServiceFactory.normalizeProviderImageResults(
+      { targetSize: { width: 1125, height: 633 } }, [{ url: 'https://example.test/result.png' }],
+      async () => ({ bytes, mimeType: 'image/png' }),
+    );
+    if (!valid) {
+      await expect(result).rejects.toThrow('RESULT_ASPECT_RATIO_INVALID');
+      return;
+    }
+    const normalized = await result;
+    expect(normalized[0]?.base64).toBeTruthy();
+    expect(await sharp(Buffer.from(normalized[0]!.base64!, 'base64')).metadata()).toMatchObject({ width: 1125, height: 633 });
+  });
+
   it.each(['remove-background', 'replace-background', 'remove-watermark', 'inpaint'])('keeps %s at the original canvas size even when provider input was downscaled', (tool) => {
     expect(expectedImageResultSize({ tool, projectDesign: { width: 3000, height: 4500 } }, { width: 1365, height: 2048 })).toEqual({ width: 3000, height: 4500 });
   });

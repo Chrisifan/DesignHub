@@ -264,10 +264,12 @@ export type AgentTaskServiceOptions = {
   executeLocalImageTool?: LocalImageToolExecutor;
   prepareImageEdit?: (input: ImageEditInput) => Promise<ImageEditInput>;
   normalizeImageResult?: (input: ImageEditInput | ImageGenerationInput | DesignerArtworkGenerationInput, images: readonly GeneratedImage[]) => Promise<GeneratedImage[]>;
+  normalizeDesignGenerationResult?: (size: { width: number; height: number }, image: GeneratedImage) => Promise<GeneratedImage>;
   validateImageResult?: (input: ImageEditInput | ImageGenerationInput | DesignerArtworkGenerationInput, images: readonly GeneratedImage[], signal?: AbortSignal) => Promise<void>;
   resolveDesignContext?: (input: { input: ConversationInput; attachmentAssetIds: string[] }) => Promise<DesignGenerationContext>;
   persistConversationAttachments?: (input: { projectId: string; attachments: ConversationImageAttachment[] }) => Promise<string[]>;
   loadContextImage?: (input: { projectId: string; assetId: string }) => Promise<ConversationImageAttachment | null>;
+  loadImageDimensions?: (input: { projectId: string; assetId: string }) => Promise<{ width: number; height: number } | null>;
 };
 
 const waitForImageRetry = async (delayMs: number, signal: AbortSignal): Promise<void> => {
@@ -317,6 +319,7 @@ const generationPrompt = (context: DesignGenerationContext, assistantBrief?: str
   'Generate a polished design draft for the current DesignHub canvas.',
   buildDesignContextPrompt({ ...context, ...(assistantBrief ? { assistantBrief } : {}) }),
   context.designerSnapshot && Object.keys(context.designerSnapshot).length > 0 ? 'The result must follow the designer profile and avoid every negative rule.' : '',
+  `Required output: ${context.canvas.width}x${context.canvas.height}px. This is the authoritative output size and overrides any conflicting dimensions or orientation in the earlier brief or reference images. Preserve this aspect ratio; do not stretch the composition.`,
 ].filter(Boolean).join('\n\n');
 
 const latestGeneratedAssetIds = (tasks: readonly TaskRecord[], input: ConversationInput, analysisThreadId: string): string[] => {
@@ -346,6 +349,24 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
   const pending = new Set<Promise<unknown>>();
   const runtimeAdapter = createTaskRuntimeAdapter({ runtime: options.runtime, controllers, generationControllers });
   const recovery = createTaskRecovery({ runtime: options.runtime });
+  const resolveDesignSize = async (
+    context: DesignGenerationContext,
+    plan: VisualContextPlan,
+    ratio: ProjectGenerationRatio,
+  ): Promise<{ width: number; height: number }> => {
+    if (ratio !== 'original' || !options.loadImageDimensions) return resolveGenerationRatioSize(ratio, context.canvas);
+    const layoutItems = plan.items.filter((item) => item.roles.some((role) => role === 'visual-reference' || role === 'visual-anchor'));
+    const sourceId = plan.sizeReferenceAssetId
+      ?? plan.items.find((item) => item.roles.includes('edit-target'))?.assetId
+      ?? context.attachmentAssetIds.find((id) => layoutItems.some((item) => item.assetId === id))
+      ?? layoutItems[0]?.assetId
+      ?? plan.items[0]?.assetId;
+    if (!sourceId) return { width: context.canvas.width, height: context.canvas.height };
+    const dimensions = await options.loadImageDimensions({ projectId: context.projectId, assetId: sourceId });
+    if (!dimensions) throw new Error('CONTEXT_ASSET_MISSING');
+    if (!Number.isInteger(dimensions.width) || dimensions.width <= 0 || !Number.isInteger(dimensions.height) || dimensions.height <= 0) throw new Error('RESULT_DIMENSIONS_INVALID');
+    return dimensions;
+  };
   const loadVisualBlob = async (projectId: string, item: VisualContextItem): Promise<Blob | null> => {
     const attachment = await options.loadContextImage?.({ projectId, assetId: item.assetId });
     if (attachment) {
@@ -404,6 +425,9 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
           ...(parent?.visualContextPlan?.items.map((item) => item.assetId) ?? []),
           ...currentAssetIds,
         ])];
+        const originalDimensions = task.source?.kind === 'project' && options.loadImageDimensions
+          ? await Promise.all(knownAssetIds.map(async (assetId) => ({ assetId, size: await options.loadImageDimensions!({ projectId: task.source!.id, assetId }) })))
+          : [];
         const messages: ChatRequest['messages'] = [{
           role: 'system',
           content: [
@@ -412,6 +436,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
               knownAssetIds,
               previousPlan: parent?.visualContextPlan,
             }),
+            ...originalDimensions.flatMap(({ assetId, size }) => size ? [`Original image dimensions: assetId=${assetId}; ${size.width}x${size.height}px`] : []),
           ].filter(Boolean).join('\n\n'),
         }];
         for (const historicalTask of threadTasks) {
@@ -465,7 +490,28 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
           cost = response.cost;
         }
         if (!text.trim()) throw new Error('EMPTY_PROVIDER_RESPONSE');
-        const parsed = parseVisualContextEnvelope(text);
+        let parsed = parseVisualContextEnvelope(text);
+        if (!parsed && knownAssetIds.length > 0) {
+          // A readable brief is not evidence that the image roles were understood.
+          // Repair once with the original images before asking the user to clarify.
+          try {
+            controller.signal.throwIfAborted();
+            const repaired = await adapter.chat({
+              ...request,
+              messages: [
+                ...messages,
+                { role: 'assistant', content: text },
+                { role: 'user', content: 'The previous response did not match the required JSON schema. Return the complete JSON envelope with brief, visualContext, and releasedAssetIds. Re-evaluate the image roles using the original request and images. A new composition using multiple references does not need an edit-target. If the user must clarify an editing target, ask the question in brief and set clarificationRequired true. Return JSON only.' },
+              ],
+            }, controller.signal);
+            controller.signal.throwIfAborted();
+            parsed = parseVisualContextEnvelope(repaired.text);
+            cost = cost !== null && repaired.cost !== null ? cost + repaired.cost : null;
+          } catch (error) {
+            if (controller.signal.aborted) throw error;
+            // Keep the useful brief and conservative plan if repair is unavailable.
+          }
+        }
         const conservative = deriveConservativeVisualContextPlan({
           previous: parent?.visualContextPlan,
           initialAttachmentAssetIds: task.designContext?.attachmentAssetIds ?? [],
@@ -483,6 +529,13 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
           : conservative;
         const brief = parsed?.brief ?? extractAnalysisBrief(text) ?? text.trim();
         options.runtime.updateVisualContextPlan(task.id, visualContextPlan);
+        if (task.designContext) {
+          const size = await resolveDesignSize(task.designContext, visualContextPlan, task.designContext.generationRatio ?? 'original');
+          options.runtime.updateDesignContext(task.id, {
+            ...task.designContext,
+            canvas: { ...task.designContext.canvas, ...size },
+          });
+        }
         if (!streamed || brief !== text) options.runtime.updateProgress(task.id, brief);
         await options.runtime.complete(task.id, { text: brief, cost });
       } catch (error) {
@@ -816,9 +869,13 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
           const image = response?.images[0];
           if (!response) throw new Error('IMAGE_CAPABILITY_UNAVAILABLE');
           if (!image) throw new Error('IMAGE_RESULT_EMPTY');
+          const normalizedImage = options.normalizeDesignGenerationResult
+            ? await options.normalizeDesignGenerationResult(prepared.context.canvas, image)
+            : image;
+          controller.signal.throwIfAborted();
           failureStage = 'asset-persistence';
           const assetIds = options.persistGeneratedImages
-            ? await options.persistGeneratedImages({ projectId: task.source!.id, images: [image] })
+            ? await options.persistGeneratedImages({ projectId: task.source!.id, images: [normalizedImage] })
             : [];
           const assetId = assetIds[0];
           if (!assetId) throw new Error('IMAGE_ASSET_PERSIST_FAILED');
@@ -892,7 +949,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
     }
     if (!parent.designContext) throw new Error('DESIGN_CONTEXT_UNAVAILABLE');
     if (parent.designContext.libraryId !== input.libraryId) throw new Error('WORKSPACE_CONTEXT_MISMATCH');
-    const visualContextPlan = parent.visualContextPlan ?? deriveConservativeVisualContextPlan({
+    let visualContextPlan = parent.visualContextPlan ?? deriveConservativeVisualContextPlan({
       previous: undefined,
       initialAttachmentAssetIds: parent.designContext.attachmentAssetIds,
       currentAssetIds: parent.contextAssetIds ?? [],
@@ -911,9 +968,43 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
       .map((candidate) => candidate.requestText?.trim())
       .filter((message): message is string => Boolean(message))
       .join('\n');
-    const generationSize = resolveGenerationRatioSize(input.generationRatio ?? 'original', parent.designContext.canvas);
+    const generationRatio = input.generationRatio ?? 'original';
+    if (generationRatio === 'original' && !visualContextPlan.sizeReferenceAssetId && visualContextPlan.items.length > 1 && options.loadImageDimensions) {
+      // Older analyses did not record which reference supplies the output dimensions.
+      // Recover that decision from the conversation instead of treating the edit target as size evidence.
+      const assetIds = [...new Set([
+        ...parent.designContext.attachmentAssetIds,
+        ...threadCandidates.flatMap((candidate) => candidate.contextAssetIds ?? []),
+        ...visualContextPlan.items.map((item) => item.assetId),
+      ])].filter((id) => visualContextPlan.items.some((item) => item.assetId === id));
+      const dimensions = await Promise.all(assetIds.map(async (assetId, index) => ({
+        imageNumber: index + 1, assetId,
+        roles: visualContextPlan.items.find((item) => item.assetId === assetId)!.roles,
+        originalSize: await options.loadImageDimensions!({ projectId: input.projectId, assetId }),
+      })));
+      const adapter = await options.resolveAdapter(parent.providerId ?? input.connectionId);
+      let sizeReferenceAssetId: unknown;
+      try {
+        const response = await adapter.chat({
+          ...(parent.model ? { model: parent.model } : {}),
+          messages: [
+            { role: 'system', content: 'Recover the output size reference for this existing DesignHub analysis. Return JSON only: {"sizeReferenceAssetId":"one supplied asset ID"}. Follow explicit user size instructions even if a different image is the edit target. Otherwise use the edit target for edits or layout/composition reference for new compositions. Subject/color sources do not define composition size. Return null for sizeReferenceAssetId if the conversation leaves the size reference ambiguous. Image numbers follow the supplied original attachment order.' },
+            { role: 'user', content: JSON.stringify({ conversation: threadCandidates.map((candidate) => ({ message: candidate.requestText, attachmentAssetIds: candidate.contextAssetIds ?? [] })), analysis: parent.result?.text, images: dimensions }) },
+          ],
+        });
+        const source = response.text.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/iu, '$1');
+        const parsed: unknown = JSON.parse(source);
+        if (parsed && typeof parsed === 'object' && 'sizeReferenceAssetId' in parsed) sizeReferenceAssetId = parsed.sizeReferenceAssetId;
+      } catch {
+        throw new Error('SIZE_REFERENCE_UNRESOLVED');
+      }
+      if (typeof sizeReferenceAssetId !== 'string' || !assetIds.includes(sizeReferenceAssetId)) throw new Error('SIZE_REFERENCE_UNRESOLVED');
+      visualContextPlan = { ...visualContextPlan, sizeReferenceAssetId };
+    }
+    const generationSize = await resolveDesignSize(parent.designContext, visualContextPlan, generationRatio);
     const generationContext: DesignGenerationContext = {
       ...parent.designContext,
+      generationRatio,
       canvas: { ...parent.designContext.canvas, ...generationSize },
       ...(threadUserMessage ? { userMessage: threadUserMessage } : {}),
       ...(parent.result?.text ? { assistantBrief: parent.result.text } : {}),

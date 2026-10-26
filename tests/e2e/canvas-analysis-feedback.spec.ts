@@ -43,7 +43,7 @@ for (const theme of ['light', 'dark']) {
   }
 }
 
-test('generation shows three real canvas placeholders while IPC is pending and keeps the viewport on acknowledgement', async ({ page }) => {
+test('canvas stays navigable while generation is pending or running and preserves the viewport on acknowledgement', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await gotoTestWorkspace(page, null, { imageConnected: true });
   await page.evaluate(() => {
@@ -74,10 +74,67 @@ test('generation shows three real canvas placeholders while IPC is pending and k
   const stage = page.getByTestId('project-canvas-stage');
   await expect(stage).toHaveAttribute('data-pending-design-count', '3');
   await expect(page.getByRole('button', { name: '生成多张', exact: true })).toBeDisabled();
+  await expect(page.getByRole('status').filter({ hasText: '图片正在生成' })).toBeVisible();
   await expect.poll(() => page.evaluate(() => localStorage.getItem('designhub.e2e.canvas-layout.project-e2e'))).not.toBeNull();
-  const viewport = await page.evaluate(() => JSON.parse(localStorage.getItem('designhub.e2e.canvas-layout.project-e2e')!).viewport);
+  const readViewport = () => page.evaluate(() => JSON.parse(localStorage.getItem('designhub.e2e.canvas-layout.project-e2e')!).viewport as { zoom: number; offsetX: number; offsetY: number });
+  const initial = await readViewport();
+  const bounds = (await stage.boundingBox())!;
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + 90);
+  await page.mouse.wheel(0, 120);
+  await expect.poll(async () => (await readViewport()).zoom).toBeLessThan(initial.zoom);
+  const zoomed = await readViewport();
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + bounds.width / 2 + 100, bounds.y + 150, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await readViewport()).offsetX).toBeCloseTo(zoomed.offsetX + 100);
+  const viewport = await readViewport();
   await page.evaluate(() => window.dispatchEvent(new Event('test:acknowledge-generation')));
   await expect(stage).toHaveAttribute('data-pending-design-count', '3');
   await expect(page.getByRole('status').filter({ hasText: '设计稿生成任务已排队。' })).toBeVisible();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('designhub.e2e.canvas-layout.project-e2e')!).viewport)).toEqual(viewport);
+  expect(await readViewport()).toEqual(viewport);
+  await page.mouse.wheel(0, 120);
+  await expect.poll(async () => (await readViewport()).zoom).toBeLessThan(viewport.zoom);
+  // Keep the task running through a real polling cycle; refreshing must not restore the old view.
+  await expect.poll(() => stage.getAttribute('data-pending-design-count')).toBe('3');
+  const runningViewport = await readViewport();
+  await page.waitForTimeout(1400);
+  expect(await readViewport()).toEqual(runningViewport);
+});
+
+test('a blocked analysis explains the next step and can recover with the original image references', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await gotoTestWorkspace(page, null, { conversationConnected: true, imageConnected: true });
+  await page.evaluate(() => {
+    const blocked = {
+      id: 'analysis-blocked', requestId: 'analysis-blocked', capability: 'conversation' as const,
+      state: 'completed' as const, source: { kind: 'project' as const, id: 'project-e2e' },
+      cancelRequested: false, attempt: 1, analysisThreadId: 'thread-blocked',
+      contextAssetIds: ['asset-layout', 'asset-person'],
+      createdAt: '2026-10-26T00:00:00.000Z', requestText: '参考图一构图，使用图二人物新建海报',
+      result: { text: '左侧大标题，右侧人物。'.repeat(80) },
+      visualContextPlan: { version: 1 as const, items: [], clarificationRequired: true },
+    };
+    let task = blocked;
+    window.designhub!.listTasks = async () => [task];
+    window.designhub!.submitConversation = async (input) => {
+      if (input.message !== blocked.requestText || input.conversationParentTaskId !== blocked.id
+        || input.analysisThreadId !== blocked.analysisThreadId
+        || input.referencedAssetIds?.join(',') !== 'asset-layout,asset-person') throw new Error('LOST_ANALYSIS_CONTEXT');
+      task = { ...blocked, id: 'analysis-recovered', visualContextPlan: { ...blocked.visualContextPlan, clarificationRequired: false } };
+      return task;
+    };
+  });
+  await page.getByRole('button', { name: '春间市集', exact: true }).click();
+  const panel = page.getByRole('complementary', { name: '设计分析', exact: true });
+  await expect(panel.getByRole('status')).toContainText('请在对话框说明');
+  const status = await panel.getByRole('status').boundingBox();
+  const footer = await panel.locator('.workbench-analysis-panel__footer').boundingBox();
+  expect(status!.y).toBeGreaterThanOrEqual(footer!.y);
+  await expect(panel.getByRole('button', { name: '生成单张' })).toBeDisabled();
+  await panel.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => undefined))));
+  await page.screenshot({ path: test.info().outputPath('analysis-blocked.png') });
+  await panel.getByRole('button', { name: '重新分析' }).click();
+  await expect(panel.getByRole('status')).toContainText('可以生成设计稿');
+  await expect(panel.getByRole('button', { name: '生成单张' })).toBeEnabled();
+  await expect(panel.getByRole('button', { name: '重新分析' })).toHaveCount(0);
 });

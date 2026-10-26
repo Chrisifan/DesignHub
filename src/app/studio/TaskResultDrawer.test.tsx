@@ -111,3 +111,14 @@ it('closes the result drawer through its close control', () => {
   fireEvent.click(screen.getByRole('button', { name: '关闭' }));
   expect(onClose).toHaveBeenCalledOnce();
 });
+
+it('explains a rejected image aspect ratio with a retry action', () => {
+  render(<TaskResultDrawer
+    locale="zh-CN" task={resultTask({ state: 'failed', result: undefined, generationSlots: [
+      { id: 'primary', direction: 'primary', state: 'failed', attempt: 1, errorCode: 'RESULT_ASPECT_RATIO_INVALID' },
+    ] })}
+    onClose={() => undefined} onRetrySlot={() => undefined}
+  />);
+  expect(screen.getByText(/所选输出比例不一致/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '重试主方案' })).toBeInTheDocument();
+});

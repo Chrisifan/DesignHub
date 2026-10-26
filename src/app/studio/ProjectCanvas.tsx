@@ -467,6 +467,7 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
     setDesigns(project.designs ?? []);
     setLayout(project.canvasLayout);
     setSelectedDesignIds(project.canvasLayout?.selectedDesignIds ?? []);
+    setConversationSubmitting(false);
     setAnalysisThinking(false);
     setActiveTool(null);
     setDetectingWatermark(null);
@@ -520,10 +521,12 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
     ? tasks.find((task) => task.id === selectedAnalysisTaskId) ?? latestAnalysisTask
     : latestAnalysisTask;
   const analysisAssetKey = (analysisTask?.contextAssetIds ?? []).join('\0');
+  const designGenerationBusy = designGenerationSubmitting
+    || tasks.some((task) => task.capability === 'design-generation' && (task.state === 'queued' || task.state === 'running'));
   const canGenerate = analysisTask?.state === 'completed'
-    && Boolean(analysisTask.result?.text)
+    && Boolean(analysisTask.result?.text?.trim())
     && analysisTask.visualContextPlan?.clarificationRequired !== true
-    && !tasks.some((task) => task.capability === 'design-generation' && (task.state === 'queued' || task.state === 'running'));
+    && !designGenerationBusy;
   const designTasks = tasks.filter((task) => task.capability === 'design-generation');
   // Keep the same canvas nodes from click through polling, IPC acknowledgement, and final output.
   const generationNodeIds: Record<string, string> = {};
@@ -712,6 +715,36 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
       }
     } finally {
       setConversationSubmitting(false);
+    }
+  };
+  const reanalyze = async (): Promise<void> => {
+    if (readOnly || !conversationConnected || conversationSubmitting || analysisRunning || !analysisTask?.requestText?.trim()) return;
+    const scope = projectScopeRef.current;
+    setConversationSubmitting(true);
+    setAnalysisThinking(true);
+    try {
+      const task = await onSubmitConversation(analysisTask.requestText, [], {
+        ...(analysisTask.analysisThreadId ? { analysisThreadId: analysisTask.analysisThreadId } : {}),
+        conversationParentTaskId: analysisTask.id,
+        ...(analysisTask.contextAssetIds?.length ? { referencedAssetIds: analysisTask.contextAssetIds } : {}),
+      });
+      if (projectScopeRef.current !== scope) return;
+      if (task) {
+        setThreadId(task.analysisThreadId);
+        setLatestConversation(task);
+        setSelectedAnalysisTaskId(task.id);
+        setAnalysisHistoryOpen(false);
+        setAnalysisThinking(task.state === 'queued' || task.state === 'running');
+        void refresh();
+      } else {
+        setAnalysisThinking(false);
+      }
+    } catch {
+      if (projectScopeRef.current !== scope) return;
+      setAnalysisThinking(false);
+      notify(t(locale, '重新分析失败，请重试。', 'Analysis could not be restarted. Try again.'));
+    } finally {
+      if (projectScopeRef.current === scope) setConversationSubmitting(false);
     }
   };
   const generate = async (count: 1 | 3): Promise<void> => {
@@ -1130,7 +1163,7 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
           // Keep the arrival class after completion so subsequent renders do not replay the animation.
           className={`project-canvas-analysis-panel ${analysisPanelArrivalTaskId === analysisTask.id ? 'project-canvas-analysis-panel--enter-from-presence' : 'project-canvas-analysis-panel--expanded'}`}
         >
-          <AnalysisPanel locale={locale} message={analysisTask.requestText ?? ''} attachments={analysisAttachments} task={analysisTask} canGenerate={Boolean(canGenerate) && !designGenerationSubmitting} onGenerate={(count) => { void generate(count); }} onCopyRequest={copyAnalysisRequest} />
+          <AnalysisPanel locale={locale} message={analysisTask.requestText ?? ''} attachments={analysisAttachments} task={analysisTask} canGenerate={Boolean(canGenerate)} generationBusy={designGenerationBusy} onGenerate={(count) => { void generate(count); }} onRetry={!readOnly && conversationConnected && !conversationSubmitting && !analysisRunning ? () => { void reanalyze(); } : undefined} onCopyRequest={copyAnalysisRequest} />
         </div>}
       </div>}
       <div className="project-canvas-composer">

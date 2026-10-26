@@ -9,6 +9,7 @@ const bridgeErrorCodes = [
   'PROVIDER_API_KEY_REQUIRED',
   'PROVIDER_NOT_CONFIGURED',
   'INVALID_PROVIDER_CONFIG',
+  'SIZE_REFERENCE_UNRESOLVED',
 ] as const;
 
 export type TaskBridgeErrorCode = typeof bridgeErrorCodes[number];
@@ -37,6 +38,11 @@ export const taskLoadErrorMessage = (locale: Locale, error: unknown): string => 
 
 export const taskSubmissionErrorMessage = (locale: Locale, error: unknown): string => {
   const code = taskBridgeErrorCode(error);
+  if (code === 'SIZE_REFERENCE_UNRESOLVED') {
+    return locale === 'zh-CN'
+      ? '无法确认“原图”对应哪张参考图，本次尚未生成。请重新分析并明确尺寸参考图，或选择固定比例。'
+      : 'The original-size reference could not be determined; generation has not started. Reanalyze with an explicit size reference or select a fixed ratio.';
+  }
   if (code === 'INVALID_TASK_STATE') {
     return locale === 'zh-CN'
       ? '任务历史格式异常（INVALID_TASK_STATE），本次请求尚未发送到模型。'
@@ -72,8 +78,8 @@ const taskErrorMessages: Record<string, [string, string]> = {
   PROVIDER_REQUEST_FAILED: ['模型请求失败', 'Model request failed'],
   EMPTY_PROVIDER_RESPONSE: ['模型返回空响应', 'The model returned an empty response'],
   DESIGN_GENERATION_ALL_FAILED: ['所有候选设计生成失败', 'All design candidates failed'],
-  RESULT_DIMENSIONS_INVALID: ['返回图片尺寸与原图不一致', 'Returned image dimensions do not match the source image'],
-  RESULT_ASPECT_RATIO_INVALID: ['返回图片比例与原图不一致', 'Returned image aspect ratio does not match the source image'],
+  RESULT_DIMENSIONS_INVALID: ['返回图片尺寸与目标尺寸不一致，请重试', 'Returned image dimensions do not match the target; retry'],
+  RESULT_ASPECT_RATIO_INVALID: ['模型返回图片与所选输出比例不一致，请重试', 'The model returned an image with a different aspect ratio from the selected output; retry'],
   WATERMARK_REMOVAL_INCOMPLETE: ['图片仍有水印残留，请手动框选后重试', 'Watermarks remain; select regions and retry'],
   WATERMARK_VERIFICATION_FAILED: ['无法确认水印是否已去除，请手动框选后重试', 'Watermark removal could not be verified; select regions and retry'],
   MASK_DIMENSIONS_INVALID: ['遮罩与原图尺寸不一致，请重新框选', 'Mask dimensions do not match the source; select regions again'],
@@ -103,8 +109,9 @@ const providerFailureMessage = (locale: Locale, failure: TaskProviderFailure): s
   return locale === 'zh-CN' ? `服务请求被拒绝${suffix}` : `Provider request was rejected${details ? ` (${details})` : ''}`;
 };
 
-const taskErrorCodeMessage = (locale: Locale, code: string): string => {
+export const taskErrorCodeMessage = (locale: Locale, code: string): string => {
   const message = taskErrorMessages[code];
+  if (!message) return code;
   const label = locale === 'zh-CN' ? message[0] : message[1];
   return `${label}（${code}）`;
 };

@@ -17,6 +17,7 @@ export type VisualContextPlan = {
   version: 1;
   items: VisualContextItem[];
   clarificationRequired: boolean;
+  sizeReferenceAssetId?: string;
 };
 
 export type ParsedVisualContextEnvelope = {
@@ -40,9 +41,15 @@ const hasOnlyKeys = (value: Record<string, unknown>, keys: readonly string[]): b
   return Object.keys(value).every((key) => allowed.has(key));
 };
 
+const parseAnalysisJson = (text: string): unknown => {
+  const source = text.trim();
+  const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/iu.exec(source);
+  return JSON.parse(fenced?.[1] ?? source);
+};
+
 export const isVisualContextPlan = (value: unknown): value is VisualContextPlan => {
   if (!isRecord(value)
-    || !hasOnlyKeys(value, ['version', 'items', 'clarificationRequired'])
+    || !hasOnlyKeys(value, ['version', 'items', 'clarificationRequired', 'sizeReferenceAssetId'])
     || value.version !== 1
     || typeof value.clarificationRequired !== 'boolean'
     || !Array.isArray(value.items)) return false;
@@ -68,13 +75,15 @@ export const isVisualContextPlan = (value: unknown): value is VisualContextPlan 
     assetIds.add(candidate.assetId);
     return true;
   });
-  return itemsValid && editTargetCount <= 1;
+  return itemsValid && editTargetCount <= 1
+    && (value.sizeReferenceAssetId === undefined
+      || (typeof value.sizeReferenceAssetId === 'string' && assetIds.has(value.sizeReferenceAssetId)));
 };
 
 export const parseVisualContextEnvelope = (text: string): ParsedVisualContextEnvelope | null => {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = parseAnalysisJson(text);
   } catch {
     return null;
   }
@@ -140,7 +149,7 @@ export const parseVisualContextEnvelope = (text: string): ParsedVisualContextEnv
 export const extractAnalysisBrief = (text: string): string | null => {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = parseAnalysisJson(text);
   } catch {
     return null;
   }
@@ -157,12 +166,20 @@ export const buildVisualContextAnalysisInstruction = (input: {
 }): string => [
   'Return JSON only with keys brief, visualContext, and releasedAssetIds.',
   'visualContext must contain version: 1, items, and clarificationRequired.',
+  'When images are supplied, also set sizeReferenceAssetId to the image whose original dimensions should define the output when original size is selected. Choose it from items independently of content-source or edit-target roles.',
+  'Follow the user\'s explicit size reference. Otherwise use the edit target for edits, or the layout/composition reference for a new composition. Subject/color references do not define the output size. Use the supplied original pixel dimensions, never infer dimensions from the resized image preview.',
   'Allowed roles: edit-target, visual-anchor, content-source, visual-reference.',
   'Every item must include a numeric confidence from 0 to 1; use 0 when uncertain.',
   'Every currently supplied image must appear in items. One image may have multiple roles.',
   'Keep previous visual-anchor roles unless the user explicitly asks to stop using them.',
+  'Keep the previous sizeReferenceAssetId unless the user changes the size reference or releases that image.',
   'Only list an existing asset in releasedAssetIds when the current user message explicitly releases it.',
+  'First distinguish creating a new composition from editing one existing image.',
+  'For a new composition, assign layout/style images visual-reference or visual-anchor, and subject/material images content-source. No edit-target is required; set clarificationRequired false when their uses are clear.',
+  'For editing, assign edit-target only to the single image whose existing composition must be modified. Other images may supply content, style, or layout references.',
   'If no single edit target can be determined and an edit target is required, set clarificationRequired true. Ask one clarification question in brief.',
+  'Never require clarification solely because multiple reference images were supplied. Do not invent an edit-target for a new composition.',
+  'Response shape when images are supplied: {"brief":"Actionable design direction or a clarification question","visualContext":{"version":1,"items":[{"assetId":"one of the known asset IDs","roles":["visual-reference"],"confidence":1}],"sizeReferenceAssetId":"one of the item asset IDs","clarificationRequired":false},"releasedAssetIds":[]}',
   `Known asset IDs: ${input.knownAssetIds.join(', ') || 'none'}`,
   `Previous plan: ${JSON.stringify(input.previousPlan ?? null)}`,
 ].join('\n');
@@ -202,10 +219,14 @@ export const mergeVisualContextPlan = (input: {
     }
   }
 
+  const sizeReferenceAssetId = input.proposed.sizeReferenceAssetId ?? input.previous?.sizeReferenceAssetId;
   return {
     version: 1,
     items: [...merged.values()],
     clarificationRequired: input.proposed.clarificationRequired,
+    ...(sizeReferenceAssetId && merged.has(sizeReferenceAssetId) && !released.has(sizeReferenceAssetId)
+      ? { sizeReferenceAssetId }
+      : {}),
   };
 };
 
@@ -250,6 +271,9 @@ export const deriveConservativeVisualContextPlan = (input: {
   return {
     version: 1,
     items: result,
+    ...(input.previous?.sizeReferenceAssetId && items.has(input.previous.sizeReferenceAssetId)
+      ? { sizeReferenceAssetId: input.previous.sizeReferenceAssetId }
+      : {}),
     clarificationRequired: result.length > 0
       && result.filter((item) => item.roles.includes('edit-target')).length !== 1,
   };

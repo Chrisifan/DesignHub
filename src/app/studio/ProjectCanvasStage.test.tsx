@@ -1,14 +1,17 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useImperativeHandle, useRef, type ReactNode, type Ref } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { ProjectCanvasStage, centerNodeInViewport, generationPlaceholderViewport, layoutAnchoredCanvasNodes, layoutProjectDesigns, panViewport, persistedCanvasNodes, zoomAroundPointer } from './ProjectCanvasStage';
 
 type KonvaMockProps = {
+  ref?: Ref<{ getPointerPosition: () => { x: number; y: number } }>;
   children?: ReactNode;
   opacity?: number;
   onClick?: (event: { cancelBubble: boolean }) => void;
   onDblClick?: (event: { cancelBubble: boolean }) => void;
   onMouseDown?: (event: { target: { getClassName: () => string } }) => void;
+  onMouseMove?: () => void;
+  onMouseUp?: () => void;
   stroke?: string;
   x?: number;
   y?: number;
@@ -24,7 +27,16 @@ type KonvaMockProps = {
 };
 
 vi.mock('react-konva', () => ({
-  Stage: ({ children, onMouseDown, onWheel, scaleX, x, y }: KonvaMockProps) => <div data-testid="konva-stage" data-zoom={scaleX} data-x={x} data-y={y} onWheel={() => onWheel?.({ evt: { deltaY: 1 } })} onMouseDown={() => onMouseDown?.({ target: { getClassName: () => 'Stage' } })}>{children}</div>,
+  Stage: ({ ref, children, onMouseDown, onMouseMove, onMouseUp, onWheel, scaleX, x, y }: KonvaMockProps) => {
+    const pointer = useRef({ x: 0, y: 0 });
+    useImperativeHandle(ref, () => ({ getPointerPosition: () => pointer.current }));
+    return <div data-testid="konva-stage" data-zoom={scaleX} data-x={x} data-y={y}
+      onWheel={() => onWheel?.({ evt: { deltaY: 1 } })}
+      onMouseDown={(event) => { pointer.current = { x: event.clientX, y: event.clientY }; onMouseDown?.({ target: { getClassName: () => 'Stage' } }); }}
+      onMouseMove={(event) => { pointer.current = { x: event.clientX, y: event.clientY }; onMouseMove?.(); }}
+      onMouseUp={onMouseUp}
+    >{children}</div>;
+  },
   Layer: ({ children }: KonvaMockProps) => <div data-testid="konva-layer">{children}</div>,
   Rect: ({ x, y, id, width, height }: KonvaMockProps) => <div data-testid="pending-rect" data-id={id} data-x={x} data-y={y} data-width={width} data-height={height} />,
   Text: ({ x, y, fontSize, fontStyle }: KonvaMockProps) => <div data-testid="settled-label" data-x={x} data-y={y} data-font-size={fontSize} data-font-style={fontStyle} />,
@@ -363,7 +375,7 @@ describe('project canvas design interactions', () => {
     userAgent.mockRestore();
   });
 
-  it('keeps an active batch centered at its normalized zoom without saving on every task refresh', () => {
+  it('allows zooming during generation and retains the viewport through task refreshes', () => {
     const userAgent = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Chrome');
     const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200);
     const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(760);
@@ -383,9 +395,11 @@ describe('project canvas design interactions', () => {
     rerender(<ProjectCanvasStage projectId="project-1" designs={[]} pendingDesigns={pending.map((item) => ({ ...item }))} onSelect={vi.fn()} onLayoutChange={onLayoutChange} />);
     expect(onLayoutChange).not.toHaveBeenCalled();
     fireEvent.wheel(stage);
-    expect(Number(stage.dataset.zoom)).toBeCloseTo(zoom);
+    expect(Number(stage.dataset.zoom)).toBeCloseTo(zoom * 0.92);
+    onLayoutChange.mockClear();
     rerender(<ProjectCanvasStage projectId="project-1" designs={[]} pendingDesigns={pending.map((item) => ({ ...item }))} onSelect={vi.fn()} onLayoutChange={onLayoutChange} />);
-    expect(Number(stage.dataset.zoom)).toBeCloseTo(zoom);
+    expect(Number(stage.dataset.zoom)).toBeCloseTo(zoom * 0.92);
+    expect(onLayoutChange).not.toHaveBeenCalled();
 
     rerender(<ProjectCanvasStage projectId="project-1" designs={[]} pendingDesigns={[{ id: 'next-primary', rowKey: 'next', width: 2048, height: 1024 }]} onSelect={vi.fn()} onLayoutChange={onLayoutChange} />);
     expect(2048 * Number(stage.dataset.zoom)).toBeCloseTo(320);
@@ -394,20 +408,19 @@ describe('project canvas design interactions', () => {
     userAgent.mockRestore();
   });
 
-  it('recenters the remaining placeholders when one result completes, then releases the viewport after all tasks finish', () => {
+  it.each([false, true])('preserves the viewport as results arrive, including before slot metadata (%s)', (hasSlotMetadata) => {
     const userAgent = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Chrome');
     const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200);
     const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(760);
     const pending = ['primary', 'composition', 'expressive'].map((slot) => ({ id: `generation-${slot}`, rowKey: 'generation', width: 1080, height: 1440 }));
     const { rerender } = render(<ProjectCanvasStage projectId="project-1" designs={[]} pendingDesigns={pending} onSelect={vi.fn()} />);
     const stage = screen.getByTestId('konva-stage');
+    const before = { zoom: stage.dataset.zoom, x: stage.dataset.x, y: stage.dataset.y };
     rerender(<ProjectCanvasStage projectId="project-1" designs={[{
       id: 'result-primary', assetId: 'asset-primary', sourceTaskId: 'generation', width: 1080, height: 1440, title: 'Primary', createdAt: '2026-10-20T00:00:00.000Z',
-    }]} designNodeIds={{ 'result-primary': 'generation-primary' }} pendingDesigns={pending.slice(1)} onSelect={vi.fn()} />);
-    const rects = screen.getAllByTestId('pending-rect');
+    }]} designNodeIds={hasSlotMetadata ? { 'result-primary': 'generation-primary' } : undefined} pendingDesigns={pending.slice(1)} onSelect={vi.fn()} />);
     const zoom = Number(stage.dataset.zoom);
-    expect(((Number(rects[0]!.dataset.x) + Number(rects[1]!.dataset.x) + 1080) / 2) * zoom + Number(stage.dataset.x)).toBeCloseTo(600);
-    expect(Number(rects[0]!.dataset.y) * zoom + 1440 * zoom / 2 + Number(stage.dataset.y)).toBeCloseTo(380);
+    expect({ zoom: stage.dataset.zoom, x: stage.dataset.x, y: stage.dataset.y }).toEqual(before);
     rerender(<ProjectCanvasStage projectId="project-1" designs={[]} pendingDesigns={[]} onSelect={vi.fn()} />);
     fireEvent.wheel(stage);
     expect(Number(stage.dataset.zoom)).toBeCloseTo(zoom * 0.92);
@@ -416,7 +429,7 @@ describe('project canvas design interactions', () => {
     userAgent.mockRestore();
   });
 
-  it('keeps restored tasks from different batches centered after resizing and loading persisted positions', () => {
+  it('preserves the user viewport when active tasks are resized or restored positions arrive', () => {
     const userAgent = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Chrome');
     const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200);
     const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(760);
@@ -438,14 +451,34 @@ describe('project canvas design interactions', () => {
       expect((top + bottom) * zoom / 2 + Number(stage.dataset.y)).toBeCloseTo(centerY);
     };
     expectCentered(600, 380);
+    const before = { zoom: stage.dataset.zoom, x: stage.dataset.x, y: stage.dataset.y };
     width.mockReturnValue(900);
     height.mockReturnValue(600);
     fireEvent(window, new Event('resize'));
-    expectCentered(450, 300);
+    expect({ zoom: stage.dataset.zoom, x: stage.dataset.x, y: stage.dataset.y }).toEqual(before);
     rerender(<ProjectCanvasStage projectId="project-1" designs={[]} pendingDesigns={pending} initialNodes={{ 'first-primary': { x: 8000, y: 9000 }, 'second-primary': { x: 8000, y: 10464 } }} onSelect={vi.fn()} onLayoutChange={onLayoutChange} />);
-    expectCentered(450, 300);
+    expect({ zoom: stage.dataset.zoom, x: stage.dataset.x, y: stage.dataset.y }).toEqual(before);
     width.mockRestore();
     height.mockRestore();
+    userAgent.mockRestore();
+  });
+
+  it.each(['queued', 'running'] as const)('pans and saves the viewport while a task stays %s', (status) => {
+    const userAgent = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Chrome');
+    const onLayoutChange = vi.fn();
+    const pending = [{ id: 'stuck-generation', width: 1080, height: 1440, status }];
+    const { rerender } = render(<ProjectCanvasStage projectId="project-1" designs={[]} pendingDesigns={pending} onSelect={vi.fn()} onLayoutChange={onLayoutChange} />);
+    const stage = screen.getByTestId('konva-stage');
+    const before = { x: Number(stage.dataset.x), y: Number(stage.dataset.y) };
+    onLayoutChange.mockClear();
+    fireEvent.mouseDown(stage, { clientX: 20, clientY: 30 });
+    fireEvent.mouseMove(stage, { clientX: 120, clientY: 90 });
+    fireEvent.mouseUp(stage);
+    expect(Number(stage.dataset.x)).toBeCloseTo(before.x + 100);
+    expect(Number(stage.dataset.y)).toBeCloseTo(before.y + 60);
+    expect(onLayoutChange).toHaveBeenLastCalledWith(expect.objectContaining({ viewport: expect.objectContaining({ offsetX: before.x + 100, offsetY: before.y + 60 }) }));
+    rerender(<ProjectCanvasStage projectId="project-1" designs={[]} pendingDesigns={pending.map((item) => ({ ...item }))} onSelect={vi.fn()} onLayoutChange={onLayoutChange} />);
+    expect(Number(stage.dataset.x)).toBeCloseTo(before.x + 100);
     userAgent.mockRestore();
   });
 
@@ -605,12 +638,12 @@ describe('project canvas design interactions', () => {
   });
 });
 
-it('renders references in a separate bottom layer and centers an explicitly focused item on mount', () => {
+it.each([false, true])('centers an explicitly focused reference even with an active task (%s)', (generating) => {
   const userAgent = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Chrome');
   const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200);
   const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(760);
   const common = { assetId: 'asset', sourceTaskId: 'task', width: 400, height: 300, title: 'Image', createdAt: '2026-10-21T00:00:00Z' };
-  render(<ProjectCanvasStage projectId="project" designs={[{ ...common, id: 'design' }, { ...common, id: 'reference', kind: 'reference' }]} initialNodes={{ reference: { x: 2000, y: 500 } }} focusDesignId="reference" onSelect={vi.fn()} />);
+  render(<ProjectCanvasStage projectId="project" designs={[{ ...common, id: 'design' }, { ...common, id: 'reference', kind: 'reference' }]} initialNodes={{ reference: { x: 2000, y: 500 } }} pendingDesigns={generating ? [{ id: 'generation', width: 1080, height: 1440 }] : []} focusDesignId="reference" onSelect={vi.fn()} />);
   const layers = screen.getAllByTestId('konva-layer');
   expect(layers).toHaveLength(2);
   expect(layers[0]?.querySelector('[data-testid="design-image"]')).toHaveAttribute('data-opacity', '0.6');

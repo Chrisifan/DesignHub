@@ -182,6 +182,35 @@ it('offers explicit single and multi-image generation actions', () => {
   expect(onGenerate).toHaveBeenNthCalledWith(2, 3);
 });
 
+it('explains missing image roles instead of promising generation after analysis completes', () => {
+  const onRetry = vi.fn();
+  render(<AnalysisPanel locale="zh-CN" message="参考两张图新建海报" attachments={[]}
+    task={{ ...task('海报设计说明'), state: 'completed', result: { text: '海报设计说明' }, visualContextPlan: { version: 1, items: [], clarificationRequired: true } }}
+    canGenerate={false} onGenerate={vi.fn()} onRetry={onRetry} />);
+
+  expect(screen.getByRole('status')).toHaveTextContent('请在对话框说明');
+  expect(screen.getByRole('status')).toHaveTextContent('新建设计');
+  expect(screen.queryByText('对话理解完成，可以生成设计稿。')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '生成单张' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: '重新分析' }));
+  expect(onRetry).toHaveBeenCalledOnce();
+});
+
+it('does not promise generation when a completed analysis has no design brief', () => {
+  render(<AnalysisPanel locale="zh-CN" message="需求" attachments={[]}
+    task={{ ...task(''), state: 'completed' }} canGenerate={false} onGenerate={vi.fn()} />);
+  expect(screen.getByRole('status')).toHaveTextContent('未返回有效设计说明');
+  expect(screen.queryByText('对话理解完成，可以生成设计稿。')).not.toBeInTheDocument();
+});
+
+it.each(['zh-CN', 'en'] as const)('explains why completed analysis is waiting for image generation (%s)', (locale) => {
+  render(<AnalysisPanel locale={locale} message="需求" attachments={[]}
+    task={{ ...task('设计说明'), state: 'completed', result: { text: '设计说明' } }}
+    canGenerate={false} generationBusy onGenerate={vi.fn()} />);
+  expect(screen.getByRole('status')).toHaveTextContent(locale === 'zh-CN' ? '图片正在生成' : 'generation is in progress');
+  expect(screen.getByRole('button', { name: locale === 'zh-CN' ? '生成单张' : 'Generate one' })).toBeDisabled();
+});
+
 it('shows the stable failure reason for a failed analysis task', () => {
   render(
     <AnalysisPanel

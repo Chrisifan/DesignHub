@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import type { Locale } from '../i18n';
 import type { ConversationImageAttachment } from '../../features/agent/task-service';
@@ -24,6 +24,7 @@ export type AnalysisPanelProps = {
   attachments: AnalysisPanelAttachment[];
   task?: TaskRecord;
   canGenerate: boolean;
+  generationBusy?: boolean;
   collapsed?: boolean;
   onGenerate: (count: 1 | 3) => void;
   onRetry?: () => void;
@@ -215,7 +216,7 @@ const renderAnalysisBlock = (block: AnalysisBlock, index: number, attachments: A
   return <p key={`${block.type}-${index}`}>{renderInlineMarkdown(block.text, attachments)}</p>;
 };
 
-export const AnalysisPanel = ({ locale, message, attachments, task, canGenerate, collapsed = false, onGenerate, onRetry, onCopyRequest, onExpand }: AnalysisPanelProps) => {
+export const AnalysisPanel = ({ locale, message, attachments, task, canGenerate, generationBusy = false, collapsed = false, onGenerate, onRetry, onCopyRequest, onExpand }: AnalysisPanelProps) => {
   const [expanded, setExpanded] = useState(false);
   const [requestExpanded, setRequestExpanded] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -228,6 +229,24 @@ export const AnalysisPanel = ({ locale, message, attachments, task, canGenerate,
   const smoothing = visibleProgress !== progress;
   const enhancedRequest = Boolean(onCopyRequest);
   const requestSummary = message.replace(/\s+/gu, ' ').trim();
+  const statusId = useId();
+  const needsClarification = task?.visualContextPlan?.clarificationRequired === true;
+  const missingBrief = !task?.result?.text?.trim();
+  const completedStatus = locale === 'zh-CN'
+    ? needsClarification
+      ? '分析已完成，需确认图片用途后才能生成。请在对话框说明要修改哪张图，或使用参考图新建设计。'
+      : missingBrief
+        ? '分析未返回有效设计说明，请重新分析。'
+        : generationBusy
+          ? '分析已完成，图片正在生成，请稍候。'
+          : canGenerate ? '分析已完成，可以生成设计稿。' : '分析已完成，暂时无法生成设计稿。'
+    : needsClarification
+      ? 'Analysis complete, but image roles still need confirmation. Specify which image to edit, or confirm creating a new design from the references. You can also analyze again.'
+      : missingBrief
+        ? 'No usable design brief was returned. Analyze again.'
+        : generationBusy
+          ? 'Analysis complete. Image generation is in progress; please wait.'
+          : canGenerate ? 'Analysis complete. Ready to generate a design.' : 'Analysis complete. Design generation is currently unavailable.';
 
   useEffect(() => setRequestExpanded(false), [task?.id]);
 
@@ -320,16 +339,17 @@ export const AnalysisPanel = ({ locale, message, attachments, task, canGenerate,
         </div>
       )}
       <div ref={bodyRef} className="workbench-analysis-panel__body" aria-live="polite" aria-busy={streaming}>
-        {task?.state === 'completed' && <p className="workbench-analysis-panel__state" role="status">{locale === 'zh-CN' ? '对话理解完成，可以生成设计稿。' : 'Conversation analysis complete. The design draft is ready to generate.'}</p>}
         {running && !visibleProgress && <div className="workbench-analysis-panel__streaming"><span /><span /><span /></div>}
         {visibleProgress ? <div className="workbench-analysis-panel__markdown">{blocks.map((block, index) => renderAnalysisBlock(block, index, attachments))}{streaming && <span className="workbench-analysis-panel__streaming-caret" aria-hidden="true">▍</span>}</div> : !running && <p className="workbench-analysis-panel__empty">{locale === 'zh-CN' ? '发送需求后，这里会显示设计分析。' : 'Send a request to see the design analysis here.'}</p>}
         {failed && <div className="workbench-analysis-panel__error"><Icon name="circle-alert" size={15} /><span>{failureMessage ?? (locale === 'zh-CN' ? '分析失败，当前线程仍可重试。' : 'Analysis failed. This thread can be retried.')}</span>{onRetry && <Button variant="ghost" icon="rotate-ccw" onClick={onRetry}>{locale === 'zh-CN' ? '重试' : 'Retry'}</Button>}</div>}
         <div ref={bottomRef} aria-hidden="true" />
       </div>
       <div className="workbench-analysis-panel__footer">
+        {task?.state === 'completed' && <p id={statusId} className={`workbench-analysis-panel__state${needsClarification || missingBrief ? ' workbench-analysis-panel__state--blocked' : ''}`} role="status">{completedStatus}</p>}
         <div className="workbench-analysis-panel__generate-group">
-          <Button className="workbench-analysis-panel__generate" aria-label={locale === 'zh-CN' ? '生成单张' : 'Generate one'} variant="secondary" icon="image" disabled={!canGenerate} onClick={() => onGenerate(1)}>{locale === 'zh-CN' ? '生成单张' : 'Generate one'}</Button>
-          <Button className="workbench-analysis-panel__generate" aria-label={locale === 'zh-CN' ? '生成多张' : 'Generate three'} variant="primary" icon="sparkles" disabled={!canGenerate} onClick={() => onGenerate(3)}>{locale === 'zh-CN' ? '生成多张' : 'Generate three'}</Button>
+          {task?.state === 'completed' && (needsClarification || missingBrief) && onRetry && <Button className="workbench-analysis-panel__retry" variant="ghost" icon="rotate-ccw" onClick={onRetry}>{locale === 'zh-CN' ? '重新分析' : 'Analyze again'}</Button>}
+          <Button className="workbench-analysis-panel__generate" aria-label={locale === 'zh-CN' ? '生成单张' : 'Generate one'} aria-describedby={task?.state === 'completed' ? statusId : undefined} variant="secondary" icon="image" disabled={!canGenerate} onClick={() => onGenerate(1)}>{locale === 'zh-CN' ? '生成单张' : 'Generate one'}</Button>
+          <Button className="workbench-analysis-panel__generate" aria-label={locale === 'zh-CN' ? '生成多张' : 'Generate three'} aria-describedby={task?.state === 'completed' ? statusId : undefined} variant="primary" icon="sparkles" disabled={!canGenerate} onClick={() => onGenerate(3)}>{locale === 'zh-CN' ? '生成多张' : 'Generate three'}</Button>
         </div>
       </div>
     </aside>

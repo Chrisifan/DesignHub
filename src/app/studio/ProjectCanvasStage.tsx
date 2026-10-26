@@ -302,6 +302,7 @@ export const ProjectCanvasStage = ({
   const dragRef = useRef<{ start: Point; viewport: CanvasViewport } | null>(null);
   const appliedInitialNodesKey = useRef<string | undefined>(undefined);
   const focusedDesignRef = useRef<string | undefined>(undefined);
+  const previousPendingIdsRef = useRef(new Set<string>());
   const previousDesignCount = useRef(designs.length);
   const images = useAssetImages(libraryId, projectId, designs);
   const referenceDesigns = useMemo(() => designs.filter((design) => design.kind === 'reference'), [designs]);
@@ -353,7 +354,10 @@ export const ProjectCanvasStage = ({
   const activePendingDesigns = useMemo(() => pendingDesigns.filter((design) => !design.status || design.status === 'queued' || design.status === 'running'), [pendingDesigns]);
 
   useLayoutEffect(() => {
-    if (activePendingDesigns.length === 0) return;
+    const hasNewPlaceholder = activePendingDesigns.some((design) => !previousPendingIdsRef.current.has(design.id));
+    previousPendingIdsRef.current = new Set(activePendingDesigns.map((design) => design.id));
+    // Position new work once; task polling and partial results must not override user navigation.
+    if (!hasNewPlaceholder) return;
     const host = hostRef.current;
     if (!host) return;
     const next = generationPlaceholderViewport(activePendingDesigns.map((design) => ({
@@ -371,9 +375,11 @@ export const ProjectCanvasStage = ({
       return;
     }
     const newest = designs.at(-1)!;
-    // Pending placeholders retain focus while results or imported images arrive.
-    if (activePendingDesigns.length > 0 || designNodeIds?.[newest.id] || designAnchors?.[newest.id]) {
-      if (activePendingDesigns.length === 0) notifyLayout(viewport, displayNodes);
+    const newestRowKey = designRowKeys?.[newest.id] ?? newest.sourceTaskId;
+    const replacesPending = activePendingDesigns.some((design) => (design.rowKey ?? design.id) === newestRowKey);
+    // Results retain their placeholder position without taking over the user's viewport.
+    if (replacesPending || designNodeIds?.[newest.id] || designAnchors?.[newest.id]) {
+      notifyLayout(viewport, displayNodes);
       previousDesignCount.current = designs.length;
       return;
     }
@@ -385,10 +391,10 @@ export const ProjectCanvasStage = ({
       notifyLayout(next, displayNodes);
     }
     previousDesignCount.current = designs.length;
-  }, [activePendingDesigns.length, designAnchors, designNodeIds, designRowKeys, designs, displayNodes, notifyLayout, size.height, size.width, viewport]);
+  }, [activePendingDesigns, designAnchors, designNodeIds, designRowKeys, designs, displayNodes, notifyLayout, size.height, size.width, viewport]);
 
   useEffect(() => {
-    if (!focusDesignId || focusedDesignRef.current === focusDesignId || activePendingDesigns.length > 0) return;
+    if (!focusDesignId || focusedDesignRef.current === focusDesignId) return;
     const design = designs.find((candidate) => candidate.id === focusDesignId);
     if (!design) return;
     focusedDesignRef.current = focusDesignId;
@@ -397,7 +403,7 @@ export const ProjectCanvasStage = ({
     const next = centerNodeInViewport({ ...position, width: design.width, height: design.height }, { width: host?.clientWidth || size.width, height: host?.clientHeight || size.height }, viewport.zoom);
     setViewport(next);
     notifyLayout(next, displayNodes);
-  }, [activePendingDesigns.length, designs, displayNodes, focusDesignId, notifyLayout, size, viewport.zoom]);
+  }, [designs, displayNodes, focusDesignId, notifyLayout, size, viewport.zoom]);
 
   useEffect(() => {
     if (!initialNodes) return;
@@ -419,7 +425,6 @@ export const ProjectCanvasStage = ({
   const handleWheel = (rawEvent: unknown): void => {
     const event = rawEvent as StageEvent;
     event.evt.preventDefault?.();
-    if (activePendingDesigns.length > 0) return;
     const stage = stageRef.current;
     const pointer = stage?.getPointerPosition?.() ?? { x: size.width / 2, y: size.height / 2 };
     const next = zoomAroundPointer(viewport, pointer, viewport.zoom * ((event.evt.deltaY ?? 0) > 0 ? 0.92 : 1.08));
@@ -433,12 +438,12 @@ export const ProjectCanvasStage = ({
     if (className !== 'Stage' && className !== 'Layer') return;
     const stage = stageRef.current;
     const pointer = stage?.getPointerPosition?.() ?? { x: 0, y: 0 };
-    dragRef.current = activePendingDesigns.length > 0 ? null : { start: pointer, viewport };
+    dragRef.current = { start: pointer, viewport };
     onSelect(null);
     onCanvasBackground?.();
   };
   const handlePointerMove = (): void => {
-    if (!dragRef.current || activePendingDesigns.length > 0) return;
+    if (!dragRef.current) return;
     const stage = stageRef.current;
     const pointer = stage?.getPointerPosition?.() ?? dragRef.current.start;
     const next = panViewport(dragRef.current.viewport, { x: pointer.x - dragRef.current.start.x, y: pointer.y - dragRef.current.start.y });

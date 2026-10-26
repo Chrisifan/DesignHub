@@ -1,3 +1,5 @@
+import type { ProjectGenerationRatio } from '../projects/size';
+
 export type ContextAsset = {
   id: string;
   projectId: string;
@@ -8,6 +10,7 @@ export type DesignGenerationContext = {
   libraryId: string;
   projectId: string;
   brief: string;
+  generationRatio?: ProjectGenerationRatio;
   canvas: {
     width: number;
     height: number;

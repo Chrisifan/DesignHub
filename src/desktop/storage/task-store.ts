@@ -18,6 +18,7 @@ import {
   type TaskState,
 } from '../../features/tasks/state';
 import { isVisualContextPlan } from '../../features/agent/visual-context';
+import { isProjectGenerationRatio } from '../../features/projects/size';
 import { imageTools, validateToolParams } from '../../features/image-tools/target';
 import type { ProjectLibraryHandle } from '../../features/project-library/open-project-library';
 import { assertNoRemovedDocumentSchema } from '../../features/projects/metadata';
@@ -118,6 +119,7 @@ const isDesignContext = (value: unknown): boolean => isRecord(value)
   && ((typeof value.libraryId === 'string' && value.libraryId.trim().length > 0) || (typeof value.workspaceId === 'string' && value.workspaceId.trim().length > 0))
   && typeof value.projectId === 'string' && value.projectId.trim().length > 0
   && typeof value.brief === 'string'
+  && (value.generationRatio === undefined || isProjectGenerationRatio(value.generationRatio))
   && isRecord(value.canvas)
   && Number.isInteger(value.canvas.width) && Number(value.canvas.width) > 0
   && Number.isInteger(value.canvas.height) && Number(value.canvas.height) > 0

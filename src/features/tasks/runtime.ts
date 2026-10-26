@@ -14,6 +14,7 @@ import {
 
 import type { TaskCandidate, ToolCandidate } from './state';
 import type { VisualContextPlan } from '../agent/visual-context';
+import type { DesignGenerationContext } from '../agent/context';
 
 export type TaskResult = { sceneAssetId?: string; assetIds?: string[]; text?: string; imageCount?: number; cost?: number | null; candidate?: TaskCandidate; candidates?: TaskCandidate[]; toolCandidate?: ToolCandidate };
 
@@ -28,6 +29,7 @@ export type TaskRuntime = {
   updateProgress: (taskId: string, progressText: string) => TaskRecord | undefined;
   updateRemoteMetadata: (taskId: string, metadata: Pick<TaskRecord, 'remoteRequestId' | 'remoteSupportsCancellation' | 'remoteSupportsStatusQuery'>) => TaskRecord | undefined;
   updateVisualContextPlan: (taskId: string, plan: VisualContextPlan) => TaskRecord | undefined;
+  updateDesignContext: (taskId: string, context: DesignGenerationContext) => TaskRecord | undefined;
   updateGenerationSlot: (
     taskId: string,
     slotId: DesignGenerationSlotId,
@@ -169,6 +171,14 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
     schedulePersistence();
     return structuredClone(updated);
   };
+  const updateDesignContext: TaskRuntime['updateDesignContext'] = (taskId, context) => {
+    const task = tasks.get(taskId);
+    if (!task || !['queued', 'running'].includes(task.state)) return task ? structuredClone(task) : undefined;
+    const updated = { ...task, designContext: structuredClone(context), updatedAt: new Date().toISOString() };
+    tasks.set(taskId, updated);
+    schedulePersistence();
+    return structuredClone(updated);
+  };
   const updateVisualContextPlan: TaskRuntime['updateVisualContextPlan'] = (taskId, plan) => {
     const task = tasks.get(taskId);
     if (!task || task.state === 'completed' || task.state === 'failed' || task.state === 'cancelled' || task.state === 'unknown') {
@@ -297,5 +307,5 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
     }
     await persistence;
   };
-  return { get, list, start, run, cancel, complete, fail, updateProgress, updateRemoteMetadata, updateVisualContextPlan, updateGenerationSlot, retryGenerationSlot, settleGenerationBatch, retry, markUnknown, flush };
+  return { get, list, start, run, cancel, complete, fail, updateProgress, updateRemoteMetadata, updateVisualContextPlan, updateDesignContext, updateGenerationSlot, retryGenerationSlot, settleGenerationBatch, retry, markUnknown, flush };
 };

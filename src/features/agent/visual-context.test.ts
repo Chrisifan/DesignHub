@@ -22,6 +22,25 @@ const plan: VisualContextPlan = {
 };
 
 describe('visual context envelope', () => {
+  it('preserves an explicit size reference independently from image content roles', () => {
+    const sizePlan = { ...plan, sizeReferenceAssetId: 'asset-original' };
+    expect(isVisualContextPlan(sizePlan)).toBe(true);
+    expect(isVisualContextPlan({ ...sizePlan, sizeReferenceAssetId: 'unknown' })).toBe(false);
+    expect(mergeVisualContextPlan({
+      proposed: sizePlan, releasedAssetIds: [], requiredAssetIds: [], knownAssetIds: ['asset-original', 'asset-draft'],
+    })).toEqual(sizePlan);
+  });
+
+  it('keeps an established size reference when a follow-up plan omits it', () => {
+    const previous = { ...plan, sizeReferenceAssetId: 'asset-original' };
+    expect(mergeVisualContextPlan({
+      previous, proposed: plan, releasedAssetIds: [], requiredAssetIds: [], knownAssetIds: ['asset-original', 'asset-draft'],
+    }).sizeReferenceAssetId).toBe('asset-original');
+    expect(mergeVisualContextPlan({
+      previous, proposed: { ...plan, items: [plan.items[1]!] }, releasedAssetIds: ['asset-original'], requiredAssetIds: [], knownAssetIds: ['asset-original', 'asset-draft'],
+    }).sizeReferenceAssetId).toBeUndefined();
+  });
+
   it('requires one strict response envelope with explicit release evidence', () => {
     const instruction = buildVisualContextAnalysisInstruction({
       knownAssetIds: ['asset-original', 'asset-draft'],
@@ -142,6 +161,27 @@ describe('visual context envelope', () => {
   it('returns null for plain text or a malformed envelope', () => {
     expect(parseVisualContextEnvelope('普通分析文本')).toBeNull();
     expect(parseVisualContextEnvelope('{"brief":"x"}')).toBeNull();
+  });
+
+  it('accepts a complete JSON code fence without losing image roles or the brief', () => {
+    const text = '```json\n' + JSON.stringify({
+      brief: '参考图一构图，使用图二人物新建海报。',
+      visualContext: {
+        version: 1,
+        items: [
+          { assetId: 'asset-layout', roles: ['visual-reference'], confidence: 1 },
+          { assetId: 'asset-person', roles: ['content-source'], confidence: 1 },
+        ],
+        clarificationRequired: false,
+      },
+      releasedAssetIds: [],
+    }) + '\n```';
+
+    expect(parseVisualContextEnvelope(text)?.visualContextPlan).toMatchObject({
+      clarificationRequired: false,
+      items: [{ roles: ['visual-reference'] }, { roles: ['content-source'] }],
+    });
+    expect(extractAnalysisBrief(text)).toBe('参考图一构图，使用图二人物新建海报。');
   });
 });
 
