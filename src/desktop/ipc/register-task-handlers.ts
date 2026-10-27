@@ -2,7 +2,7 @@ import type { BrowserWindow } from 'electron';
 import { listTasksHandler, repairTasksHandler, repairTasksChannel, taskListChannel } from './tasks';
 import type { ProjectLibraryHandle } from '../../features/project-library/open-project-library';
 import type { TaskRecord } from '../../features/tasks/state';
-import type { TaskHealthReport } from '../../features/tasks/health';
+import type { TaskHealthReport, TaskRepairAction } from '../../features/tasks/health';
 
 type IpcMainLike = {
   handle: (channel: string, listener: (...args: unknown[]) => unknown) => unknown;
@@ -20,7 +20,7 @@ export type RegisterTaskHandlersOptions = {
   getTrustedUrl: () => string | null;
   getLibrary: () => ProjectLibraryHandle | null;
   loadTasks: (workspace: ProjectLibraryHandle, libraryId: string) => Promise<TaskRecord[]>;
-  repairTasks: (workspace: ProjectLibraryHandle, taskIds?: string[]) => Promise<TaskHealthReport>;
+  repairTasks: (workspace: ProjectLibraryHandle, taskIds?: string[], action?: TaskRepairAction) => Promise<TaskHealthReport>;
 };
 
 export const registerTaskHandlers = ({

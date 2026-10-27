@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add a top-right task repair tool that detects stale and failed task records and lets users safely release stale tasks from active-task checks.
+**Goal:** Add a top-right task repair tool that detects abnormal task states that block later submissions and lets users correct those states or delete abnormal task records.
 
-**Architecture:** Keep anomaly classification pure in the task feature. Route inspect/repair requests through trusted desktop IPC to the main-process TaskRuntime/TaskRecovery, and present the results in a localized Studio dialog opened from StudioUserMenu. Repair marks still-stale active tasks unknown and never retries them.
+**Architecture:** Keep anomaly classification pure in the task feature. Route inspect/repair requests through trusted desktop IPC to the main-process TaskRuntime/TaskRecovery, and present the results in a localized Studio dialog opened from StudioUserMenu. Correct invalid or inconsistent local task states or delete selected abnormal task records. Never retry failed tasks or resubmit model requests.
 
 **Tech Stack:** TypeScript, React, Electron IPC, Vitest, Testing Library.
 
@@ -14,8 +14,10 @@
 
 - Stale threshold is 15 minutes; detection accepts `now` and threshold inputs.
 - Use `updatedAt`, falling back to `createdAt`.
-- Only queued/running tasks can be repaired; re-check eligibility at repair time.
+- Only current abnormal findings can be repaired or deleted; re-check eligibility at repair time.
 - Mark stale tasks `unknown` with `RESULT_UNKNOWN_AFTER_TIMEOUT` and persist through TaskRuntime.
+- Exclude ordinary failed tasks. Permit recovered startup-interrupted records to be explicitly confirmed unknown or deleted.
+- Permit confirmed deletion of selected abnormal task records; abort local execution and ignore late results.
 - Never automatically cancel or retry a remote request.
 - Do not expose request text, provider messages, paths, or secrets in findings.
 - Validate trusted renderer and active library ID in desktop IPC.
@@ -105,3 +107,13 @@
 - [x] Run project typecheck and production build using the scripts defined in `package.json`.
 - [x] Run `git diff --check` and review the final diff against the design spec.
 - [x] Fix implementation failures and repeat the affected verification commands. The full unit suite still has 13 failures in unrelated legacy/UI/provider tests.
+
+### Clarification Validation (2026-10-27)
+
+- [x] Limit findings to abnormal states; provide explicit state correction and confirmed record deletion without retrying model requests.
+- [x] Clear renderer blockers after deletion and ignore late execution callbacks.
+- [x] Surface recently interrupted records on the first persisted scan without recovery writes.
+- [x] Settle known terminal generation slots before applying timeout handling.
+- [x] Pass 128 focused tests, typecheck, lint, production build, and diff whitespace checks.
+- [x] Reproduce the same 13 full-suite failures on the preceding HEAD (`66bbf8d`) in a separate temporary snapshot.
+- [x] Complete independent review of the two identified correctness fixes with no remaining material findings.

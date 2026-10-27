@@ -320,15 +320,15 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     getTrustedUrl: () => activeTrustedUrl,
     getLibrary: () => activeProjectLibraryHandle,
     loadTasks: loadTaskState,
-    repairTasks: async (workspace, taskIds) => {
-      // Inspection must not initialize startup recovery or write a read-only library.
+    repairTasks: async (workspace, taskIds, action) => {
+      // The initial scan reads persisted active records without triggering recovery writes.
       if (taskIds === undefined && !taskServicePromise) return {
-        findings: inspectTaskHealth(await loadTaskState(workspace, workspace.library.libraryId)),
-        repairedTaskIds: [], skippedTaskIds: [],
+        findings: inspectTaskHealth(await loadTaskState(workspace, workspace.library.libraryId), { includeActiveAsRecovered: true }),
+        repairedTaskIds: [], deletedTaskIds: [], skippedTaskIds: [],
       };
       const service = await getAgentTaskService();
       if (workspace !== activeProjectLibraryHandle) throw new Error('PROJECT_LIBRARY_NOT_OPEN');
-      return service.repairTasks(taskIds);
+      return service.repairTasks(taskIds, undefined, action);
     },
   });
   registerPortfolioHandlers({

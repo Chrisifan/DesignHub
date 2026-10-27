@@ -19,6 +19,7 @@ export const TaskRepairDialog = ({ locale, libraryId, readOnly = false, repairTa
   const copy = getMessages(locale);
   const [report, setReport] = useState<TaskHealthReport | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
   const [busy, setBusy] = useState<'scan' | 'repair' | null>('scan');
   const [error, setError] = useState<'library' | 'unavailable' | 'scan' | 'repair' | null>(null);
   const requestSequence = useRef(0);
@@ -26,7 +27,7 @@ export const TaskRepairDialog = ({ locale, libraryId, readOnly = false, repairTa
   const onRepairedRef = useRef(onRepaired);
   onRepairedRef.current = onRepaired;
 
-  const perform = async (taskIds?: string[]): Promise<void> => {
+  const perform = async (taskIds?: string[], action?: 'mark-unknown' | 'delete'): Promise<void> => {
     if (running.current) return;
     const sequence = ++requestSequence.current;
     setError(null);
@@ -38,14 +39,18 @@ export const TaskRepairDialog = ({ locale, libraryId, readOnly = false, repairTa
     running.current = true;
     setBusy(taskIds ? 'repair' : 'scan');
     try {
-      const next = taskIds ? await repairTasks(libraryId, taskIds) : await repairTasks(libraryId);
+      const next = taskIds ? await repairTasks(libraryId, taskIds, action) : await repairTasks(libraryId);
       if (sequence !== requestSequence.current) return;
       if (!next) throw new Error('TASK_HEALTH_UNAVAILABLE');
       setReport(next);
       setSelected([]);
-      if (next.repairedTaskIds.length) onRepairedRef.current?.();
+      setDeleteIds(null);
+      if (next.repairedTaskIds.length || next.deletedTaskIds.length) onRepairedRef.current?.();
     } catch {
-      if (sequence === requestSequence.current) setError(taskIds ? 'repair' : 'scan');
+      if (sequence === requestSequence.current) {
+        setError(taskIds ? 'repair' : 'scan');
+        setDeleteIds(null);
+      }
     } finally {
       if (sequence === requestSequence.current) {
         running.current = false;
@@ -70,11 +75,20 @@ export const TaskRepairDialog = ({ locale, libraryId, readOnly = false, repairTa
 
   return <Modal title={copy.taskRepairTitle} locale={locale} onClose={onClose} footer={
     <div className="dialog-actions">
-      {onViewTasks && <Button disabled={Boolean(busy)} onClick={onViewTasks}>{t(locale, '查看模型任务', 'View model tasks')}</Button>}
-      <Button disabled={Boolean(busy) || !libraryId || !repairTasks} onClick={() => { void perform(); }}>{t(locale, '重新检查', 'Scan again')}</Button>
-      <Button variant="primary" disabled={Boolean(busy) || readOnly || !selected.length || Boolean(error)} onClick={() => { void perform(selected); }}>
-        {busy === 'repair' ? t(locale, '正在修复…', 'Repairing…') : t(locale, '修复所选任务（' + selected.length + '）', 'Repair selected (' + selected.length + ')')}
-      </Button>
+      {onViewTasks && <Button disabled={Boolean(busy) || Boolean(deleteIds)} onClick={onViewTasks}>{t(locale, '查看模型任务', 'View model tasks')}</Button>}
+      <Button disabled={Boolean(busy) || Boolean(deleteIds) || !libraryId || !repairTasks} onClick={() => { void perform(); }}>{t(locale, '重新检查', 'Scan again')}</Button>
+      {deleteIds ? <>
+        <span>{t(locale, '仅删除所选异常任务记录，不删除项目、图片或已生成的设计。此操作无法撤销。', 'Only selected abnormal task records will be deleted. Projects, images and generated designs are kept. This cannot be undone.')}</span>
+        <Button disabled={Boolean(busy)} onClick={() => setDeleteIds(null)}>{t(locale, '保留记录', 'Keep records')}</Button>
+        <Button variant="primary" disabled={Boolean(busy) || readOnly || Boolean(error)} onClick={() => { void perform(deleteIds, 'delete'); }}>{t(locale, '确认删除', 'Confirm deletion')}</Button>
+      </> : <>
+        <Button disabled={Boolean(busy) || readOnly || !selected.length || !report?.findings.some((finding) => selected.includes(finding.taskId) && finding.repairable) || Boolean(error)} onClick={() => { void perform(selected, 'mark-unknown'); }}>
+          {t(locale, '校正状态（' + selected.length + '）', 'Correct state (' + selected.length + ')')}
+        </Button>
+        <Button variant="primary" disabled={Boolean(busy) || readOnly || !selected.length || Boolean(error)} onClick={() => setDeleteIds([...selected])}>
+          {t(locale, '删除记录（' + selected.length + '）', 'Delete records (' + selected.length + ')')}
+        </Button>
+      </>}
     </div>
   }>
     <div className="task-repair" aria-busy={Boolean(busy)}>
@@ -85,8 +99,9 @@ export const TaskRepairDialog = ({ locale, libraryId, readOnly = false, repairTa
       {busy && <p role="status">{busy === 'scan' ? t(locale, '正在检查任务状态…', 'Checking task status…') : t(locale, '正在保存修复结果…', 'Saving repair results…')}</p>}
       {!busy && report && <>
         {report.repairedTaskIds.length > 0 && <p role="status" className="task-repair__success">{t(locale,
-          '已解除 ' + report.repairedTaskIds.length + ' 个任务的本地阻塞。远端结果仍未知，请到模型任务中决定是否重试。',
-          'Released ' + report.repairedTaskIds.length + ' local task blocker(s). Remote results remain unknown; review model tasks before retrying.')}</p>}
+          '已校正 ' + report.repairedTaskIds.length + ' 个异常任务状态，阻塞已解除。',
+          'Corrected ' + report.repairedTaskIds.length + ' abnormal task state(s) and released the blocker.')}</p>}
+        {report.deletedTaskIds.length > 0 && <p role="status" className="task-repair__success">{t(locale, '已删除 ' + report.deletedTaskIds.length + ' 条异常任务记录。', 'Deleted ' + report.deletedTaskIds.length + ' abnormal task record(s).')}</p>}
         {report.skippedTaskIds.length > 0 && <p role="status">{t(locale, report.skippedTaskIds.length + ' 个任务的状态已变化，已跳过。', report.skippedTaskIds.length + ' task(s) changed state and were skipped.')}</p>}
         {report.findings.length === 0 ? <div className="task-repair__empty">
           <Icon name="circle-check" size={28} />
@@ -95,15 +110,15 @@ export const TaskRepairDialog = ({ locale, libraryId, readOnly = false, repairTa
         </div> : <>
           <p className="task-repair__summary">{t(locale, '发现 ' + report.findings.length + ' 项任务记录需要关注', report.findings.length + ' task record(s) need attention')}</p>
           <ul className="task-repair__findings">{report.findings.map((finding) => <li key={finding.taskId} className="task-repair__finding">
-            {finding.repairable ? <input type="checkbox" aria-label={t(locale, '选择任务 ' + finding.taskId, 'Select task ' + finding.taskId)} checked={selected.includes(finding.taskId)} disabled={readOnly || Boolean(busy) || (!selected.includes(finding.taskId) && selected.length >= 500)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, finding.taskId] : current.filter((id) => id !== finding.taskId))} /> : <Icon name="circle-help" size={16} />}
+            {finding.deletable && <input type="checkbox" aria-label={t(locale, '选择任务 ' + finding.taskId, 'Select task ' + finding.taskId)} checked={selected.includes(finding.taskId)} disabled={readOnly || Boolean(busy) || Boolean(deleteIds) || (!selected.includes(finding.taskId) && selected.length >= 500)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, finding.taskId] : current.filter((id) => id !== finding.taskId))} />}
             <div className="task-repair__finding-content">
-              <div className="task-repair__finding-heading"><strong>{finding.repairable ? t(locale, '长时间无进展', 'No progress for over 15 minutes') : t(locale, '失败任务记录', 'Failed task record')}</strong><Badge tone={finding.repairable ? 'warning' : 'error'}>{finding.state === 'queued' ? t(locale, '排队中', 'Queued') : finding.state === 'running' ? t(locale, '运行中', 'Running') : t(locale, '失败', 'Failed')}</Badge></div>
+              <div className="task-repair__finding-heading"><strong>{finding.kind === 'recovered-active' ? t(locale, '重启后遗留的任务', 'Task recovered after restart') : finding.kind === 'inconsistent-state' ? t(locale, '任务状态不一致', 'Inconsistent task state') : finding.kind === 'invalid-active-time' ? t(locale, '活跃任务时间信息异常', 'Invalid active task timestamps') : t(locale, '长时间无进展', 'No progress for over 15 minutes')}</strong><Badge tone="warning">{finding.state === 'queued' ? t(locale, '排队中', 'Queued') : finding.state === 'running' ? t(locale, '运行中', 'Running') : finding.state === 'failed' ? t(locale, '失败', 'Failed') : finding.state === 'completed' ? t(locale, '已完成', 'Completed') : finding.state === 'cancelled' ? t(locale, '已取消', 'Cancelled') : t(locale, '结果未知', 'Result unknown')}</Badge></div>
               <code className="task-repair__task-id">{finding.taskId}</code>
-              <p>{finding.repairable ? t(locale, '超过 15 分钟未更新，可能阻塞后续提交。修复将其标记为“结果未知”。', 'No update for over 15 minutes; this task may block later submissions. Repair marks its result as unknown.') : t(locale, '保留错误记录，不会被自动修复或重试。可到模型任务查看并决定是否重试。', 'Kept for diagnosis. Review model tasks and decide whether to retry.')}</p>
+              <p>{finding.kind === 'recovered-active' ? t(locale, '应用重启时该任务仍处于活跃状态，结果未知。可校正状态或删除异常任务记录。', 'The task was still active when the app restarted and its result is unknown. Correct its state or delete the abnormal task record.') : finding.kind === 'inconsistent-state' ? t(locale, '任务与生成子任务状态不一致，可能使队列保持忙碌。可校正状态或删除记录。', 'The task and its generation slots disagree, which can leave the queue busy. Correct its state or delete the record.') : finding.kind === 'invalid-active-time' ? t(locale, '活跃任务缺少有效时间信息。可将其标记为“结果未知”或删除记录。', 'This active task has no valid timestamps. Mark its result unknown or delete the record.') : t(locale, '超过 15 分钟未更新，可能阻塞后续提交。可将其标记为“结果未知”或删除记录。', 'No update for over 15 minutes; this task may block later submissions. Mark its result unknown or delete the record.')}</p>
               {finding.errorCode && <><span>{taskErrorCodeMessage(locale, finding.errorCode).split('（')[0]}</span><code>{finding.errorCode}</code></>}
             </div>
           </li>)}</ul>
-          {report.findings.filter((finding) => finding.repairable).length > 500 && <p className="muted">{t(locale, '每次最多修复 500 个任务；完成后可继续检查。', 'Repair up to 500 tasks at a time, then scan again.')}</p>}
+          {report.findings.filter((finding) => finding.deletable || finding.repairable).length > 500 && <p className="muted">{t(locale, '每次最多处理 500 个任务；完成后可继续检查。', 'Process up to 500 tasks at a time, then scan again.')}</p>}
         </>}
       </>}
     </div>

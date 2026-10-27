@@ -8,7 +8,7 @@ import {
 } from '../tasks/state';
 import type { TaskSource } from '../tasks/state';
 import type { TaskRuntime } from '../tasks/runtime';
-import { inspectTaskHealth, type TaskHealthOptions, type TaskHealthReport } from '../tasks/health';
+import { inspectTaskHealth, type TaskHealthOptions, type TaskHealthReport, type TaskRepairAction } from '../tasks/health';
 import type { Region } from '../canvas/selection';
 import type { DesignScene } from '../canvas/scene';
 import { createScene } from '../canvas/scene';
@@ -239,7 +239,7 @@ const buildToolCandidateScene = (scene: DesignScene, sourceAssetId: string, resu
 export type AgentTaskService = {
   getTask: (taskId: string) => TaskRecord | undefined;
   listTasks: () => TaskRecord[];
-  repairTasks: (taskIds?: readonly string[], options?: TaskHealthOptions) => Promise<TaskHealthReport>;
+  repairTasks: (taskIds?: readonly string[], options?: TaskHealthOptions, action?: TaskRepairAction) => Promise<TaskHealthReport>;
   submitConversation: (input: ConversationInput) => Promise<TaskRecord>;
   submitDesignGeneration: (input: DesignGenerationInput) => Promise<TaskRecord>;
   retryDesignGenerationSlot: (input: DesignGenerationSlotRetryInput) => Promise<TaskRecord>;
@@ -546,6 +546,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
         if (!streamed || brief !== text) options.runtime.updateProgress(task.id, brief);
         await options.runtime.complete(task.id, { text: brief, cost });
       } catch (error) {
+        if (!options.runtime.get(task.id)) return;
         if (controller.signal.aborted) {
           if (options.runtime.get(task.id)?.cancelRequested) await options.runtime.complete(task.id);
           else await failTask(options.runtime, task.id, new Error('CONVERSATION_ABORTED'));
@@ -578,6 +579,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
           cost: analysis.cost,
         });
       } catch (error) {
+        if (!options.runtime.get(task.id)) return;
         if (controller.signal.aborted) await options.runtime.complete(task.id);
         else await failTask(options.runtime, task.id, error);
       } finally {
@@ -746,6 +748,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
           } : {}),
         });
       } catch (error) {
+        if (!options.runtime.get(task.id)) return;
         if (controller.signal.aborted) await options.runtime.complete(task.id);
         else await failTask(options.runtime, task.id, error);
       } finally { controllers.delete(task.id); }
@@ -834,11 +837,13 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
   };
   const executeDesignGeneration = async (task: TaskRecord, onlySlots?: readonly DesignGenerationSlotId[]): Promise<void> => {
     const execution = (async (): Promise<void> => {
+      if (!isTaskActive(task.id)) return;
       const slotIds = onlySlots ?? task.generationSlots?.map((slot) => slot.id) ?? designGenerationSlotIds;
       let prepared: Awaited<ReturnType<typeof prepareDesignGeneration>>;
       try {
         prepared = await prepareDesignGeneration(task);
       } catch (error) {
+        if (!options.runtime.get(task.id)) return;
         const failure = providerFailure(error);
         for (const slotId of slotIds) options.runtime.updateGenerationSlot(task.id, slotId, {
           state: 'failed',
@@ -848,6 +853,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
         await options.runtime.settleGenerationBatch(task.id);
         return;
       }
+      if (!isTaskActive(task.id)) return;
       if (options.runtime.get(task.id)?.cancelRequested) {
         for (const slotId of slotIds) options.runtime.updateGenerationSlot(task.id, slotId, {
           state: 'cancelled',
@@ -861,6 +867,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
       generationControllers.set(task.id, controllersForTask);
       for (const slotId of slotIds) options.runtime.updateGenerationSlot(task.id, slotId, { state: 'running' });
       const requests = slotIds.map(async (slotId) => {
+        if (!isTaskActive(task.id)) return;
         const slot = options.runtime.get(task.id)?.generationSlots?.find((candidate) => candidate.id === slotId);
         if (!slot) throw new Error('GENERATION_SLOT_NOT_FOUND');
         const controller = new AbortController();
@@ -927,6 +934,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
             ...(remoteRequestId ? { remoteRequestId } : {}),
           }, candidate);
         } catch (error) {
+          if (!options.runtime.get(task.id)) return;
           const failure = providerFailure(error);
           const diagnostic = error && typeof error === 'object' && 'diagnostic' in error
             ? (error as { diagnostic?: unknown }).diagnostic
@@ -947,6 +955,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
         }
       });
       await Promise.allSettled(requests);
+      if (!options.runtime.get(task.id)) return;
       await options.runtime.settleGenerationBatch(task.id);
     })().finally(() => { generationControllers.delete(task.id); });
     pending.add(execution);
@@ -1293,15 +1302,20 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
   };
   const getTask = (taskIdValue: string): TaskRecord | undefined => options.runtime.get(taskIdValue);
   const listTasks = (): TaskRecord[] => options.runtime.list();
-  const repairTasks: AgentTaskService['repairTasks'] = async (taskIds, healthOptions) => {
+  const repairTasks: AgentTaskService['repairTasks'] = async (taskIds, healthOptions, action = 'mark-unknown') => {
     const initialFindings = inspectTaskHealth(options.runtime.list(), healthOptions);
     const requestedIds = taskIds === undefined ? undefined : [...new Set(taskIds)];
-    const eligibleIds = requestedIds?.filter((taskId) => initialFindings.some((finding) => finding.taskId === taskId && finding.repairable)) ?? [];
-    const repairResult = await recovery.repairStale(eligibleIds, healthOptions);
+    const eligibleFindings = requestedIds?.flatMap((id) => {
+      const finding = initialFindings.find((candidate) => candidate.taskId === id);
+      if (!finding || (action === 'mark-unknown' ? !finding.repairable : !finding.deletable)) return [];
+      return [finding];
+    }) ?? [];
+    for (const finding of eligibleFindings) runtimeAdapter.abort(finding.taskId);
+    const repairResult = await recovery.repairAbnormal(eligibleFindings.map((finding) => finding.taskId), healthOptions, action);
     return {
       findings: inspectTaskHealth(options.runtime.list(), healthOptions),
       ...repairResult,
-      skippedTaskIds: [...new Set([...(requestedIds?.filter((id) => !eligibleIds.includes(id)) ?? []), ...repairResult.skippedTaskIds])],
+      skippedTaskIds: [...new Set([...(requestedIds?.filter((id) => !eligibleFindings.some((finding) => finding.taskId === id)) ?? []), ...repairResult.skippedTaskIds])],
     };
   };
   return { getTask, listTasks, repairTasks, submitConversation, submitDesignGeneration, retryDesignGenerationSlot, submitPortfolioAnalysis, submitImageGeneration, submitDesignerArtworkGeneration, submitImageEdit, detectWatermarks, testConversation, testImageGeneration, retry, cancel, flush };

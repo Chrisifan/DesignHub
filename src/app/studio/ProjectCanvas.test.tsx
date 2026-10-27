@@ -107,6 +107,19 @@ const renderProjectCanvasWithTasks = (
   );
 };
 
+it('releases the composer when polling observes that its active conversation was deleted', async () => {
+  vi.useFakeTimers();
+  const running = { ...conversation({ id: 'deleted-analysis', createdAt: '2026-10-27T00:00:00.000Z', state: 'running' }), source: { kind: 'project' as const, id: 'project-1' } };
+  let records: TaskRecord[] = [running];
+  renderProjectCanvasWithTasks(() => records);
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: 'new request' } });
+  expect(screen.getByRole('button', { name: '发送' })).toBeDisabled();
+  records = [];
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
+  expect(screen.getByRole('button', { name: '发送' })).toBeEnabled();
+});
+
 it('keeps the project menu open while the compact category panel opens beside it', () => {
   window.designhub = { listTasks: vi.fn(async () => []) };
   render(

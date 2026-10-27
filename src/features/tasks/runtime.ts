@@ -42,6 +42,8 @@ export type TaskRuntime = {
   retry: (taskId: string) => TaskRecord | undefined;
   markUnknown: (taskId: string, errorCode?: string) => TaskRecord | undefined;
   markStaleUnknown: (taskId: string, options?: TaskHealthOptions) => TaskRecord | undefined;
+  repairState: (taskId: string, options?: TaskHealthOptions) => TaskRecord | undefined;
+  remove: (taskId: string) => TaskRecord | undefined;
   flush: () => Promise<void>;
 };
 
@@ -304,6 +306,37 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
     if (!task || !isStaleActiveTask(task, options)) return task ? structuredClone(task) : undefined;
     return markUnknown(taskId, 'RESULT_UNKNOWN_AFTER_TIMEOUT');
   };
+  const repairState: TaskRuntime['repairState'] = (taskId, options = {}) => {
+    const task = tasks.get(taskId);
+    if (!task) return undefined;
+    const active = task.state === 'queued' || task.state === 'running';
+    const slots = task.generationSlots ?? [];
+    const hasActiveSlots = slots.some((slot) => slot.state === 'queued' || slot.state === 'running');
+    const stale = isStaleActiveTask(task, options);
+    const invalidTime = active && !Number.isFinite(Date.parse(task.updatedAt ?? '')) && !Number.isFinite(Date.parse(task.createdAt ?? ''));
+    const inconsistent = slots.length > 0 && ((!active && hasActiveSlots) || (active && !hasActiveSlots));
+    if (inconsistent) {
+      const generationSlots = slots.map((slot) => slot.state === 'queued' || slot.state === 'running'
+        ? { ...slot, state: 'failed' as const, errorCode: 'TASK_STATE_REPAIRED' }
+        : slot);
+      const settled = generationSlots.every((slot) => slot.state !== 'queued' && slot.state !== 'running');
+      const hasSuccess = generationSlots.some((slot) => slot.state === 'completed');
+      const state = active && !hasActiveSlots && settled ? (hasSuccess ? 'completed' as const : 'failed' as const) : task.state;
+      const updated = { ...task, generationSlots, state, ...(state === 'failed' && !task.errorCode ? { errorCode: 'DESIGN_GENERATION_ALL_FAILED' } : {}), updatedAt: new Date().toISOString() };
+      tasks.set(taskId, updated);
+      schedulePersistence();
+      return structuredClone(updated);
+    }
+    if (active && (stale || invalidTime)) return markUnknown(taskId, stale ? 'RESULT_UNKNOWN_AFTER_TIMEOUT' : 'TASK_STATE_REPAIRED');
+    return structuredClone(task);
+  };
+  const remove: TaskRuntime['remove'] = (taskId) => {
+    const task = tasks.get(taskId);
+    if (!task) return undefined;
+    tasks.delete(taskId);
+    schedulePersistence();
+    return structuredClone(task);
+  };
   const flush = async (): Promise<void> => {
     if (progressTimer) {
       clearTimeout(progressTimer);
@@ -315,5 +348,5 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
     }
     await persistence;
   };
-  return { get, list, start, run, cancel, complete, fail, updateProgress, updateRemoteMetadata, updateVisualContextPlan, updateDesignContext, updateGenerationSlot, retryGenerationSlot, settleGenerationBatch, retry, markUnknown, markStaleUnknown, flush };
+  return { get, list, start, run, cancel, complete, fail, updateProgress, updateRemoteMetadata, updateVisualContextPlan, updateDesignContext, updateGenerationSlot, retryGenerationSlot, settleGenerationBatch, retry, markUnknown, markStaleUnknown, repairState, remove, flush };
 };

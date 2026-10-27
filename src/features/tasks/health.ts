@@ -1,16 +1,19 @@
 import type { TaskRecord } from './state';
 
-export type TaskHealthOptions = { now?: number; staleAfterMs?: number };
+export type TaskHealthOptions = { now?: number; staleAfterMs?: number; includeActiveAsRecovered?: boolean };
 export type TaskHealthFinding = {
   taskId: string;
-  kind: 'stale-active' | 'failed';
+  kind: 'stale-active' | 'invalid-active-time' | 'inconsistent-state' | 'recovered-active';
   state: TaskRecord['state'];
   errorCode?: string;
   repairable: boolean;
+  deletable: boolean;
 };
+export type TaskRepairAction = 'mark-unknown' | 'delete';
 export type TaskHealthReport = {
   findings: TaskHealthFinding[];
   repairedTaskIds: string[];
+  deletedTaskIds: string[];
   skippedTaskIds: string[];
 };
 
@@ -33,13 +36,23 @@ export const isStaleActiveTask = (task: TaskRecord, options: TaskHealthOptions =
 };
 
 export const inspectTaskHealth = (tasks: readonly TaskRecord[], options: TaskHealthOptions = {}): TaskHealthFinding[] => tasks.flatMap((task) => {
-  const repairable = isStaleActiveTask(task, options);
-  if (!repairable && !(task.state === 'failed' && task.errorCode)) return [];
+  const active = task.state === 'queued' || task.state === 'running';
+  const slots = task.generationSlots ?? [];
+  const hasActiveSlots = slots.some((slot) => slot.state === 'queued' || slot.state === 'running');
+  const hasSettledSlots = slots.some((slot) => slot.state !== 'queued' && slot.state !== 'running');
+  const invalidTime = active && !Number.isFinite(Date.parse(task.updatedAt ?? '')) && !Number.isFinite(Date.parse(task.createdAt ?? ''));
+  const stale = isStaleActiveTask(task, options);
+  const inconsistent = task.generationSlots !== undefined && ((!active && hasActiveSlots) || (active && slots.length > 0 && !hasActiveSlots && hasSettledSlots));
+  const recovered = (task.state === 'unknown' && task.errorCode === 'RESULT_UNKNOWN_AFTER_RESTART')
+    || (options.includeActiveAsRecovered === true && active);
+  if (!stale && !invalidTime && !inconsistent && !recovered) return [];
+  const repairable = stale || invalidTime || inconsistent || recovered;
   return [{
     taskId: task.id,
-    kind: repairable ? 'stale-active' as const : 'failed' as const,
+    kind: recovered ? 'recovered-active' as const : inconsistent ? 'inconsistent-state' as const : invalidTime ? 'invalid-active-time' as const : 'stale-active' as const,
     state: task.state,
     errorCode: safeErrorCodes.has(task.errorCode ?? '') ? task.errorCode : undefined,
     repairable,
+    deletable: true,
   }];
 });

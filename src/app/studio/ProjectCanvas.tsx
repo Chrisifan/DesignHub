@@ -454,7 +454,7 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
       }
       const persistedLatest = getLatestConversationTask(projectTasks);
       setTasks(projectTasks);
-      setLatestConversation((current) => current ?? persistedLatest);
+      setLatestConversation((current) => current && projectTasks.some((task) => task.id === current.id) ? current : persistedLatest);
       setThreadId((current) => current ?? persistedLatest?.analysisThreadId);
     }
   }, [project.id, libraryId]);
@@ -682,8 +682,8 @@ export const ProjectCanvas = ({ locale, project, libraryId, readOnly, conversati
     return () => { cancelled = true; };
   }, [analysisAssetKey, analysisTask?.id, project.id, libraryId]);
   useEffect(() => {
-    if (analysisTask && analysisTask.state !== 'queued' && analysisTask.state !== 'running') setAnalysisThinking(false);
-  }, [analysisTask?.id, analysisTask?.state]);
+    if ((analysisTask && analysisTask.state !== 'queued' && analysisTask.state !== 'running') || (!analysisTask && !conversationSubmitting)) setAnalysisThinking(false);
+  }, [analysisTask?.id, analysisTask?.state, conversationSubmitting]);
   const submit = async (): Promise<void> => {
     if (readOnly || !message.trim()) return;
     const currentMessage = message;

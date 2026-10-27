@@ -40,6 +40,34 @@ it('does not allow a late generation result to resurrect an unknown task', () =>
   expect(runtime.get('stale-task')?.generationSlots?.[0]).toMatchObject({ state: 'failed', errorCode: 'RESULT_UNKNOWN_AFTER_TIMEOUT' });
 });
 
+it('deletes a task record and prevents late work from being persisted', () => {
+  const runtime = createTaskRuntime();
+  runtime.start(activeTask('running'));
+
+  expect(runtime.remove('stale-task')).toMatchObject({ id: 'stale-task', state: 'running' });
+  expect(runtime.get('stale-task')).toBeUndefined();
+  expect(runtime.updateProgress('stale-task', 'late progress')).toBeUndefined();
+});
+
+it('marks an active task with invalid timestamps unknown', () => {
+  const runtime = createTaskRuntime();
+  runtime.start({ ...activeTask('running'), updatedAt: 'invalid', createdAt: undefined });
+  expect(runtime.repairState('stale-task')).toMatchObject({ state: 'unknown', errorCode: 'TASK_STATE_REPAIRED' });
+});
+
+it('settles a stuck parent from its terminal generation slots', () => {
+  const runtime = createTaskRuntime();
+  runtime.start({ ...activeTask('running'), generationSlots: [{ ...createDesignGenerationSlots(1)[0]!, state: 'completed', assetId: 'asset' }], result: { assetIds: ['asset'] } });
+  expect(runtime.repairState('stale-task', { now: Date.parse('2026-10-27T11:16:00.000Z') })).toMatchObject({ state: 'completed', result: { assetIds: ['asset'] } });
+});
+
+it('settles stuck generation slots attached to a failed task', () => {
+  const runtime = createTaskRuntime();
+  runtime.start({ ...activeTask('running'), generationSlots: createDesignGenerationSlots(1) });
+  runtime.fail('stale-task', 'PROVIDER_REQUEST_FAILED');
+  expect(runtime.repairState('stale-task')).toMatchObject({ state: 'failed', generationSlots: [{ state: 'failed', errorCode: 'TASK_STATE_REPAIRED' }] });
+});
+
 it('keeps unknown batches unknown when late execution settles', async () => {
   const runtime = createTaskRuntime();
   runtime.start({ ...activeTask('running'), generationSlots: createDesignGenerationSlots(1) });

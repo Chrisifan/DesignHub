@@ -1,8 +1,8 @@
 {
   "appName": "Design Hub",
   "taskRepairTitle": "检查并修复",
-  "taskRepairDescription": "检查当前项目库中可能阻塞提交的任务，以及超过 15 分钟无进展的任务。",
-  "taskRepairPolicy": "修复仅解除本地任务阻塞并标记为“结果未知”，不会取消远端请求或自动重试。模型服务可能仍在处理，请确认结果后再决定是否重试。",
+  "taskRepairDescription": "检查可能阻塞后续提交的任务状态异常，包括长时间无进展和状态不一致。",
+  "taskRepairPolicy": "校正异常任务状态或删除异常记录，解除本地阻塞，不会重新发送模型请求。删除仅影响任务记录，保留项目与生成结果；远端请求可能仍在处理。",
   "welcomeTitle": "开始本地创作",
   "welcomeDescription": "无需登录，离线即可进入工作区。",
   "newWorkspace": "新建",
