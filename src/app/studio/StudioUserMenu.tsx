@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 
-import type { Locale } from '../i18n';
+import { getMessages, type Locale } from '../i18n';
 import type { View } from './types';
 import { Icon, t } from './ui';
 
@@ -12,6 +12,7 @@ type StudioUserMenuProps = {
   onNavigate: (view: View) => void;
   onImportProject: () => void;
   importDisabled?: boolean;
+  onOpenTaskRepair?: () => void;
 };
 
 type MenuItem = {
@@ -66,6 +67,7 @@ export const StudioUserMenu = ({
   onNavigate,
   onImportProject,
   importDisabled = false,
+  onOpenTaskRepair,
 }: StudioUserMenuProps) => {
   const [open, setOpen] = useState(false);
   const [menuMounted, setMenuMounted] = useState(false);
@@ -189,6 +191,9 @@ export const StudioUserMenu = ({
                   {item.view === currentView ? <Icon name="check" size={14} /> : null}
                 </button>
               ))}
+              {group.en === 'Manage' && <button type="button" role="menuitem" onClick={() => chooseAction(() => onOpenTaskRepair?.())}>
+                <Icon name="settings" size={16} /><span>{getMessages(locale).taskRepairTitle}</span>
+              </button>}
             </div>
           ))}
           <div className="studio-user-menu__group studio-user-menu__group--actions">

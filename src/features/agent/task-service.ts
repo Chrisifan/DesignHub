@@ -8,6 +8,7 @@ import {
 } from '../tasks/state';
 import type { TaskSource } from '../tasks/state';
 import type { TaskRuntime } from '../tasks/runtime';
+import { inspectTaskHealth, type TaskHealthOptions, type TaskHealthReport } from '../tasks/health';
 import type { Region } from '../canvas/selection';
 import type { DesignScene } from '../canvas/scene';
 import { createScene } from '../canvas/scene';
@@ -237,6 +238,8 @@ const buildToolCandidateScene = (scene: DesignScene, sourceAssetId: string, resu
 
 export type AgentTaskService = {
   getTask: (taskId: string) => TaskRecord | undefined;
+  listTasks: () => TaskRecord[];
+  repairTasks: (taskIds?: readonly string[], options?: TaskHealthOptions) => Promise<TaskHealthReport>;
   submitConversation: (input: ConversationInput) => Promise<TaskRecord>;
   submitDesignGeneration: (input: DesignGenerationInput) => Promise<TaskRecord>;
   retryDesignGenerationSlot: (input: DesignGenerationSlotRetryInput) => Promise<TaskRecord>;
@@ -349,6 +352,10 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
   const pending = new Set<Promise<unknown>>();
   const runtimeAdapter = createTaskRuntimeAdapter({ runtime: options.runtime, controllers, generationControllers });
   const recovery = createTaskRecovery({ runtime: options.runtime });
+  const isTaskActive = (id: string): boolean => {
+    const state = options.runtime.get(id)?.state;
+    return state === 'queued' || state === 'running';
+  };
   const resolveDesignSize = async (
     context: DesignGenerationContext,
     plan: VisualContextPlan,
@@ -659,6 +666,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
             bytes: (input as ImageEditInput).image.size,
           }, controller.signal) : undefined);
         if (!response) throw new Error('IMAGE_CAPABILITY_UNAVAILABLE');
+        if (!isTaskActive(task.id)) return;
         if (task.capability !== 'local-transform' && (response.remoteRequestId || response.supportsRemoteCancellation !== undefined || response.supportsStatusQuery !== undefined)) {
           options.runtime.updateRemoteMetadata(task.id, {
             ...(response.remoteRequestId ? { remoteRequestId: response.remoteRequestId } : {}),
@@ -674,6 +682,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
         if (options.validateImageResult) await options.validateImageResult(input, normalizedImages, controller.signal);
         controller.signal.throwIfAborted();
         const projectDesign = operation === 'edit' && 'projectDesign' in input ? input.projectDesign : undefined;
+        if (!isTaskActive(task.id)) return;
         const projectId = 'projectId' in input ? input.projectId : undefined;
         const outputImages = projectDesign ? normalizedImages.slice(0, 1) : normalizedImages;
         const assetIds = task.source?.kind === 'designer-draft'
@@ -683,6 +692,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
           : (options.persistGeneratedImages && 'projectId' in input
             ? await options.persistGeneratedImages({ projectId: input.projectId, images: outputImages })
             : []);
+        if (!isTaskActive(task.id)) return;
         if (projectDesign) {
           if (!options.persistProjectDesigns || !projectId) throw new Error('PROJECT_DESIGN_PERSISTENCE_UNAVAILABLE');
           await options.persistProjectDesigns({
@@ -866,6 +876,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
               ? prepared.adapter.generateImage({ prompt, ...(task.model ? { model: task.model } : {}), ...(prepared.generationReferenceImages.length ? { referenceImages: prepared.generationReferenceImages } : {}), size, count: 1 }, controller.signal)
               : undefined, controller.signal, options.imageRetryDelayMs ?? 2_000);
           remoteRequestId = response?.remoteRequestId;
+          if (!isTaskActive(task.id)) return;
           const image = response?.images[0];
           if (!response) throw new Error('IMAGE_CAPABILITY_UNAVAILABLE');
           if (!image) throw new Error('IMAGE_RESULT_EMPTY');
@@ -873,12 +884,14 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
             ? await options.normalizeDesignGenerationResult(prepared.context.canvas, image)
             : image;
           controller.signal.throwIfAborted();
+          if (!isTaskActive(task.id)) return;
           failureStage = 'asset-persistence';
           const assetIds = options.persistGeneratedImages
             ? await options.persistGeneratedImages({ projectId: task.source!.id, images: [normalizedImage] })
             : [];
           const assetId = assetIds[0];
           if (!assetId) throw new Error('IMAGE_ASSET_PERSIST_FAILED');
+          if (!isTaskActive(task.id)) return;
           if (options.persistProjectDesigns) {
             failureStage = 'design-persistence';
             await options.persistProjectDesigns({
@@ -1279,5 +1292,17 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
     await options.runtime.flush();
   };
   const getTask = (taskIdValue: string): TaskRecord | undefined => options.runtime.get(taskIdValue);
-  return { getTask, submitConversation, submitDesignGeneration, retryDesignGenerationSlot, submitPortfolioAnalysis, submitImageGeneration, submitDesignerArtworkGeneration, submitImageEdit, detectWatermarks, testConversation, testImageGeneration, retry, cancel, flush };
+  const listTasks = (): TaskRecord[] => options.runtime.list();
+  const repairTasks: AgentTaskService['repairTasks'] = async (taskIds, healthOptions) => {
+    const initialFindings = inspectTaskHealth(options.runtime.list(), healthOptions);
+    const requestedIds = taskIds === undefined ? undefined : [...new Set(taskIds)];
+    const eligibleIds = requestedIds?.filter((taskId) => initialFindings.some((finding) => finding.taskId === taskId && finding.repairable)) ?? [];
+    const repairResult = await recovery.repairStale(eligibleIds, healthOptions);
+    return {
+      findings: inspectTaskHealth(options.runtime.list(), healthOptions),
+      ...repairResult,
+      skippedTaskIds: [...new Set([...(requestedIds?.filter((id) => !eligibleIds.includes(id)) ?? []), ...repairResult.skippedTaskIds])],
+    };
+  };
+  return { getTask, listTasks, repairTasks, submitConversation, submitDesignGeneration, retryDesignGenerationSlot, submitPortfolioAnalysis, submitImageGeneration, submitDesignerArtworkGeneration, submitImageEdit, detectWatermarks, testConversation, testImageGeneration, retry, cancel, flush };
 };

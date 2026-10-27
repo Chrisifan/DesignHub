@@ -3,6 +3,15 @@ import { expect, it, vi } from 'vitest';
 
 import { StudioUserMenu } from './StudioUserMenu';
 
+it('opens task repair from the user menu and closes the menu', () => {
+  const onOpenTaskRepair = vi.fn();
+  render(<StudioUserMenu locale="zh-CN" operatorName="S" currentView="projects" onNavigate={vi.fn()} onImportProject={vi.fn()} onOpenTaskRepair={onOpenTaskRepair} />);
+  fireEvent.click(screen.getByRole('button', { name: '打开用户菜单' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: '检查并修复' }));
+  expect(onOpenTaskRepair).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+});
+
 it('omits redundant home and new-project entries from the user menu', () => {
   render(
     <StudioUserMenu

@@ -20,6 +20,7 @@ import { createKeyringCredentialStore, migrateLegacyCredentials, migrateLegacyPr
 import { createEncryptedFileCredentialStore, migrateCredentialAccounts } from './security/durable-credentials';
 import { registerTaskHandlers } from './ipc/register-task-handlers';
 import { loadTaskState } from './storage/task-store';
+import { inspectTaskHealth } from '../features/tasks/health';
 import { type AgentTaskService } from '../features/agent/task-service';
 import { generatedImageBytes } from './generated-image-bytes';
 import { appendImageResponseLog } from './image-generation-log';
@@ -319,6 +320,16 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     getTrustedUrl: () => activeTrustedUrl,
     getLibrary: () => activeProjectLibraryHandle,
     loadTasks: loadTaskState,
+    repairTasks: async (workspace, taskIds) => {
+      // Inspection must not initialize startup recovery or write a read-only library.
+      if (taskIds === undefined && !taskServicePromise) return {
+        findings: inspectTaskHealth(await loadTaskState(workspace, workspace.library.libraryId)),
+        repairedTaskIds: [], skippedTaskIds: [],
+      };
+      const service = await getAgentTaskService();
+      if (workspace !== activeProjectLibraryHandle) throw new Error('PROJECT_LIBRARY_NOT_OPEN');
+      return service.repairTasks(taskIds);
+    },
   });
   registerPortfolioHandlers({
     ipc: ipcMain,

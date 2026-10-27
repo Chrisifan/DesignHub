@@ -5,6 +5,7 @@ import type { DesignerLibraryState } from '../features/designers/persistence';
 import type { AssetImportInput, AssetReadInput, AssetStoreInput } from '../features/assets/asset-store';
 import type { AssetImportResult, ManagedAsset } from '../features/assets/import-assets';
 import type { TaskRecord } from '../features/tasks/state';
+import type { TaskHealthReport } from '../features/tasks/health';
 import type { TaskSource } from '../features/tasks/state';
 import type { ConversationImageAttachment, ConversationTestResult, DesignerArtworkGenerationInput, DesignGenerationInput, DesignGenerationSlotRetryInput, ImageEditSubmissionInput, ImageGenerationInput, ImageGenerationTestResult } from '../features/agent/task-service';
 import type { WorkspaceSettings } from '../features/workspace/settings';
@@ -123,6 +124,7 @@ export type DesktopApi = {
   loadProviderConnectionStatuses?: () => Promise<ProviderConnectionStatusMap | null>;
   saveProviderConnectionStatuses?: (statuses: ProviderConnectionStatusMap) => Promise<boolean>;
   listTasks?: (libraryId: string) => Promise<TaskRecord[] | null>;
+  repairTasks?: (libraryId: string, repairTaskIds?: string[]) => Promise<TaskHealthReport | null>;
   submitConversation?: (input: ConversationTaskInput) => Promise<TaskRecord | null>;
   submitDesignGeneration?: (input: DesignGenerationInput & { libraryId: string }) => Promise<TaskRecord | null>;
   retryDesignGenerationSlot?: (input: DesignGenerationSlotRetryInput) => Promise<TaskRecord | null>;

@@ -121,6 +121,27 @@
 .studio-user-menu__group button span:nth-child(2) { flex: 1; }
 .studio-user-menu__group button:disabled { opacity: .38; }
 
+.task-repair { display: flex; flex-direction: column; gap: 16px; }
+.task-repair p { margin: 0; line-height: 1.6; }
+.task-repair__intro, .task-repair__finding-content p, .task-repair__empty p { color: var(--on-surface-variant); font-size: 12px; }
+.task-repair__policy { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--outline-variant); border-radius: var(--radius-ui); background: var(--surface-container); font-size: 12px; }
+.task-repair__policy > .ui-icon { margin-top: 2px; color: var(--primary); }
+.task-repair__summary { font-size: 12px; font-weight: 650; }
+.task-repair__findings { display: flex; flex-direction: column; list-style: none; margin: 0; padding: 0; }
+.task-repair__finding { display: flex; align-items: flex-start; gap: 12px; padding: 14px 0; border-top: 1px solid var(--outline-variant); }
+.task-repair__finding > input { margin: 3px 0 0; accent-color: var(--primary); }
+.task-repair__finding > .ui-icon { margin-top: 3px; color: var(--on-surface-variant); }
+.task-repair__finding-content { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 5px; }
+.task-repair__finding-content > span, .task-repair__finding-content > code { font-size: 11px; }
+.task-repair__finding-content code { overflow-wrap: anywhere; }
+.task-repair__finding-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+.task-repair__task-id { color: var(--on-surface-variant); }
+.task-repair__error { color: var(--error); font-size: 12px; }
+.task-repair__success { color: var(--primary); font-size: 12px; }
+.task-repair__empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 24px 12px; text-align: center; }
+.task-repair__empty > .ui-icon { color: var(--primary); }
+.task-repair__empty h3 { margin: 0; font-size: 15px; }
+
 .studio-home button:focus-visible,
 .studio-user-menu button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 

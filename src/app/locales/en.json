@@ -1,5 +1,8 @@
 {
   "appName": "Design Hub",
+  "taskRepairTitle": "Check and repair",
+  "taskRepairDescription": "Check this project library for tasks that may block submissions or have made no progress for over 15 minutes.",
+  "taskRepairPolicy": "Repair releases local task blockers and marks results as unknown. It does not cancel remote requests or retry them automatically. The provider may still be processing; check the result before retrying.",
   "welcomeTitle": "Start creating locally",
   "welcomeDescription": "Enter your workspace offline without signing in.",
   "newWorkspace": "New",

@@ -8,6 +8,7 @@ import { PageToolbarHost, PageToolbarProvider } from './PageToolbar';
 import { ProjectCanvas } from './ProjectCanvas';
 import { StudioHome } from './StudioHome';
 import { StudioUserMenu } from './StudioUserMenu';
+import { TaskRepairDialog } from './TaskRepairDialog';
 import { buildAssetCanvasAction, type AssetCanvasActionMode } from './asset-canvas-action';
 import { createAutomaticProjectName } from './auto-project-name';
 import { localize, type PersonaProfile } from './personas';
@@ -139,6 +140,7 @@ export const Studio = ({
   const [filter, setFilter] = useState<'all' | 'category'>('all');
   const [selected, setSelected] = useState<Project | null>(null);
   const [connectionsDialogOpen, setConnectionsDialogOpen] = useState(false);
+  const [taskRepairOpen, setTaskRepairOpen] = useState(false);
   const [providerRefreshKey, setProviderRefreshKey] = useState(0);
   const [lastProjectId, setLastProjectId] = useState<string>();
   const [focusDesignId, setFocusDesignId] = useState<string>();
@@ -829,6 +831,7 @@ export const Studio = ({
             onNavigate={navigate}
             onImportProject={() => { void importProjectPackage(); }}
             importDisabled={workspace?.openMode !== 'writable'}
+            onOpenTaskRepair={() => setTaskRepairOpen(true)}
           />
         )}
       />
@@ -983,6 +986,15 @@ export const Studio = ({
           />
         </div>
       )}
+      {taskRepairOpen && <TaskRepairDialog
+        key={workspace?.libraryId ?? 'no-library'}
+        locale={locale}
+        libraryId={workspace?.libraryId}
+        readOnly={workspace?.openMode !== 'writable'}
+        repairTasks={getDesktopApi().repairTasks}
+        onClose={() => setTaskRepairOpen(false)}
+        onViewTasks={() => { setTaskRepairOpen(false); navigate('tasks'); }}
+      />}
       <Drawer
         open={newProjectDrawerOpen}
         title={t(locale, '新建项目', 'New project')}

@@ -15,6 +15,7 @@ import {
 import type { TaskCandidate, ToolCandidate } from './state';
 import type { VisualContextPlan } from '../agent/visual-context';
 import type { DesignGenerationContext } from '../agent/context';
+import { isStaleActiveTask, type TaskHealthOptions } from './health';
 
 export type TaskResult = { sceneAssetId?: string; assetIds?: string[]; text?: string; imageCount?: number; cost?: number | null; candidate?: TaskCandidate; candidates?: TaskCandidate[]; toolCandidate?: ToolCandidate };
 
@@ -40,6 +41,7 @@ export type TaskRuntime = {
   settleGenerationBatch: (taskId: string) => Promise<TaskRecord>;
   retry: (taskId: string) => TaskRecord | undefined;
   markUnknown: (taskId: string, errorCode?: string) => TaskRecord | undefined;
+  markStaleUnknown: (taskId: string, options?: TaskHealthOptions) => TaskRecord | undefined;
   flush: () => Promise<void>;
 };
 
@@ -92,7 +94,7 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
   const schedulePersistence = (): void => {
     if (!options.persist) return;
     const next = snapshot();
-    persistence = persistence.then(() => options.persist!(next));
+    persistence = persistence.catch(() => undefined).then(() => options.persist!(next));
   };
   const scheduleProgressPersistence = (): void => {
     if (!options.persist || progressTimer) return;
@@ -212,7 +214,7 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
   };
   const updateGenerationSlot: TaskRuntime['updateGenerationSlot'] = (taskId, slotId, patch, candidate) => {
     const task = tasks.get(taskId);
-    if (!task?.generationSlots) return undefined;
+    if (!task?.generationSlots || task.state === 'unknown' || task.state === 'failed' || task.state === 'cancelled' || task.state === 'completed') return task ? structuredClone(task) : undefined;
     const current = task.generationSlots.find((slot) => slot.id === slotId);
     if (!current) return undefined;
     const generationSlots = task.generationSlots.map((slot) => slot.id === slotId ? { ...slot, ...patch } : slot);
@@ -256,6 +258,7 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
   const settleGenerationBatch: TaskRuntime['settleGenerationBatch'] = async (taskId) => {
     const task = tasks.get(taskId);
     if (!task?.generationSlots) throw new Error('GENERATION_SLOTS_REQUIRED');
+    if (task.state === 'unknown') return structuredClone(task);
     if (task.generationSlots.some((slot) => slot.state === 'queued' || slot.state === 'running')) throw new Error('GENERATION_BATCH_ACTIVE');
     const hasSuccess = task.generationSlots.some((slot) => slot.state === 'completed');
     const state = hasSuccess ? 'completed' : task.cancelRequested ? 'cancelled' : 'failed';
@@ -296,6 +299,11 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
     schedulePersistence();
     return structuredClone(unknown);
   };
+  const markStaleUnknown: TaskRuntime['markStaleUnknown'] = (taskId, options = {}) => {
+    const task = tasks.get(taskId);
+    if (!task || !isStaleActiveTask(task, options)) return task ? structuredClone(task) : undefined;
+    return markUnknown(taskId, 'RESULT_UNKNOWN_AFTER_TIMEOUT');
+  };
   const flush = async (): Promise<void> => {
     if (progressTimer) {
       clearTimeout(progressTimer);
@@ -307,5 +315,5 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
     }
     await persistence;
   };
-  return { get, list, start, run, cancel, complete, fail, updateProgress, updateRemoteMetadata, updateVisualContextPlan, updateDesignContext, updateGenerationSlot, retryGenerationSlot, settleGenerationBatch, retry, markUnknown, flush };
+  return { get, list, start, run, cancel, complete, fail, updateProgress, updateRemoteMetadata, updateVisualContextPlan, updateDesignContext, updateGenerationSlot, retryGenerationSlot, settleGenerationBatch, retry, markUnknown, markStaleUnknown, flush };
 };

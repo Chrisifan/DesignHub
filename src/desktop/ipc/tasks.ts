@@ -1,7 +1,9 @@
 import { isPortfolioAnalysisDiagnostic, isSafeProviderCode, taskRecordKeys, type TaskRecord } from '../../features/tasks/state';
 import type { ProjectLibraryHandle } from '../../features/project-library/open-project-library';
 import { isTrustedProjectLibraryRequest } from './workspace';
+import type { TaskHealthReport } from '../../features/tasks/health';
 export const taskListChannel = 'task:list';
+export const repairTasksChannel = 'task:repair';
 export const taskSaveChannel = 'task:save';
 
 type TaskSender = { mainFrame: { url: string }; getURL: () => string };
@@ -46,6 +48,21 @@ export const listTasksHandler = (
   const workspace = getLibrary();
   if (!workspace || workspace.library.libraryId !== libraryId) return null;
   return load(workspace, libraryId);
+};
+export const repairTasksHandler = (
+  window: TaskWindow,
+  trustedUrl: string,
+  getLibrary: () => ProjectLibraryHandle | null,
+  repair: (workspace: ProjectLibraryHandle, taskIds?: string[]) => Promise<TaskHealthReport>,
+) => async (event: TaskRequest, input: unknown): Promise<TaskHealthReport | null> => {
+  if (!isTrustedProjectLibraryRequest(event, window, trustedUrl) || typeof input !== 'object' || input === null) return null;
+  const value = input as Record<string, unknown>;
+  if (Object.keys(value).some((key) => key !== 'libraryId' && key !== 'repairTaskIds')) return null;
+  if (!isWorkspaceId(value.libraryId) || (value.repairTaskIds !== undefined && (!Array.isArray(value.repairTaskIds) || value.repairTaskIds.length > 500 || value.repairTaskIds.some((id) => !isWorkspaceId(id))))) return null;
+  const workspace = getLibrary();
+  if (!workspace || workspace.library.libraryId !== value.libraryId) return null;
+  if (value.repairTaskIds !== undefined && workspace.library.openMode !== 'writable') return null;
+  return repair(workspace, value.repairTaskIds === undefined ? undefined : [...new Set(value.repairTaskIds as string[])]);
 };
 export const saveTasksHandler = (
   window: TaskWindow,

@@ -40,6 +40,14 @@ const navigateFromUserMenu = (label: string): void => {
   fireEvent.click(screen.getByRole('menuitem', { name: label }));
 };
 
+it('opens the repair dialog from the top-right menu without leaving the current page', async () => {
+  enter();
+  navigateFromUserMenu('检查并修复');
+  const dialog = await screen.findByRole('dialog', { name: '检查并修复' });
+  expect(within(dialog).getByRole('alert')).toHaveTextContent('请先打开项目库');
+  expect(screen.getByRole('heading', { name: '欢迎使用 Design Hub' })).toBeInTheDocument();
+});
+
 it('opens model connection settings as a dialog without leaving the current page', () => {
   enter();
   expect(screen.queryByRole('navigation', { name: '主导航' })).not.toBeInTheDocument();

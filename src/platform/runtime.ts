@@ -35,6 +35,7 @@ const unavailableDesktopApi: DesktopApi = {
   loadProviderConnectionStatuses: async () => null,
   saveProviderConnectionStatuses: async () => false,
   listTasks: async () => null,
+  repairTasks: async () => null,
   submitConversation: async () => null,
   submitDesignGeneration: async () => null,
   retryDesignGenerationSlot: async () => null,

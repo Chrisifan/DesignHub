@@ -5,7 +5,7 @@ import type { DesktopApi } from '../platform/contracts';
 import { credentialDeleteChannel, credentialStatusChannel, credentialStoreChannel } from './ipc/credentials';
 import { designerArtworkReadChannel, designerLoadChannel, designerSaveChannel } from './ipc/designers';
 import { assetImportChannel, assetListChannel, assetReadChannel } from './ipc/assets';
-import { taskListChannel } from './ipc/tasks';
+import { repairTasksChannel, taskListChannel } from './ipc/tasks';
 import { conversationSubmitChannel, conversationTestChannel, designGenerationSlotRetryChannel, designGenerationSubmitChannel, designerArtworkGenerationSubmitChannel, imageEditSubmitChannel, imageGenerationSubmitChannel, imageGenerationTestChannel, taskCancelChannel, taskRetryChannel, watermarkDetectionChannel } from './ipc/agent';
 import { portfolioDiscardChannel, portfolioInspectChannel, portfolioSelectChannel } from './ipc/portfolio';
 import { exportProjectDesignChannel } from './ipc/export';
@@ -61,6 +61,7 @@ const api: DesktopApi = {
   loadProviderConnectionStatuses: () => ipcRenderer.invoke(providerStatusLoadChannel),
   saveProviderConnectionStatuses: (statuses) => ipcRenderer.invoke(providerStatusSaveChannel, statuses),
   listTasks: (libraryId) => ipcRenderer.invoke(taskListChannel, libraryId),
+  repairTasks: (libraryId, repairTaskIds) => ipcRenderer.invoke(repairTasksChannel, { libraryId, repairTaskIds }),
   submitConversation: (input) => ipcRenderer.invoke(conversationSubmitChannel, input),
   submitDesignGeneration: (input) => ipcRenderer.invoke(designGenerationSubmitChannel, input),
   retryDesignGenerationSlot: (input) => ipcRenderer.invoke(designGenerationSlotRetryChannel, input),
