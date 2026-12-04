@@ -218,7 +218,7 @@ export const App = () => {
     : startupProgress >= 100 ? copy.splashReadyLabel : copy.splashProgressLabel;
 
   return (
-    <main ref={appShellRef} className="app-shell" aria-label={copy.appName} data-theme={theme}>
+    <main ref={appShellRef} className={entered ? 'app-shell' : 'app-shell app-shell--startup'} aria-label={copy.appName} data-theme={theme}>
       <UpdatePreparationBoundary locale={locale} />
       <AppUpdateNotice locale={locale} />
       {entered && <PsdExportPanel locale={locale} libraryId={library.libraryId} />}

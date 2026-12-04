@@ -54,6 +54,29 @@ pnpm updates:signing
 
 测试模式跳过 Apple 公证及正式 Gatekeeper 发布检查，但仍验证包的代码签名、预期签名证书和架构；不允许 ad-hoc 身份 `-`。本机自签名方案仍需在你的系统上验证实际 Squirrel 安装行为，不能据此宣称可对其他 Mac 正常分发。若原生更新器拒绝测试身份，请使用 Developer ID；不要关闭系统安全机制来伪造验收通过。
 
+## GitHub Actions 生成 Windows 测试安装包
+
+将代码和 `.github/workflows/windows-test-build.yml` 提交并推送到 GitHub。手动工作流入口需要该文件存在于默认分支。在仓库 **Actions → Windows test installer → Run workflow** 中填写：
+
+- `version`：第一次 `0.1.0`，第二次 `0.1.1`。
+- `update_base_url`：本机验证保留 `http://127.0.0.1:18765/`；使用自己的服务器则填写直接返回文件的 HTTPS 根地址。两次构建必须一致。
+
+无需 GitHub Secrets、签名证书或 `release` Environment。该工作流只生成独立的 DesignHubTest 测试版，不能替代正式签名发布。
+
+构建完成后，在该次运行的 **Artifacts** 下载 `DesignHubTest-windows-x64-<版本>` 并解压，目录内包含：
+
+```text
+test/win32/x64/latest.json
+test/win32/x64/releases/<版本>/DesignHubTest-<版本> Setup.exe
+test/win32/x64/releases/<版本>/designhub_test-<版本>-full.nupkg
+test/win32/x64/releases/<版本>/RELEASES
+test/win32/x64/releases/<版本>/SHA256SUMS
+```
+
+先用 `0.1.0` 的 Setup 安装；再下载 `0.1.1` 的 Artifact，将里面的 `test/` 合并到 Windows 仓库的 `out/updates/` 下。在同一 Windows 电脑运行 `pnpm updates:setup`（测试通道、相同地址、x64），再运行 `pnpm updates:serve`。保持服务开启，回到已安装的 `0.1.0` 检查并安装更新。仅下载 GitHub Artifact 不会自动提供更新服务；loopback 地址指向运行应用的 Windows 电脑，不是 GitHub runner 或你的 Mac。
+
+若选择服务器地址，则先上传版本目录，再更新清单，不需要本机运行服务。Artifact 只是下载文件，工作流不会发布 GitHub Release 或上传自有服务器。正式签名三平台发布继续使用 `release-check`。
+
 ## 通道隔离
 
 | 项目 | 本机测试 test | 正式 stable |

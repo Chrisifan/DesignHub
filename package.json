@@ -3,9 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "description": "Offline-first DesignHub desktop shell.",
+  "author": "DesignHub",
   "packageManager": "pnpm@10.23.0",
   "type": "module",
   "main": ".vite/build/main.cjs",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3",
+      "electron",
+      "electron-winstaller",
+      "sharp"
+    ]
+  },
   "scripts": {
     "start": "electron-forge start",
     "package": "electron-forge package",
