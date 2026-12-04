@@ -647,7 +647,7 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
             { type: 'input_text', text: request.prompt },
           ],
         }],
-        tools: [{ type: 'image_generation', ...(request.size ? { size: request.size } : {}) }],
+        tools: [{ type: 'image_generation', ...(request.size ? { size: request.size } : {}), ...(request.requiresTransparency ? { background: 'transparent', output_format: 'png' } : {}) }],
         tool_choice: { type: 'image_generation' },
       }, signal, true, { capability: 'image-generation', ...(model ? { model } : {}) });
       const images = responsesImages(payload);
@@ -695,7 +695,7 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
             { type: 'input_text', text: editInstruction(request) },
           ],
         }],
-        tools: [{ type: 'image_generation', ...(request.size ? { size: request.size } : {}) }],
+        tools: [{ type: 'image_generation', ...(request.size ? { size: request.size } : {}), ...(request.requiresTransparency ? { background: 'transparent', output_format: 'png' } : {}) }],
         tool_choice: { type: 'image_generation' },
       }, signal, false, { capability: 'image-editing', ...(model ? { model } : {}) });
       const images = responsesImages(payload);
@@ -704,6 +704,7 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     }
     const form = new FormData();
     form.append('prompt', editInstruction(request));
+    if (request.requiresTransparency) { form.append('background', 'transparent'); form.append('output_format', 'png'); }
     appendImages(form, [request.image, ...(request.referenceImages ?? [])]);
     if (request.mask) form.append('mask', request.mask);
     if (request.tool) form.append('tool', request.tool);

@@ -2,6 +2,8 @@
 
 Date: 2026-10-14. Status: canonical V1 specification.
 
+Update 2026-12-03: the manual-only update boundary below is superseded by [ADR 0030](../../adr/0030-self-hosted-client-updates.md). Other V1 boundaries remain in force.
+
 This specification replaces the 2026-09-08 multi-document baseline. The current project-level image canvas is the only V1 architecture. See [ADR 0029](../../adr/0029-project-canvas-v1-baseline.md).
 
 ## Product scope

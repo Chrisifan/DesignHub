@@ -1,0 +1,48 @@
+/* OneLoop dialog, menu and form treatment on DesignHub's existing controls. */
+.ui-button { min-height: 32px; padding-inline: 10px; border-radius: 8px; font-size: 13px; font-weight: 500; box-shadow: none; }
+.ui-button--primary { background: var(--primary); border-color: transparent; color: var(--on-primary); }
+.ui-button--primary:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 90%, transparent); }
+.ui-button--secondary { background: var(--loop-muted); border-color: transparent; }
+.ui-button--secondary:hover:not(:disabled), .ui-button--ghost:hover:not(:disabled) { background: var(--loop-hover); border-color: transparent; }
+.ui-button--ai, .studio-frame .ui-button--ai { border-color: var(--loop-border); background: color-mix(in srgb, var(--loop-text) 8%, transparent); color: var(--loop-text); box-shadow: none; }
+.ui-button--ai:hover:not(:disabled) { background: color-mix(in srgb, var(--loop-text) 14%, transparent); }
+.ui-button:disabled { opacity: .45; }
+.icon-button { border-radius: 8px; }
+.icon-button:hover:not(:disabled) { background: var(--loop-hover); }
+.ui-field :is(input:not([type='checkbox']):not([type='radio']), textarea, select), .ui-input, .ui-select__trigger { border-color: var(--loop-control-border); border-radius: 8px; background: transparent; color: var(--loop-text); font-family: inherit; font-size: 13px; }
+.ui-field :is(input:not([type='checkbox']):not([type='radio']), select), .ui-input, .ui-select__trigger { min-height: 32px; }
+.ui-menu-surface, .ui-select__menu, .project-canvas-menu__popover { border: 1px solid var(--loop-border-subtle); border-radius: 8px; background: var(--loop-raised); color: var(--loop-text); box-shadow: 0 8px 24px rgb(15 17 21 / 14%); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.ui-select__menu > button, .studio-user-menu__item { min-height: 32px; border-radius: 4px; font-size: 13px; }
+.ui-select__menu > button:is(:hover, .is-active), .studio-user-menu__item:hover { background: var(--loop-hover); }
+.ui-select__menu > button.is-selected { background: var(--loop-selected); }
+.ui-dialog {
+  width: min(520px, calc(100vw - 36px)); max-height: calc(100dvh - 36px);
+  border: 1px solid var(--loop-border); border-radius: 10px;
+  background: var(--loop-muted); color: var(--loop-text); box-shadow: var(--shadow-overlay);
+  animation: oneloop-dialog-in 120ms ease-out;
+}
+.ui-dialog--wide { width: min(720px, calc(100vw - 36px)); }
+.ui-dialog:focus { outline: none; }
+.ui-dialog::backdrop, .ui-drawer__backdrop { background: rgb(0 0 0 / 24%); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.ui-drawer-root { padding: 18px; }
+.ui-dialog--drawer { width: auto; inline-size: min(640px, calc(100vw - 36px)); max-block-size: calc(100dvh - 36px); }
+.ui-dialog--drawer.ui-drawer--compact { inline-size: min(520px, calc(100vw - 36px)); }
+.ui-dialog--drawer.ui-drawer--wide { inline-size: min(960px, calc(100vw - 56px)); border-color: var(--loop-border-subtle); border-radius: 14px; background: var(--loop-raised); }
+.ui-dialog .dialog-heading, .ui-dialog .ui-drawer__heading { flex: none; gap: 15px; padding: 22px 22px 15px; border-bottom: 0; background: transparent; }
+.ui-dialog :is(.dialog-heading, .ui-drawer__heading) h2 { margin: 0; font-family: inherit; font-size: 18px; font-weight: 600; line-height: 26px; }
+.ui-dialog :is(.dialog-heading, .ui-drawer__heading) .icon-button { width: 24px; height: 24px; border-radius: 5px; color: var(--loop-secondary); }
+.ui-dialog .dialog-content { padding: 0 22px 22px; }
+.ui-dialog .dialog-footer, .ui-dialog .ui-drawer__footer { padding: 15px 22px 22px; border-top: 0; background: transparent; }
+.ui-dialog .dialog-content .dialog-actions { position: static; margin: 22px 0 0; padding: 0; border: 0; background: transparent; }
+.ui-dialog--drawer.provider-connection-dialog {
+  inline-size: min(960px, calc(100vw - 56px)); block-size: min(640px, calc(100dvh - 56px));
+  border: 1px solid var(--loop-border-subtle); border-radius: 14px; background: var(--loop-raised);
+}
+.provider-connection-dialog .ui-drawer__heading { padding: 22px 24px 16px; }
+.provider-connection-dialog .ui-drawer__heading h2 { font-size: 16px; line-height: 24px; font-weight: 500; }
+.provider-connection-dialog .connection-dialog-content { padding: 0 24px 24px; }
+.provider-connection-dialog .connection-profile-switcher { background: var(--loop-sidebar); border-color: var(--loop-border-subtle); }
+.provider-connection-dialog .connection-profile-switcher__button.is-selected { background: var(--loop-selected); }
+@keyframes oneloop-dialog-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) { .ui-dialog { animation: none; } }
+@media (prefers-reduced-transparency: reduce) { .ui-dialog::backdrop, .ui-drawer__backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; } }

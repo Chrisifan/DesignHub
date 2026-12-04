@@ -1,12 +1,16 @@
+import { readDefaultImageCount, saveDefaultImageCount } from './drawing-preferences';
+import type { DrawingImageCount } from '../../features/agent/drawing-count';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { getMessages, type Locale } from '../i18n';
-import { WindowBar } from '../shell/WindowBar';
+import { type Locale } from '../i18n';
 import { LibraryPages } from './LibraryPages';
 import { NewProjectForm } from './NewDesignPage';
 import { Drawer } from './Drawer';
 import { PageToolbarHost, PageToolbarProvider } from './PageToolbar';
 import { ProjectCanvas } from './ProjectCanvas';
 import { StudioHome } from './StudioHome';
+import { StudioSidebar } from './StudioSidebar';
+import { ProjectDirectory } from './ProjectDirectory';
+import { readPaneWidth, savePaneWidth } from './use-pane-resize';
 import { StudioUserMenu } from './StudioUserMenu';
 import { TaskRepairDialog } from './TaskRepairDialog';
 import { buildAssetCanvasAction, type AssetCanvasActionMode } from './asset-canvas-action';
@@ -32,7 +36,6 @@ import { selectConfiguredConnection } from '../../features/providers/connection'
 import { getProviderProfileStatus } from '../../features/providers/status';
 import type { ProviderConfigMap } from '../../features/providers/config';
 import { rasterizeMask } from '../../features/image-tools/mask-rasterizer';
-import { buildSearchIndex, searchIndex } from '../../features/library/indexer';
 import { taskSubmissionErrorMessage } from './task-errors';
 import '../styles/studio.css';
 
@@ -129,6 +132,8 @@ export const Studio = ({
   initialDesignerOptions = emptyDesignerOptions,
   initialAssets = emptyAssets,
 }: StudioProps) => {
+  const [defaultImageCount, setDefaultImageCount] = useState<DrawingImageCount>(readDefaultImageCount);
+  const changeDefaultImageCount = (count: DrawingImageCount) => { setDefaultImageCount(count); saveDefaultImageCount(count); };
   const [view, setView] = useState<View>('projects');
   const [surface, setSurface] = useState<StudioSurface>('projects');
   const [transitionDirection, setTransitionDirection] = useState<'forward' | 'backward'>('forward');
@@ -136,13 +141,37 @@ export const Studio = ({
   const [projectsLoadFailed, setProjectsLoadFailed] = useState(false);
   const [projectsReloadKey, setProjectsReloadKey] = useState(0);
   const [, setHomeCreationBusy] = useState(false);
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<'all' | 'category'>('all');
   const [selected, setSelected] = useState<Project | null>(null);
+  const [lastProjectId, setLastProjectId] = useState<string>();
+  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [navigationHistory, setNavigationHistory] = useState<{ entries: Array<{ view: View; projectId?: string; contextProjectId?: string; directory: boolean }>; index: number }>({ entries: [{ view: 'projects', directory: false }], index: 0 });
+  useEffect(() => {
+    const next = { view, ...(selected ? { projectId: selected.id } : {}), contextProjectId: selected?.id ?? lastProjectId, directory: directoryOpen };
+    setNavigationHistory((current) => {
+      const active = current.entries[current.index]!;
+      if (active.view === next.view && active.projectId === next.projectId && active.contextProjectId === next.contextProjectId && active.directory === next.directory) return current;
+      return { entries: [...current.entries.slice(0, current.index + 1), next], index: current.index + 1 };
+    });
+  }, [view, selected?.id, lastProjectId, directoryOpen]);
+  const moveNavigation = (step: -1 | 1): void => {
+    const index = navigationHistory.index + step;
+    const target = navigationHistory.entries[index];
+    if (!target) return;
+    const project = target.projectId ? projects.find((entry) => entry.id === target.projectId) : undefined;
+    if (target.projectId && !project) return;
+    setNavigationHistory((current) => ({ ...current, index }));
+    setTransitionDirection(step < 0 ? 'backward' : 'forward');
+    setView(target.view); setSurface(target.view); setSelected(project ?? null); setDirectoryOpen(target.directory);
+    setLastProjectId(target.contextProjectId);
+  };
+  const [homeSidebarCollapsed, setHomeSidebarCollapsed] = useState(() => { try { return localStorage.getItem('designhub.sidebar.collapsed') === 'true'; } catch { return false; } });
+  const [projectSidebarCollapsed, setProjectSidebarCollapsed] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(() => readPaneWidth('designhub.sidebar.width', 232, 200, 360));
+  useEffect(() => { setProjectSidebarCollapsed(true); }, [selected?.id]);
+  const sidebarCollapsed = selected ? projectSidebarCollapsed : homeSidebarCollapsed;
   const [connectionsDialogOpen, setConnectionsDialogOpen] = useState(false);
   const [taskRepairOpen, setTaskRepairOpen] = useState(false);
   const [providerRefreshKey, setProviderRefreshKey] = useState(0);
-  const [lastProjectId, setLastProjectId] = useState<string>();
   const [focusDesignId, setFocusDesignId] = useState<string>();
   const assetActionInFlightRef = useRef(false);
   const [notice, setNotice] = useState('');
@@ -207,6 +236,8 @@ export const Studio = ({
       }).catch(() => { if (!cancelled) { setProjects([]); setProjectsLoadFailed(true); } });
     }
     setSelected(null);
+    setDirectoryOpen(false);
+    setNavigationHistory({ entries: [{ view: 'projects', directory: false }], index: 0 });
     setLastProjectId(undefined);
     setFocusDesignId(undefined);
     setNewProjectDrawerOpen(false);
@@ -296,6 +327,7 @@ export const Studio = ({
   };
   const navigate = (next: View) => {
     if (selected) setLastProjectId(selected.id);
+    if (next !== 'connections') setDirectoryOpen(false);
     if (next === 'designers') {
       const currentIndex = viewOrder.indexOf(view);
       const nextIndex = viewOrder.indexOf(next);
@@ -421,38 +453,8 @@ export const Studio = ({
   const nativeControlSide = navigator.userAgent.includes('Mac')
     ? 'left'
     : 'right';
-  const searchRecords = projects.map((project) => {
-    return {
-      libraryId: project.libraryId ?? 'preview',
-      projectId: project.id,
-      title: `${project.name} ${project.enName}`,
-      brief: `${project.description} ${project.enDescription}`,
-      size: `${project.designs?.length ?? 0} designs`,
-      tags: [...project.designers, ...(project.category ? [project.category] : [])],
-      updatedAt: undefined,
-      contributorIds: [...new Set([
-        ...(project.activeDesignerVersionId ? [project.activeDesignerVersionId] : []),
-        ...(project.contributorDesignerVersionIds ?? []),
-      ])],
-    };
-  });
-  const indexedProjects = buildSearchIndex(searchRecords);
-  const [persistedSearchIds, setPersistedSearchIds] = useState<string[] | null>(null);
-  useEffect(() => {
-    if (!workspace?.libraryId || projects.length === 0) {
-      setPersistedSearchIds(null);
-      return undefined;
-    }
-    let cancelled = false;
-    const rebuilt = getDesktopApi().rebuildSearchIndex?.(workspace.libraryId, searchRecords) ?? Promise.resolve(true);
-    void rebuilt.then(() => getDesktopApi().searchProjects?.({ libraryId: workspace.libraryId, query }) ?? null).then((results) => {
-      if (!cancelled && results) setPersistedSearchIds(results.map((item) => item.projectId));
-    }).catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [projects, query, workspace?.libraryId]);
-  const visibleProjectIds = new Set((persistedSearchIds ?? searchIndex(indexedProjects, { libraryId: workspace?.libraryId ?? 'preview', query }).map((item) => item.projectId)));
-  const visibleProjects = projects.filter((project) => visibleProjectIds.has(project.id));
   const openProject = (project: Project) => {
+    setDirectoryOpen(false);
     setSelected(project);
     setTransitionDirection('forward');
     setSurface('projects');
@@ -460,8 +462,8 @@ export const Studio = ({
   };
   const createProjectFromHome = async (request: HomeConversationRequest, submitConversation = true): Promise<boolean> => {
     if (!workspace || workspace.openMode !== 'writable') return false;
-    if (submitConversation && !conversationConnectionId) {
-      notify(t(locale, '请先配置对话模型连接。', 'Configure a conversation model connection first.'));
+    if (submitConversation && !imageConnectionId) {
+      notify(t(locale, '请先配置生图模型连接。', 'Configure an image model connection first.'));
       return false;
     }
     setHomeCreationBusy(true);
@@ -509,11 +511,12 @@ export const Studio = ({
         updatedAt: new Date().toISOString(),
       };
       setProjects((current) => [project, ...current]);
+      setDirectoryOpen(false);
       setSelected(project);
       setTransitionDirection('forward');
       setView('projects');
       setSurface('projects');
-      if (submitConversation) void submitProjectConversation(project, request.message, request.attachments);
+      if (submitConversation) void submitProjectConversation(project, request.message, request.attachments, { defaultImageCount: request.defaultImageCount ?? defaultImageCount });
       else setHomeCreationBusy(false);
       return true;
     } catch {
@@ -586,10 +589,10 @@ export const Studio = ({
       setNewProjectDrawerOpen(false);
       setTransitionDirection('forward');
       setSurface('projects');
+      setDirectoryOpen(false);
       setSelected(project);
       setView('projects');
-      setQuery('');
-      setFilter('all');
+
       if (submittedCover?.previewUrl) URL.revokeObjectURL(submittedCover.previewUrl);
       setDraft({ name: '', goal: '', brief: '', personaId: '', size: '1080 × 1440', mode: 'manual' });
       notify(coverSaveFailed
@@ -619,10 +622,10 @@ export const Studio = ({
     setNewProjectDrawerOpen(false);
     setTransitionDirection('forward');
     setSurface('projects');
+    setDirectoryOpen(false);
     setSelected(project);
     setView('projects');
-    setQuery('');
-    setFilter('all');
+
     setDraft({
       name: '',
       goal: '',
@@ -639,21 +642,23 @@ export const Studio = ({
       ),
     );
   };
-  const submitProjectConversation = async (project: Project, message: string, attachments: import('../../features/agent/task-service').ConversationImageAttachment[] = [], context: { analysisThreadId?: string; conversationParentTaskId?: string; referencedAssetIds?: string[] } = {}): Promise<import('../../features/tasks/state').TaskRecord | null> => {
+  const submitProjectConversation = async (project: Project, message: string, attachments: import('../../features/agent/task-service').ConversationImageAttachment[] = [], context: { analysisThreadId?: string; conversationParentTaskId?: string; referencedAssetIds?: string[]; defaultImageCount?: DrawingImageCount } = {}): Promise<import('../../features/tasks/state').TaskRecord | null> => {
     if (!workspace || workspace.openMode !== 'writable' || !project.libraryId) {
       notify(t(locale, '请先打开可写工作区。', 'Open a writable workspace first.'));
       return null;
     }
-    if (!conversationConnectionId) {
-      notify(t(locale, '请先配置对话模型连接。', 'Configure a conversation model connection first.'));
+    if (!imageConnectionId) {
+      notify(t(locale, '请先配置生图模型连接。', 'Configure an image model connection first.'));
       return null;
     }
     try {
       const task = await getDesktopApi().submitConversation?.({
         libraryId: workspace.libraryId,
         projectId: project.id,
-        connectionId: conversationConnectionId,
-        ...(providerConfigs?.[conversationConnectionId as keyof ProviderConfigMap]?.conversation.models.conversation ? { model: providerConfigs[conversationConnectionId as keyof ProviderConfigMap]!.conversation.models.conversation } : {}),
+        connectionId: imageConnectionId,
+        execution: 'drawing-agent',
+        defaultImageCount,
+        generationRatio: project.generationRatio ?? 'original',
         message,
         ...context,
         ...(attachments.length ? { attachments } : {}),
@@ -666,37 +671,6 @@ export const Studio = ({
       return task;
     } catch (error) {
       notify(taskSubmissionErrorMessage(locale, error));
-      return null;
-    }
-  };
-  const submitProjectDesignGeneration = async (project: Project, conversationTaskId: string, baseRevisionId: string | null = null, generationRatio: Project['generationRatio'] = project.generationRatio ?? 'original', count: 1 | 3 = 3): Promise<import('../../features/tasks/state').TaskRecord | null> => {
-    if (!workspace || workspace.openMode !== 'writable' || !project.libraryId) {
-      notify(t(locale, '请先打开可写工作区。', 'Open a writable workspace first.'));
-      return null;
-    }
-    if (!imageConnectionId) {
-      notify(t(locale, '请先配置图片生成连接。', 'Configure an image generation connection first.'));
-      return null;
-    }
-    try {
-      const task = await getDesktopApi().submitDesignGeneration?.({
-        libraryId: workspace.libraryId,
-        projectId: project.id,
-        conversationTaskId,
-        baseRevisionId,
-        connectionId: imageConnectionId,
-        ...(providerConfigs?.[imageConnectionId as keyof ProviderConfigMap]?.image.models['image-generation'] ? { model: providerConfigs[imageConnectionId as keyof ProviderConfigMap]!.image.models['image-generation'] } : {}),
-        generationRatio,
-        count,
-      });
-      if (!task) {
-        notify(t(locale, '模型连接不可用，任务未提交。', 'Model connection unavailable; task was not submitted.'));
-        return null;
-      }
-      notify(t(locale, '设计稿生成任务已排队。', 'Design draft generation queued.'));
-      return task;
-    } catch {
-      notify(t(locale, '设计稿生成失败，请重试。', 'Design draft generation failed; try again.'));
       return null;
     }
   };
@@ -814,16 +788,30 @@ export const Studio = ({
     ) : null;
   return (
     <>
-      <WindowBar
-        copy={getMessages(locale)}
-        locale={locale}
-        theme={theme}
-        nativeControlSide={nativeControlSide}
-        onLocaleChange={onLocaleChange}
-        onThemeChange={onThemeChange}
-        themeLabel={t(locale, '切换主题', 'Switch theme')}
-        userMenu={(
-          <StudioUserMenu
+      <div className={`studio studio-frame${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}${selected ? ' is-project-open' : ''}`} data-native-controls={nativeControlSide} style={{ '--sidebar-width': `${sidebarWidth}px` } as import('react').CSSProperties}>
+        <StudioSidebar
+          locale={locale} projects={projects} selected={selected} view={view}
+          directoryOpen={directoryOpen} mac={nativeControlSide === 'left'}
+          canGoBack={navigationHistory.index > 0} canGoForward={navigationHistory.index < navigationHistory.entries.length - 1}
+          onBack={() => moveNavigation(-1)} onForward={() => moveNavigation(1)}
+          loadFailed={projectsLoadFailed} onRetry={() => setProjectsReloadKey((key) => key + 1)}
+          collapsed={sidebarCollapsed} width={sidebarWidth}
+          onWidthChange={(width) => { setSidebarWidth(width); savePaneWidth('designhub.sidebar.width', width); }}
+          onToggle={() => {
+            if (selected) setProjectSidebarCollapsed((value) => !value);
+            else {
+              const next = !homeSidebarCollapsed;
+              setHomeSidebarCollapsed(next);
+              try { localStorage.setItem('designhub.sidebar.collapsed', String(next)); } catch { /* Keep the local preference. */ }
+            }
+          }}
+          onHome={() => { setDirectoryOpen(false); setSelected(null); navigate('projects'); }}
+          onProjects={() => { navigate('projects'); setDirectoryOpen(true); }}
+          onNavigate={navigate} onOpenProject={openProject}
+          onNewProject={() => openNewDesign()}
+          readOnly={workspace?.openMode !== 'writable'}
+          accountMenu={(
+          <StudioUserMenu sidebar
             locale={locale}
             operatorName={operatorName}
             avatarDataUrl={profile?.avatarDataUrl}
@@ -833,9 +821,8 @@ export const Studio = ({
             importDisabled={workspace?.openMode !== 'writable'}
             onOpenTaskRepair={() => setTaskRepairOpen(true)}
           />
-        )}
-      />
-      <div className="studio">
+          )}
+        />
         <div className="studio-main" data-drawer-host>
         <PageToolbarProvider>
         {!(surface === 'projects' && view === 'projects') ? <header
@@ -854,24 +841,22 @@ export const Studio = ({
           <PageToolbarHost>{toolbarActions}</PageToolbarHost>
         </header> : null}
         <div className="studio-body">
-          {surface === 'projects' && view === 'projects' && !selected && (
+          {surface === 'projects' && view === 'projects' && !selected && directoryOpen && <ProjectDirectory
+            locale={locale} projects={projects} readOnly={workspace?.openMode !== 'writable'} loadFailed={projectsLoadFailed}
+            onRetry={() => setProjectsReloadKey((key) => key + 1)} onOpenProject={openProject}
+            onNewProject={() => openNewDesign()} onImportProject={() => { void importProjectPackage(); }}
+          />}
+          {surface === 'projects' && view === 'projects' && !selected && !directoryOpen && (
             <StudioHome
+              defaultImageCount={defaultImageCount}
+              onDefaultImageCountChange={changeDefaultImageCount}
               libraryId={workspace?.libraryId}
               locale={locale}
-              projects={projects}
-              visibleProjects={visibleProjects}
               profiles={designerOptions}
               designersLoading={designerOptionsLoading}
-              filter={filter}
               transitionDirection={transitionDirection}
-              query={query}
-              loadFailed={projectsLoadFailed}
               readOnly={workspace?.openMode !== 'writable'}
               conversationConnected={conversationConnected}
-              onFilterChange={setFilter}
-              onQueryChange={setQuery}
-              onOpenProject={openProject}
-              onRetry={() => setProjectsReloadKey((key) => key + 1)}
               onNewProject={({ designerId, generationRatio }) => {
                 void createProjectFromHome({
                   message: '',
@@ -887,6 +872,9 @@ export const Studio = ({
           {surface === 'projects' && view === 'projects' && selected && (
             <div className={`studio-view-shell studio-view-enter studio-view-enter-${transitionDirection}`}>
               <ProjectCanvas
+                defaultImageCount={defaultImageCount}
+                onDefaultImageCountChange={changeDefaultImageCount}
+                key={`${workspace?.libraryId ?? 'preview'}:${selected.id}`}
                 locale={locale}
                 project={selected}
                 focusDesignId={focusDesignId}
@@ -901,7 +889,7 @@ export const Studio = ({
                 designerOptions={designerOptions}
                 onDesignsChange={(designs) => {
                   setProjects((current) => current.map((project) => project.id === selected.id ? { ...project, designs } : project));
-                  setSelected((current) => current ? { ...current, designs } : current);
+                  setSelected((current) => current?.id === selected.id ? { ...current, designs } : current);
                 }}
                 onDesignerChange={(designerId) => {
                   const profile = designerOptions.find((entry) => entry.id === designerId && entry.status !== 'archived');
@@ -910,27 +898,27 @@ export const Studio = ({
                 onGenerationRatioChange={(generationRatio) => { void updateProject({ generationRatio }); }}
                 notify={notify}
                 onSubmitImageTask={(input) => submitProjectImageTask(selected, input)}
-                onDetectWatermarks={async ({ sourceAssetId }) => {
+                onDetectWatermarks={async ({ sourceAssetId, requestId }) => {
                   if (!workspace || !conversationConnectionId) throw new Error('VISION_CONNECTION_REQUIRED');
                   const model = providerConfigs?.[conversationConnectionId as keyof ProviderConfigMap]?.conversation.models['vision-analysis'];
                   const regions = await getDesktopApi().detectWatermarks?.({
                     libraryId: workspace.libraryId,
                     projectId: selected.id,
                     sourceAssetId,
+                    ...(requestId ? { requestId } : {}),
                     connectionId: conversationConnectionId,
                     ...(model ? { model } : {}),
                   });
                   if (!regions) throw new Error('WATERMARK_DETECTION_UNAVAILABLE');
                   return regions;
                 }}
-              onBack={() => { setTransitionDirection('backward'); setSelected(null); void refreshProjectList(); }}
+              onBack={() => { setTransitionDirection('backward'); setDirectoryOpen(false); setSelected(null); void refreshProjectList(); }}
                 onRename={() => { setProjectNameDraft(selected.name); setProjectDialog('rename'); }}
                 onDuplicate={() => { void duplicateSelected(); }}
               categories={[...new Set(projects.flatMap((project) => project.category ? [project.category] : []))].sort((left, right) => left.localeCompare(right, locale))}
               onSetCategory={(category) => { void updateProject({ category }); }}
                 onConnections={() => navigate('connections')}
                 onSubmitConversation={(message, attachments, context) => submitProjectConversation(selected, message, attachments, context)}
-                onSubmitDesignGeneration={(conversationTaskId, generationRatio, count) => submitProjectDesignGeneration(selected, conversationTaskId, null, generationRatio, count)}
               />
             </div>
           )}

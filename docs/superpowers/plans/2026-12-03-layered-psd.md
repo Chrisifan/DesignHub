@@ -1,0 +1,7 @@
+# Layered PSD export
+
+The user confirmed automatic decomposition into independently editable background, subjects and text. Photoshop import and MCP integration are excluded.
+
+Use the existing configured vision and image-editing providers. Analyze a single authoritative project asset into a bounded back-to-front layer plan. Reconstruct a clean background and isolated transparent subjects at the original canvas coordinates; reconstruct recognized text as native PSD text with bitmap previews. Keep an invisible original for comparison. Validate image dimensions, actual foreground transparency, JSON geometry and round-trip PSD structure; compare the reconstructed composite against the original using vision and return review warnings. Never silently substitute a flattened original for failed decomposition.
+
+Add a right-click menu action, a progress dialog with cancellation, and scoped status IPC. Use ag-psd in the desktop process; keep credentials and image processing out of the renderer. Retain existing PNG exports and export history. Persist output atomically after successful reconstruction; cancellation or failure creates no final PSD. Constrain canvas memory and layer count. Test real PSD round trips, transparent pixels, editable text, failed extraction, cancellation, trusted IPC and clicked-image routing. Browser checks use simulated providers; do not spend on live generation without a need.

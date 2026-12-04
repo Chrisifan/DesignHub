@@ -1,6 +1,6 @@
 # Installation and Upgrade Notes
 
-DesignHub is distributed as an Electron package produced by Electron Forge. The current repository provides build/package scripts but no signed release artifact.
+DesignHub is distributed as an Electron package produced by Electron Forge. Signed public artifacts still require release configuration and native acceptance. See [online update hosting](ONLINE-UPDATES.md) for self-hosted update setup and signing requirements.
 
 ## First launch
 
@@ -12,6 +12,8 @@ DesignHub is distributed as an Electron package produced by Electron Forge. The 
 ## Upgrade and uninstall
 
 Before an upgrade, keep a verified workspace backup. Upgrades must preserve workspace data and migrate only documented format versions. Uninstall must not delete user-selected workspace directories or backups.
+
+The first updater-enabled version is installed manually. Subsequent versions can be discovered and downloaded inside the application, then applied on restart. Downloaded updates may also apply on the next normal launch. Update-triggered installation waits for active work and successful persistence.
 
 The manual installer gate is intentionally explicit and never runs in the default test suite. On a real macOS or Windows host, record the observed result in a local JSON marker (do not commit credentials or user paths):
 

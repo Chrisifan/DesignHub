@@ -12,6 +12,25 @@ afterEach(() => vi.unstubAllGlobals());
 const { expectedImageResultSize } = taskServiceFactory;
 
 describe('image task result dimensions', () => {
+  it('forwards cancellation to result downloads and releases a blocked normalization', async () => {
+    const controller = new AbortController();
+    const loader = vi.fn(async () => new Promise<{ bytes: Uint8Array; mimeType: string }>(() => undefined));
+    const pending = taskServiceFactory.normalizeProviderImageResults({ targetSize: { width: 100, height: 100 } }, [{ url: 'https://example.test/result.png' }], loader, controller.signal);
+    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => expect(loader).toHaveBeenCalledWith({ url: 'https://example.test/result.png' }, controller.signal));
+    controller.abort();
+    await rejected;
+  });
+  it('accepts a small generated aspect rounding error without clipping content and keeps the exact target size', async () => {
+    const bytes = await sharp({ create: { width: 1600, height: 608, channels: 4, background: '#336699' } }).png().toBuffer();
+    const images = await taskServiceFactory.normalizeProviderImageResults({ targetSize: { width: 1611, height: 603 } }, [{ base64: bytes.toString('base64') }], async () => ({ bytes, mimeType: 'image/png' }));
+    expect(await sharp(Buffer.from(images[0]!.base64!, 'base64')).metadata()).toMatchObject({ width: 1611, height: 603 });
+  });
+
+  it('records both target and returned dimensions for a clearly wrong result', async () => {
+    const bytes = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#336699' } }).png().toBuffer();
+    await expect(taskServiceFactory.normalizeProviderImageResults({ targetSize: { width: 1611, height: 603 } }, [{ base64: bytes.toString('base64') }], async () => ({ bytes, mimeType: 'image/png' }))).rejects.toMatchObject({ message: 'RESULT_ASPECT_RATIO_INVALID', diagnostic: { expectedWidth: 1611, expectedHeight: 603, actualWidth: 1024, actualHeight: 1024 } });
+  });
   it.each([
     { width: 633, height: 1125, valid: true },
     { width: 1125, height: 633, valid: false },
@@ -183,19 +202,34 @@ describe('image task result dimensions', () => {
   });
 });
 
+it.each([{ width: 1611, height: 603 }, { width: 603, height: 1611 }])('preserves an unusually shaped drawing edit through a compatible padded provider canvas (%j)', async ({ width, height }) => {
+  const bytes = await sharp({ create: { width, height, channels: 4, background: '#336699' } }).png().toBuffer();
+  const prepared = await taskServiceFactory.prepareProviderImageEdit({ projectId: 'project', connectionId: 'images', prompt: 'Adjust the title colors', image: new NodeBlob([new Uint8Array(bytes).buffer]) as unknown as Blob, size: `${width}x${height}` });
+  expect(prepared.size).toBe(width > height ? '1536x1024' : '1024x1536');
+  expect(prepared.providerCanvas).toBeDefined();
+  const sent = Buffer.from(await prepared.image.arrayBuffer());
+  expect(await sharp(sent).metadata()).toMatchObject(width > height ? { width: 1536, height: 1024 } : { width: 1024, height: 1536 });
+  const restored = await taskServiceFactory.normalizeProviderImageResults({ targetSize: { width, height }, providerCanvas: prepared.providerCanvas }, [{ base64: sent.toString('base64') }], async () => ({ bytes: sent, mimeType: 'image/png' }));
+  const result = await sharp(Buffer.from(restored[0]!.base64!, 'base64')).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  expect(result.info).toMatchObject({ width, height });
+  for (const offset of [0, Math.floor(width * height / 2) * 4, (width * height - 1) * 4]) {
+    expect([...result.data.subarray(offset, offset + 4)]).toEqual([51, 102, 153, 255]);
+  }
+});
+
 it('keeps provider source and mask aligned while retaining original raster dimensions', async () => {
   const source = await sharp({ create: { width: 3000, height: 4500, channels: 3, background: '#123456' } }).png().toBuffer();
   const mask = rasterizeMask({ width: 3000, height: 4500, shapes: [{ kind: 'rectangle', region: { x: 0, y: 0, width: 1500, height: 2250 } }] });
   const input = { projectId: 'project', connectionId: 'provider', prompt: 'Remove watermark', tool: 'remove-watermark' as const, image: new NodeBlob([new Uint8Array(source).buffer]) as unknown as Blob, mask: new NodeBlob([new Uint8Array(mask.bytes).buffer]) as unknown as Blob };
   const prepared = await taskServiceFactory.prepareProviderImageEdit(input);
-  expect(prepared.size).toBe('2048x2048');
+  expect(prepared.size).toBe('4500x4500');
   expect(prepared.originalImage).toBe(input.image);
   expect(prepared.originalMask).toBe(input.mask);
   const imageMeta = await sharp(Buffer.from(await prepared.image.arrayBuffer())).metadata();
   const maskMeta = await sharp(Buffer.from(await prepared.mask!.arrayBuffer())).metadata();
-  expect([imageMeta.width, imageMeta.height]).toEqual([2048, 2048]);
-  expect(prepared.providerCanvas).toMatchObject({ contentWidth: 1365, contentHeight: 2048, left: 341, top: 0 });
-  expect([maskMeta.width, maskMeta.height]).toEqual([2048, 2048]);
+  expect([imageMeta.width, imageMeta.height]).toEqual([4500, 4500]);
+  expect(prepared.providerCanvas).toMatchObject({ contentWidth: 3000, contentHeight: 4500, left: 750, top: 0 });
+  expect([maskMeta.width, maskMeta.height]).toEqual([4500, 4500]);
 });
 
 it('rejects an original mask with different dimensions instead of stretching its regions', async () => {

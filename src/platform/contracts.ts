@@ -59,6 +59,9 @@ export type PortfolioSelectionInput = {
 };
 
 export type ConversationTaskInput = {
+  execution?: 'drawing-agent';
+  defaultImageCount?: import('../features/agent/drawing-count').DrawingImageCount;
+  generationRatio?: import('../features/projects/size').ProjectGenerationRatio;
   libraryId: string;
   projectId?: string;
   source?: TaskSource;
@@ -77,7 +80,8 @@ export type ExportProjectDesignInput = {
   libraryId: string;
   projectId: string;
   designId: string;
-  format: 'png' | 'jpeg' | 'webp' | 'pdf';
+  format: 'png' | 'jpeg' | 'webp' | 'pdf' | 'psd';
+  requestId?: string;
   scene: DesignScene;
   background?: string;
   archiveCopy?: boolean;
@@ -85,6 +89,11 @@ export type ExportProjectDesignInput = {
 
 export type DesktopApi = {
   [key: string]: unknown;
+  getAppUpdateStatus?: () => Promise<import('../features/updates/model').UpdateStatus | null>;
+  checkAppUpdate?: () => Promise<import('../features/updates/model').UpdateStatus | null>;
+  downloadAppUpdate?: () => Promise<import('../features/updates/model').UpdateStatus | null>;
+  installAppUpdate?: () => Promise<import('../features/updates/model').UpdateStatus | null>;
+  onPrepareAppUpdate?: (prepare: () => Promise<void>, release: () => void) => () => void;
   loadProfile?: () => Promise<AppProfile | null>;
   saveProfile?: (input: { displayName?: string; avatar?: ProfileAvatarInput | null; onboarding?: Partial<AppProfile['onboarding']> }) => Promise<AppProfile | null>;
   getProjectLibraryStatus?: () => Promise<ProjectLibraryStatus | null>;
@@ -136,10 +145,14 @@ export type DesktopApi = {
   testImageGeneration?: (input: { libraryId: string; connectionId: string; prompt: string; model?: string; size?: string; timeoutMs?: number }) => Promise<ImageGenerationTestResult | null>;
   submitDesignerArtworkGeneration?: (input: DesignerArtworkGenerationInput & { libraryId: string }) => Promise<TaskRecord | null>;
   submitImageEdit?: (input: Omit<ImageEditSubmissionInput, 'image' | 'mask'> & { libraryId: string; sourceAssetId: string }) => Promise<TaskRecord | null>;
-  detectWatermarks?: (input: { libraryId: string; projectId: string; sourceAssetId: string; connectionId: string; model?: string }) => Promise<Array<{ x: number; y: number; width: number; height: number }> | null>;
+  detectWatermarks?: (input: { libraryId: string; projectId: string; sourceAssetId: string; connectionId: string; model?: string; requestId?: string }) => Promise<Array<{ x: number; y: number; width: number; height: number }> | null>;
   cancelTask?: (libraryId: string, taskId: string) => Promise<boolean>;
   retryTask?: (libraryId: string, taskId: string) => Promise<TaskRecord | null>;
-  exportProjectDesign?: (input: ExportProjectDesignInput) => Promise<{ path: string; sha256: string; archived?: boolean; archiveError?: string } | null>;
+  exportProjectDesign?: (input: ExportProjectDesignInput) => Promise<import('../features/delivery/psd-export').PsdExportResult | null>;
+  getPsdExportProgress?: (input: import('../features/delivery/psd-export').PsdExportScope) => Promise<import('../features/delivery/psd-export').PsdExportProgress | null>;
+  listPsdExports?: (libraryId: string) => Promise<import('../features/delivery/psd-export').PsdExportJob[] | null>;
+  cancelPsdExport?: (input: import('../features/delivery/psd-export').PsdExportScope) => Promise<boolean>;
+  dismissPsdExport?: (input: import('../features/delivery/psd-export').PsdExportScope) => Promise<boolean>;
   listExportHistory?: (libraryId: string, projectId: string) => Promise<ExportHistoryRecord[] | null>;
   exportDiagnostics?: (input: { runtime: string; errorCode?: string | null }) => Promise<string | null>;
   chooseImageToolInput?: () => Promise<ImageToolSelection | null>;

@@ -30,7 +30,7 @@ it('keeps the updated timestamp returned by a project edit', async () => {
   const metadata = createProjectMetadata({ projectId: 'older', workspaceId: library.libraryId, name: 'A older', updatedAt: '2026-10-21T00:00:00.000Z' });
   window.designhub = { listActiveProjects: vi.fn(async () => projects), updateProjectMetadata: vi.fn(async () => metadata) };
   renderStudio();
-  fireEvent.click(await screen.findByRole('button', { name: 'A older' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Open project A older' }));
   fireEvent.click(screen.getByRole('button', { name: 'Update project' }));
   await waitFor(() => expect(screen.getByLabelText('Project update time')).toHaveTextContent(metadata.updatedAt));
 });
@@ -40,9 +40,22 @@ it('reloads persisted update times when returning from the canvas so the latest 
   const listActiveProjects = vi.fn(async () => persisted);
   window.designhub = { listActiveProjects };
   const { container } = renderStudio();
-  fireEvent.click(await screen.findByRole('button', { name: 'A older' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Open project A older' }));
   persisted = projects.map((project) => project.projectId === 'older' ? { ...project, updatedAt: '2026-10-21T00:00:00.000Z' } : project);
   fireEvent.click(screen.getByRole('button', { name: 'Return home' }));
   await waitFor(() => expect(listActiveProjects).toHaveBeenCalledTimes(2));
-  await waitFor(() => expect(Array.from(container.querySelectorAll('.studio-home-project-row')).map((row) => row.getAttribute('aria-label'))).toEqual(['A older', 'Z newer']));
+  await waitFor(() => expect(Array.from(container.querySelectorAll('.studio-sidebar__project')).map((row) => row.getAttribute('aria-label'))).toEqual(['Open project A older', 'Open project Z newer']));
+});
+
+it('collapses project navigation on entry, lets the user expand it, and restores the home sidebar', async () => {
+  window.designhub = { listActiveProjects: vi.fn(async () => projects) };
+  renderStudio();
+  const navigation = await screen.findByRole('navigation', { name: 'Project navigation' });
+  expect(navigation).toHaveAttribute('data-collapsed', 'false');
+  fireEvent.click(await screen.findByRole('button', { name: 'Open project A older' }));
+  expect(navigation).toHaveAttribute('data-collapsed', 'true');
+  fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+  expect(navigation).toHaveAttribute('data-collapsed', 'false');
+  fireEvent.click(screen.getByRole('button', { name: 'Return home' }));
+  expect(navigation).toHaveAttribute('data-collapsed', 'false');
 });

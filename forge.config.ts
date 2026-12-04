@@ -3,6 +3,29 @@ import { VitePlugin } from '@electron-forge/plugin-vite';
 import MakerDMG from '@electron-forge/maker-dmg';
 import MakerSquirrel from '@electron-forge/maker-squirrel';
 import MakerZIP from '@electron-forge/maker-zip';
+import type { ForgeConfig } from '@electron-forge/shared-types';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const updateChannel = process.env.DESIGNHUB_UPDATE_CHANNEL || 'stable';
+if (!['test', 'stable'].includes(updateChannel)) throw new Error('INVALID_UPDATE_CHANNEL');
+const testUpdate = updateChannel === 'test';
+const buildVersion = process.env.DESIGNHUB_BUILD_VERSION;
+if (buildVersion && !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.test(buildVersion)) throw new Error('STABLE_BUILD_VERSION_REQUIRED');
+const appName = testUpdate ? 'DesignHubTest' : 'DesignHub';
+const packageName = testUpdate ? 'designhub_test' : 'designhub';
+const mutatePackage = (value: Record<string, unknown>): Record<string, unknown> => ({ ...value, ...(testUpdate ? { name: packageName, productName: appName } : {}), ...(buildVersion ? { version: buildVersion } : {}) });
+const updatePackagedMetadata = async (_config: unknown, buildPath: string): Promise<void> => {
+  if (!testUpdate && !buildVersion) return;
+  const path = join(buildPath, 'package.json');
+  await writeFile(path, JSON.stringify(mutatePackage(JSON.parse(await readFile(path, 'utf8'))), null, 2));
+};
+
+const windowsSign = !testUpdate && process.env.DESIGNHUB_WINDOWS_CERT_FILE ? {
+  certificateFile: process.env.DESIGNHUB_WINDOWS_CERT_FILE,
+  certificatePassword: process.env.DESIGNHUB_WINDOWS_CERT_PASSWORD,
+  timestampServer: 'http://timestamp.digicert.com',
+} : undefined;
 
 const sharpRuntimePackages = [
   'sharp',
@@ -36,13 +59,27 @@ const retainViteOutputAndNativeStorage = (file: string): boolean => Boolean(file
 
 const config = {
   packagerConfig: {
+    name: appName,
+    executableName: appName,
+    appBundleId: testUpdate ? 'com.chrisifan.designhub.test' : 'com.chrisifan.designhub',
+    ...(buildVersion ? { appVersion: buildVersion } : {}),
+    ...(process.env.DESIGNHUB_MAC_SIGN_IDENTITY ? { osxSign: { identity: process.env.DESIGNHUB_MAC_SIGN_IDENTITY, ...(testUpdate ? { preAutoEntitlements: false, preEmbedProvisioningProfile: false, optionsForFile: () => ({ timestamp: 'none' }) } : {}) } } : {}),
+    ...(!testUpdate && process.env.APPLE_ID && process.env.APPLE_APP_SPECIFIC_PASSWORD && process.env.APPLE_TEAM_ID ? {
+      osxNotarize: { appleId: process.env.APPLE_ID, appleIdPassword: process.env.APPLE_APP_SPECIFIC_PASSWORD, teamId: process.env.APPLE_TEAM_ID },
+    } : {}),
+    ...(windowsSign ? { windowsSign } : {}),
     asar: { unpackDir: 'node_modules/@img/sharp-*/lib' },
     ignore: retainViteOutputAndNativeStorage
   },
   rebuildConfig: {},
+  hooks: {
+    readPackageJson: async (_config: unknown, value: Record<string, unknown>) => mutatePackage(value),
+    packageAfterCopy: updatePackagedMetadata,
+    packageAfterPrune: updatePackagedMetadata,
+  },
   makers: [
-    new MakerDMG({ name: 'DesignHub' }),
-    new MakerSquirrel({ name: 'designhub' }),
+    new MakerDMG({ name: appName }),
+    new MakerSquirrel({ name: packageName, authors: 'DesignHub', noDelta: true, ...(windowsSign ? { windowsSign } : {}) }),
     new MakerZIP({}),
   ],
   plugins: [
@@ -50,11 +87,12 @@ const config = {
     new VitePlugin({
       build: [
         { entry: 'src/desktop/main.ts', config: 'vite.main.config.ts' },
-        { entry: 'src/desktop/preload.ts', config: 'vite.preload.config.ts' }
+        { entry: 'src/desktop/preload.ts', config: 'vite.preload.config.ts' },
+        { entry: 'src/desktop/services/psd-writer.ts', config: 'vite.psd-worker.config.ts' }
       ],
       renderer: [{ name: 'main_window', config: 'vite.config.ts' }]
     })
   ]
-};
+} satisfies ForgeConfig;
 
 export default config;

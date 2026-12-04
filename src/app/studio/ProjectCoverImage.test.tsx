@@ -24,7 +24,7 @@ it('uses the default cover without reading assets when no cover id exists', () =
 
   render(<ProjectCoverImage libraryId="workspace-1" projectId="project-1" alt="春间市集项目封面" />);
 
-  expect(screen.getByRole('img', { name: '春间市集项目封面' })).toHaveAttribute('src', '/project-default-cover.png');
+  expect(screen.getByRole('img', { name: '春间市集项目封面' })).toHaveAttribute('src', './project-default-cover.png');
   expect(readAsset).not.toHaveBeenCalled();
 });
 
@@ -47,5 +47,5 @@ it('falls back to the bundled cover when a managed image cannot be displayed', a
 
   fireEvent.error(image);
 
-  expect(image).toHaveAttribute('src', '/project-default-cover.png');
+  expect(image).toHaveAttribute('src', './project-default-cover.png');
 });

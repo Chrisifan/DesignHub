@@ -1,4 +1,6 @@
 import type { GeneratedImage } from '../features/providers/adapter';
+import { abortable } from '../features/tasks/cancellation';
+import { withDeadline } from '../features/agent/execution-policy';
 
 export type GeneratedImageDownloadDiagnostic = {
   host?: string;
@@ -29,10 +31,12 @@ const downloadDiagnostic = (url: string, cause: unknown): GeneratedImageDownload
   };
 };
 
-export const generatedImageBytes = async (
+const downloadGeneratedImage = async (
   image: GeneratedImage,
   fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<{ bytes: Uint8Array; mimeType: string }> => {
+  signal?.throwIfAborted();
   if (image.base64) {
     const dataUrl = image.base64.match(/^data:([^;,]+);base64,(.*)$/su);
     const encoded = dataUrl ? dataUrl[2].replace(/\s+/gu, '') : image.base64.replace(/\s+/gu, '');
@@ -46,8 +50,9 @@ export const generatedImageBytes = async (
 
   let response: Response;
   try {
-    response = await fetcher(image.url);
+    response = await abortable(signal, () => fetcher(image.url!, { signal }));
   } catch (cause) {
+    signal?.throwIfAborted();
     throw Object.assign(new Error('GENERATED_IMAGE_URL_FETCH_FAILED'), {
       diagnostic: downloadDiagnostic(image.url, cause),
     });
@@ -55,7 +60,10 @@ export const generatedImageBytes = async (
   if (!response.ok) throw new Error(`GENERATED_IMAGE_URL_HTTP_${response.status}`);
   const mimeType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
   if (!mimeType?.startsWith('image/')) throw new Error('GENERATED_IMAGE_URL_NOT_IMAGE');
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  const bytes = new Uint8Array(await abortable(signal, () => response.arrayBuffer()));
   if (bytes.byteLength === 0) throw new Error('GENERATED_IMAGE_URL_EMPTY');
   return { bytes, mimeType };
 };
+
+export const generatedImageBytes = (image: GeneratedImage, fetcher: typeof fetch = fetch, signal?: AbortSignal, timeoutMs = 120_000): Promise<{ bytes: Uint8Array; mimeType: string }> =>
+  withDeadline(signal, timeoutMs, 'GENERATED_IMAGE_DOWNLOAD_TIMEOUT', (child) => downloadGeneratedImage(image, fetcher, child));

@@ -16,7 +16,7 @@ export type ExportHistoryRecord = {
   createdAt: string;
 };
 
-const isFormat = (value: unknown): value is ExportFormat => value === 'png' || value === 'jpeg' || value === 'webp' || value === 'pdf';
+const isFormat = (value: unknown): value is ExportFormat => value === 'png' || value === 'jpeg' || value === 'webp' || value === 'pdf' || value === 'psd';
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 
 export const isExportHistoryRecord = (value: unknown): value is ExportHistoryRecord => {

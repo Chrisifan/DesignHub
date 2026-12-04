@@ -72,6 +72,7 @@ it('does not persist a late image result after the task is repaired', async () =
   });
   const submission = service.submitImageGeneration({ projectId: 'project', connectionId: 'provider', prompt: 'Generate' });
   await vi.waitFor(() => expect(runtime.list()).toHaveLength(1));
+  await vi.waitFor(() => expect(resolveImage).toBeDefined());
   const task = runtime.list()[0]!;
   expect(await service.repairTasks([task.id], { now: Date.parse(task.createdAt!) + 16 * 60 * 1000 })).toMatchObject({ repairedTaskIds: [task.id] });
   resolveImage({ images: [{ base64: 'aW1hZ2U=', mimeType: 'image/png' }], cost: null });

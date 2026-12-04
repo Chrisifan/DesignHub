@@ -6,7 +6,7 @@ Updated: 2026-10-14. This vocabulary follows the [V1 release baseline](docs/supe
 
 DesignHub is an offline-first desktop application for individual designers and small creative teams. It organizes managed images, model work, and direct image tools around a project-level image canvas.
 
-V1 does not contain design documents, revision history, finalization, Brand Kit, Workbench, accounts, cloud sync, collaboration, arbitrary provider plugins, or an in-app updater. Those terms may appear in superseded historical documents but are not current product concepts.
+V1 does not contain design documents, revision history, finalization, Brand Kit, Workbench, accounts, cloud sync, collaboration, or arbitrary provider plugins. Those terms may appear in superseded historical documents but are not current product concepts. Whole-client online upgrades were added by [ADR 0030](docs/adr/0030-self-hosted-client-updates.md).
 
 ## Core terms
 
@@ -71,6 +71,9 @@ Cost, remote cancellation, or other provider facts not returned by the backend. 
 **Trash**
 Recoverable library-local storage for deleted projects and assets. Permanent deletion requires an explicit user action.
 
+**Client update**
+A newer version of the entire desktop application. The user chooses to download it; installation takes effect after restarting. A downloaded update may also apply on the next normal launch. It preserves the project library and credentials.
+
 **Backup**
 A user-selected local copy with validated restore. Backup does not imply cloud synchronization.
 
@@ -82,4 +85,4 @@ A user-selected local copy with validated restore. Backup does not imply cloud s
 - Read-only libraries may view projects and export individual design images but may not mutate them.
 - Production always uses the single-instance application lock and one library writer.
 - Logs, tasks, diagnostics, and release reports contain neither credentials nor raw image bytes.
-- V1 updates are downloaded and installed manually.
+- An update-triggered restart waits until active work and pending saves are complete.

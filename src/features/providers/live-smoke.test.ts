@@ -63,7 +63,7 @@ it('runs all live capabilities through the production adapter and task service',
     fetch: fetcher,
   });
 
-  expect(report.status).toBe('passed');
+  expect(report.status, JSON.stringify(report)).toBe('passed');
   expect(report.checks.map((check) => check.name)).toEqual(['conversation', 'vision-analysis', 'image-generation', 'image-editing']);
   expect(report.checks.every((check) => check.status === 'passed')).toBe(true);
   expect(JSON.stringify(report)).not.toContain('live-secret');
@@ -91,7 +91,7 @@ it('times out through task cancellation without exposing the API key', async () 
   });
 
   expect(report.status).toBe('failed');
-  expect(report.checks.every((check) => check.error === 'TIMEOUT')).toBe(true);
+  expect(report.checks.every((check) => check.error === 'TIMEOUT'), JSON.stringify(report)).toBe(true);
   expect(report.checks.every((check) => check.remoteCancellation === 'unavailable')).toBe(true);
   expect(JSON.stringify(report)).not.toContain('live-secret');
 });

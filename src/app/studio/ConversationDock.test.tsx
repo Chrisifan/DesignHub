@@ -1,8 +1,3 @@
-// eslint-disable-next-line no-restricted-imports
-import { readFileSync } from 'node:fs';
-// eslint-disable-next-line no-restricted-imports
-import { resolve } from 'node:path';
-
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 
@@ -106,32 +101,6 @@ it('uses the same send control class in expanded and compact docks', () => {
     />,
   );
   expect(screen.getByRole('button', { name: '发送并创建项目' })).toHaveClass('conversation-dock__send-control');
-});
-
-it('marks the dock while its input is focused', () => {
-  const props = makeProps();
-  render(<ConversationDock {...props} variant="expanded" />);
-  const dock = screen.getByRole('form', { name: 'AI 操作坞' });
-  const input = screen.getByRole('textbox', { name: '设计需求' });
-
-  fireEvent.focus(input);
-  expect(dock).toHaveClass('conversation-dock--input-focused');
-  fireEvent.blur(input);
-  expect(dock).not.toHaveClass('conversation-dock--input-focused');
-});
-
-it('animates the focused border gradient without rotating the dock geometry', () => {
-  const stylesheet = readFileSync(resolve(process.cwd(), 'src/app/studio/conversation-dock.css'), 'utf8');
-
-  expect(stylesheet).toContain('@property --conversation-dock-border-angle');
-  expect(stylesheet).toContain('from var(--conversation-dock-border-angle)');
-  expect(stylesheet).toContain('color-mix(in srgb, white 92%, var(--primary)) 0%');
-  expect(stylesheet).toContain('color-mix(in srgb, white 42%, var(--secondary)) 8%');
-  expect(stylesheet).toContain('color-mix(in srgb, var(--tertiary) 35%, transparent) 22%');
-  expect(stylesheet).toContain('2.6s cubic-bezier(0.33, 1, 0.68, 1) infinite');
-  expect(stylesheet).toContain('--conversation-dock-border-angle: 360deg');
-  expect(stylesheet).not.toContain('transform: rotate(360deg)');
-  expect(stylesheet).not.toContain('conversation-dock-status-breathe');
 });
 
 it('reads pasted images into controlled attachments', async () => {
@@ -262,13 +231,32 @@ it('rejects invalid and oversized files without changing attachments', async () 
   const props = makeProps();
   const textFile = new File(['text'], 'notes.txt', { type: 'text/plain' });
   const largeImage = new File(['image'], 'large.png', { type: 'image/png' });
-  Object.defineProperty(largeImage, 'size', { value: 8 * 1024 * 1024 + 1 });
+  Object.defineProperty(largeImage, 'size', { value: 100 * 1024 * 1024 + 1 });
   render(<ConversationDock {...props} variant="expanded" />);
 
   fireEvent.change(screen.getByLabelText('选择图片文件'), { target: { files: [textFile, largeImage] } });
 
   await waitFor(() => expect(props.notify).toHaveBeenCalledTimes(2));
   expect(props.notify).toHaveBeenCalledWith('只能添加图片文件。');
-  expect(props.notify).toHaveBeenCalledWith('图片不能超过 8 MiB。');
+  expect(props.notify).toHaveBeenCalledWith('图片不能超过 100 MiB。');
   expect(props.onAttachmentsChange).not.toHaveBeenCalled();
+});
+
+it('sends with Enter while preserving Shift+Enter and composition input', () => {
+  const props = makeProps();
+  render(<ConversationDock {...props} variant="compact" />);
+  const input = screen.getByRole('textbox', { name: '设计需求' });
+  fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  expect(props.onSubmit).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(props.onSubmit).toHaveBeenCalledOnce();
+});
+
+it('offers a default output count beside style and reports changes', () => {
+  const onDefaultImageCountChange = vi.fn();
+  render(<ConversationDock {...makeProps()} variant="compact" defaultImageCount={1} onDefaultImageCountChange={onDefaultImageCountChange} />);
+  fireEvent.click(screen.getByRole('combobox', { name: '默认生成张数' }));
+  fireEvent.click(screen.getByRole('option', { name: '3 张' }));
+  expect(onDefaultImageCountChange).toHaveBeenCalledWith(3);
 });

@@ -8,7 +8,7 @@ import { assetImportChannel, assetListChannel, assetReadChannel } from './ipc/as
 import { repairTasksChannel, taskListChannel } from './ipc/tasks';
 import { conversationSubmitChannel, conversationTestChannel, designGenerationSlotRetryChannel, designGenerationSubmitChannel, designerArtworkGenerationSubmitChannel, imageEditSubmitChannel, imageGenerationSubmitChannel, imageGenerationTestChannel, taskCancelChannel, taskRetryChannel, watermarkDetectionChannel } from './ipc/agent';
 import { portfolioDiscardChannel, portfolioInspectChannel, portfolioSelectChannel } from './ipc/portfolio';
-import { exportProjectDesignChannel } from './ipc/export';
+import { exportProjectDesignChannel, psdExportProgressChannel, psdExportCancelChannel, psdExportListChannel, psdExportDismissChannel } from './ipc/export';
 import { diagnosticsExportChannel } from './ipc/diagnostics';
 import { backupChooseDirectoryChannel, backupCreateChannel, backupRestoreChannel } from './ipc/backup';
 import { projectCanvasLayoutLoadChannel, projectCanvasLayoutSaveChannel, projectDesignsAddChannel, projectDesignsListChannel, projectListTrashChannel, projectTrashChannel, projectRestoreTrashChannel, projectPurgeTrashChannel } from './ipc/projects';
@@ -22,6 +22,23 @@ import { profileLoadChannel, profileSaveChannel } from './ipc/profile';
 import { imageToolCancelChannel, imageToolCancelItemChannel, imageToolChooseInputChannel, imageToolChooseOutputChannel, imageToolCreateChannel, imageToolGetChannel, imageToolImportResultChannel, imageToolListChannel, imageToolOpenOutputChannel, imageToolOpenResultChannel, imageToolPauseChannel, imageToolQueryChannel, imageToolReadResultChannel, imageToolResumeChannel, imageToolRetryChannel, imageToolRevealResultChannel, imageToolScanChannel } from './ipc/image-tools-channels';
 
 const api: DesktopApi = {
+  getAppUpdateStatus: () => ipcRenderer.invoke('app-update:status'),
+  checkAppUpdate: () => ipcRenderer.invoke('app-update:check'),
+  downloadAppUpdate: () => ipcRenderer.invoke('app-update:download'),
+  installAppUpdate: () => ipcRenderer.invoke('app-update:install'),
+  onPrepareAppUpdate: (prepare, release) => {
+    const listener = (_event: unknown, token: string) => {
+      if (typeof token !== 'string') return;
+      void Promise.resolve().then(prepare).then(
+        () => ipcRenderer.send('app-update:prepared', token, true),
+        () => { release(); ipcRenderer.send('app-update:prepared', token, false); },
+      );
+    };
+    const released = () => release();
+    ipcRenderer.on('app-update:prepare', listener);
+    ipcRenderer.on('app-update:release', released);
+    return () => { ipcRenderer.removeListener('app-update:prepare', listener); ipcRenderer.removeListener('app-update:release', released); };
+  },
   loadProfile: () => ipcRenderer.invoke(profileLoadChannel),
   saveProfile: (input) => ipcRenderer.invoke(profileSaveChannel, input),
   getProjectLibraryStatus: () => ipcRenderer.invoke(projectLibraryStatusChannel),
@@ -77,6 +94,10 @@ const api: DesktopApi = {
   cancelTask: (libraryId, taskId) => ipcRenderer.invoke(taskCancelChannel, { libraryId, taskId }),
   retryTask: (libraryId, taskId) => ipcRenderer.invoke(taskRetryChannel, { libraryId, taskId }),
   exportProjectDesign: (input) => ipcRenderer.invoke(exportProjectDesignChannel, input),
+  getPsdExportProgress: (input) => ipcRenderer.invoke(psdExportProgressChannel, input),
+  cancelPsdExport: (input) => ipcRenderer.invoke(psdExportCancelChannel, input),
+  dismissPsdExport: (input) => ipcRenderer.invoke(psdExportDismissChannel, input),
+  listPsdExports: (libraryId) => ipcRenderer.invoke(psdExportListChannel, libraryId),
   listExportHistory: (libraryId, projectId) => ipcRenderer.invoke(exportHistoryListChannel, { libraryId, projectId }),
   exportDiagnostics: (input) => ipcRenderer.invoke(diagnosticsExportChannel, input),
   chooseImageToolInput: () => ipcRenderer.invoke(imageToolChooseInputChannel),

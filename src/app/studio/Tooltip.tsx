@@ -1,4 +1,4 @@
-import { cloneElement, isValidElement, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
+import { cloneElement, isValidElement, useId, useLayoutEffect, useEffect, useCallback, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 type TooltipProps = {
@@ -7,6 +7,8 @@ type TooltipProps = {
   className?: string;
   asChild?: boolean;
   placement?: TooltipPlacement;
+  hoverable?: boolean;
+  tooltipClassName?: string;
 };
 
 export type TooltipPlacement = 'auto' | 'top' | 'right' | 'bottom' | 'left';
@@ -18,18 +20,29 @@ type TooltipPosition = {
 
 let activeTooltipDismiss: (() => void) | null = null;
 
-export const Tooltip = ({ content, children, className = '', asChild = false, placement = 'auto' }: TooltipProps) => {
+export const Tooltip = ({ content, children, className = '', asChild = false, placement = 'auto', hoverable = false, tooltipClassName = '' }: TooltipProps) => {
   const id = useId();
   const triggerRef = useRef<HTMLElement>(null);
   const tooltipRef = useRef<HTMLSpanElement>(null);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<TooltipPosition | null>(null);
 
-  const hide = (): void => {
+  const cancelHide = useCallback(() => { if (hideTimer.current !== undefined) clearTimeout(hideTimer.current); hideTimer.current = undefined; }, []);
+  const hide = useCallback((): void => {
+    cancelHide();
     setOpen(false);
     if (activeTooltipDismiss === hide) activeTooltipDismiss = null;
+  }, [cancelHide]);
+  const leave = () => {
+    cancelHide();
+    if (hoverable) hideTimer.current = setTimeout(hide, 180);
+    else hide();
   };
+  useEffect(() => () => { cancelHide(); if (activeTooltipDismiss === hide) activeTooltipDismiss = null; }, [cancelHide, hide]);
   const show = () => {
+    cancelHide();
+    if (open) return;
     activeTooltipDismiss?.();
     setPosition(null);
     setOpen(true);
@@ -88,6 +101,13 @@ export const Tooltip = ({ content, children, className = '', asChild = false, pl
   }, [open]);
 
   const dismissOnEscape = (event: KeyboardEvent<HTMLElement>): void => {
+    if (hoverable && ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'].includes(event.key) && tooltipRef.current) {
+      event.preventDefault();
+      const tooltip = tooltipRef.current;
+      const direction = event.key === 'ArrowUp' || event.key === 'PageUp' ? -1 : 1;
+      tooltip.scrollTop = event.key === 'Home' ? 0 : event.key === 'End' ? tooltip.scrollHeight : tooltip.scrollTop + direction * (event.key.startsWith('Page') ? tooltip.clientHeight * .8 : 40);
+      return;
+    }
     if (event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
@@ -103,7 +123,7 @@ export const Tooltip = ({ content, children, className = '', asChild = false, pl
         className: `${childClassName} ui-tooltip-trigger ${className}`.trim(),
         'aria-describedby': open ? id : undefined,
         onMouseEnter: show,
-        onMouseLeave: hide,
+        onMouseLeave: leave,
         onFocus: show,
         onBlur: hide,
         onKeyDown: dismissOnEscape,
@@ -115,7 +135,7 @@ export const Tooltip = ({ content, children, className = '', asChild = false, pl
         tabIndex={0}
         aria-describedby={open ? id : undefined}
         onMouseEnter={show}
-        onMouseLeave={hide}
+        onMouseLeave={leave}
         onFocus={show}
         onBlur={hide}
         onKeyDown={dismissOnEscape}
@@ -130,7 +150,9 @@ export const Tooltip = ({ content, children, className = '', asChild = false, pl
         id={id}
         role="tooltip"
         popover="manual"
-        className={`ui-tooltip ${placement !== 'auto' ? `ui-tooltip--${placement}` : ''}`.trim()}
+        className={`ui-tooltip ${placement !== 'auto' ? `ui-tooltip--${placement}` : ''} ${hoverable ? 'ui-tooltip--hoverable' : ''} ${tooltipClassName}`.trim()}
+        onMouseEnter={hoverable ? cancelHide : undefined}
+        onMouseLeave={hoverable ? leave : undefined}
         style={{
           left: position?.left ?? 0,
           top: position?.top ?? 0,

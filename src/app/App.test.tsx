@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { App } from './App';
+import { psdExportStore } from './studio/psd-export-store';
 import { getProviderProfileStatus, providerConfigFingerprint } from '../features/providers/status';
 
 const library = {
@@ -40,6 +41,34 @@ const revealSplash = async (): Promise<void> => {
   await act(async () => { await vi.advanceTimersByTimeAsync(2700); });
   vi.useRealTimers();
 };
+
+it.each([completedProfile, null])('only restores PSD notifications after entering the workspace (profile: %j)', async (profile) => {
+  vi.useFakeTimers();
+  const requestId = `startup-export-${profile ? 'studio' : 'onboarding'}`;
+  const listPsdExports = vi.fn(async () => [{ libraryId: library.libraryId, projectId: 'project', requestId, designId: 'image', title: '旧导出', progress: { stage: 'cancelled' as const, completed: 0, total: 1 } }]);
+  window.designhub = {
+    loadProfile: async () => profile,
+    getProjectLibraryStatus: async () => ({ state: 'ready', library }),
+    listActiveProjects: async () => [],
+    listPsdExports,
+  } as never;
+  const view = render(<App />);
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
+    expect(screen.queryByRole('complementary', { name: 'PSD 后台任务' })).not.toBeInTheDocument();
+    expect(listPsdExports).not.toHaveBeenCalled();
+    await revealSplash();
+    if (profile) expect(await screen.findByRole('complementary', { name: 'PSD 后台任务' })).toBeVisible();
+    else {
+      expect(screen.getByRole('heading', { name: '设置你的资料' })).toBeVisible();
+      expect(listPsdExports).not.toHaveBeenCalled();
+    }
+  } finally {
+    view.unmount();
+    await psdExportStore.dismiss(requestId);
+  }
+});
 
 it('tracks the pointer on the root application shell through an animation frame', () => {
   let frame: FrameRequestCallback | undefined;

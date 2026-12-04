@@ -26,5 +26,5 @@ it('rejects empty, unsupported, and oversized covers', () => {
 });
 
 it('uses the bundled project cover as the stable fallback', () => {
-  expect(defaultProjectCoverUrl).toBe('/project-default-cover.png');
+  expect(defaultProjectCoverUrl).toBe('./project-default-cover.png');
 });

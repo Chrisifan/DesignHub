@@ -1,3 +1,5 @@
+import { maxProviderAttachmentBytes } from '../../features/providers/image-input-policy';
+import { drawingImageCounts, isDrawingImageCount, type DrawingImageCount } from '../../features/agent/drawing-count';
 import { useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type RefObject } from 'react';
 
 import type { ConversationImageAttachment } from '../../features/agent/task-service';
@@ -32,6 +34,8 @@ type ConversationDockProps = {
   submitLabel: string;
   busyLabel?: string;
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  defaultImageCount?: DrawingImageCount;
+  onDefaultImageCountChange?: (count: DrawingImageCount) => void;
   generationRatio?: ProjectGenerationRatio;
   onGenerationRatioChange?: (ratio: ProjectGenerationRatio) => void;
   /** Kept for callers that still track managed references; references are intentionally quiet in the dock. */
@@ -49,7 +53,7 @@ type ConversationDockProps = {
 };
 
 const maxAttachmentCount = 8;
-const maxAttachmentBytes = 8 * 1024 * 1024;
+const maxAttachmentBytes = maxProviderAttachmentBytes;
 
 export const ConversationDock = ({
   variant,
@@ -65,6 +69,8 @@ export const ConversationDock = ({
   submitLabel,
   busyLabel,
   textareaRef,
+  defaultImageCount = 1,
+  onDefaultImageCountChange,
   generationRatio = 'original',
   onGenerationRatioChange,
   showGenerate = false,
@@ -80,7 +86,6 @@ export const ConversationDock = ({
 }: ConversationDockProps) => {
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const [previewAttachment, setPreviewAttachment] = useState<ConversationDockAttachment | null>(null);
-  const [inputFocused, setInputFocused] = useState(false);
   const compact = variant === 'compact';
 
   const addFiles = async (files: readonly File[]): Promise<void> => {
@@ -92,7 +97,7 @@ export const ConversationDock = ({
       .slice(0, Math.max(0, maxAttachmentCount - attachments.length))
       .filter((file) => {
         if (file.size <= maxAttachmentBytes) return true;
-        notify(t(locale, '图片不能超过 8 MiB。', 'Images must be 8 MiB or smaller.'));
+        notify(t(locale, '图片不能超过 100 MiB。', 'Images must be 100 MiB or smaller.'));
         return false;
       });
     if (!accepted.length) return;
@@ -142,7 +147,7 @@ export const ConversationDock = ({
   return (
     <>
       <form
-        className={`conversation-dock conversation-dock--${variant}${inputFocused ? ' conversation-dock--input-focused' : ''}`}
+        className={`conversation-dock conversation-dock--${variant}`}
         aria-label={t(locale, 'AI 操作坞', 'AI command dock')}
         aria-busy={busy}
         onSubmit={submit}
@@ -177,17 +182,22 @@ export const ConversationDock = ({
         <div className="conversation-dock__input-wrap">
           <textarea
             ref={textareaRef}
-            rows={compact ? 2 : 4}
+            rows={3}
             value={value}
             disabled={readOnly}
             aria-label={textareaLabel}
             placeholder={placeholder}
-            onFocus={() => setInputFocused(true)}
-            onBlur={() => setInputFocused(false)}
             onChange={(event) => onValueChange(event.target.value)}
             onPaste={paste}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                if (!busy && !readOnly && value.trim()) onSubmit();
+              }
+            }}
           />
         </div>
+        {busy && busyLabel && <div className="conversation-dock__status" role="status">{busyLabel}</div>}
         <div className="conversation-dock__toolbar">
           <div className="conversation-dock__toolbar-leading">
             <input
@@ -209,11 +219,6 @@ export const ConversationDock = ({
               disabled={readOnly}
               onClick={() => attachmentInputRef.current?.click()}
             />
-            <div className="conversation-dock__status" aria-live="polite">
-              {busy && busyLabel && <span className="conversation-dock__busy-label">{busyLabel}</span>}
-            </div>
-          </div>
-          <div className="conversation-dock__toolbar-actions">
             <Select
               className="conversation-dock__ratio-select"
               menuWidth={86}
@@ -229,6 +234,7 @@ export const ConversationDock = ({
                 if (isProjectGenerationRatio(value)) onGenerationRatioChange?.(value);
               }}
             />
+            <Select className="conversation-dock__count-select" menuWidth={88} menuClassName="conversation-dock__count-menu" ariaLabel={t(locale, '默认生成张数', 'Default image count')} value={String(defaultImageCount)} options={drawingImageCounts.map((count) => ({ value: String(count), label: t(locale, `${count} 张`, `${count} image${count === 1 ? '' : 's'}`) }))} disabled={readOnly || busy} onChange={(value) => { const count = Number(value); if (isDrawingImageCount(count)) onDefaultImageCountChange?.(count); }} />
             <Select
               className="conversation-dock__designer-select"
               menuWidth={174}
@@ -240,6 +246,8 @@ export const ConversationDock = ({
               onChange={(value) => onDesignerChange?.(value)}
               renderValue={(option) => renderDesignerAvatar(availableDesigners.find((profile) => profile.id === option?.value))}
             />
+          </div>
+          <div className="conversation-dock__toolbar-actions">
             {compact && onOpenTasks && <IconButton name="list" label={t(locale, '模型任务', 'Model tasks')} onClick={onOpenTasks} />}
             {compact && onOpenHistory && <IconButton name="history" label={t(locale, '版本历史', 'Version history')} onClick={onOpenHistory} />}
             {compact && showGenerate && onGenerate && (

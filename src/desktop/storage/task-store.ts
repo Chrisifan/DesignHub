@@ -1,10 +1,12 @@
+import { isDrawingImageCount } from '../../features/agent/drawing-count';
+import { isDrawingPlan, isDrawingReview } from '../../features/agent/drawing-quality';
 import { randomUUID } from 'node:crypto';
 import { access, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { constants, lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
-  designGenerationSlotIds,
+  drawingGenerationSlotIds,
   isPortfolioAnalysisDiagnostic,
   isSafeProviderCode,
   taskRecordKeys,
@@ -52,7 +54,8 @@ const isProviderFailure = (value: unknown): value is TaskProviderFailure => isRe
   && (value.providerCode === undefined || isSafeProviderCode(value.providerCode))
   && (value.retryAfterSeconds === undefined || (Number.isInteger(value.retryAfterSeconds) && Number(value.retryAfterSeconds) >= 0 && Number(value.retryAfterSeconds) <= 86_400));
 const isTaskDiagnostic = (value: unknown): boolean => isRecord(value)
-  && Object.keys(value).every((key) => ['host', 'causeName', 'causeCode'].includes(key))
+  && Object.keys(value).every((key) => ['host', 'causeName', 'causeCode', 'expectedWidth', 'expectedHeight', 'actualWidth', 'actualHeight', 'providerWidth', 'providerHeight'].includes(key))
+  && ['expectedWidth', 'expectedHeight', 'actualWidth', 'actualHeight', 'providerWidth', 'providerHeight'].every((key) => value[key] === undefined || Number.isSafeInteger(value[key]) && Number(value[key]) > 0 && Number(value[key]) <= 100_000)
   && (value.host === undefined || (typeof value.host === 'string' && value.host.length <= 253 && /^[a-z0-9.-]+$/iu.test(value.host)))
   && (value.causeName === undefined || (typeof value.causeName === 'string' && /^[A-Z0-9_-]{1,64}$/u.test(value.causeName)))
   && (value.causeCode === undefined || (typeof value.causeCode === 'string' && /^[A-Z0-9_-]{1,64}$/u.test(value.causeCode)));
@@ -86,8 +89,9 @@ const isToolCandidate = (value: unknown): value is ToolCandidate => isRecord(val
   && (value.model === undefined || typeof value.model === 'string')
   && (value.remoteRequestId === undefined || typeof value.remoteRequestId === 'string');
 const isGenerationSlot = (value: unknown): value is DesignGenerationSlot => isRecord(value)
-  && Object.keys(value).every((key) => ['id', 'direction', 'state', 'attempt', 'remoteRequestId', 'assetId', 'candidateId', 'errorCode', 'diagnostic', 'providerFailure', 'cost'].includes(key))
-  && designGenerationSlotIds.includes(value.id as DesignGenerationSlotId)
+  && Object.keys(value).every((key) => ['id', 'direction', 'state', 'attempt', 'remoteRequestId', 'assetId', 'candidateId', 'errorCode', 'diagnostic', 'providerFailure', 'cost', 'review', 'checkpoint'].includes(key))
+  && (value.checkpoint === undefined || isRecord(value.checkpoint) && typeof value.checkpoint.id === 'string' && /^[a-zA-Z0-9_-]{1,200}$/u.test(value.checkpoint.id) && typeof value.checkpoint.designId === 'string' && ['generated', 'ready', 'imported'].includes(String(value.checkpoint.stage)) && (value.checkpoint.assetId === undefined || typeof value.checkpoint.assetId === 'string') && (value.checkpoint.review === undefined || isDrawingReview(value.checkpoint.review)) && (value.checkpoint.cost === null || typeof value.checkpoint.cost === 'number' && Number.isFinite(value.checkpoint.cost) && value.checkpoint.cost >= 0))
+  && drawingGenerationSlotIds.includes(value.id as DesignGenerationSlotId)
   && typeof value.direction === 'string' && value.direction.trim().length > 0
   && (value.state === 'queued' || value.state === 'running' || value.state === 'completed' || value.state === 'failed' || value.state === 'cancelled')
   && Number.isInteger(value.attempt) && Number(value.attempt) > 0
@@ -99,12 +103,13 @@ const isGenerationSlot = (value: unknown): value is DesignGenerationSlot => isRe
   && (value.errorCode === undefined || typeof value.errorCode === 'string')
   && (value.diagnostic === undefined || isTaskDiagnostic(value.diagnostic))
   && (value.providerFailure === undefined || isProviderFailure(value.providerFailure))
+  && (value.review === undefined || isDrawingReview(value.review))
   && (value.cost === undefined || value.cost === null || (typeof value.cost === 'number' && Number.isFinite(value.cost) && value.cost >= 0));
 const isGenerationSlots = (value: unknown): value is DesignGenerationSlot[] => Array.isArray(value)
-  && (value.length === 1 || value.length === designGenerationSlotIds.length)
+  && (value.length >= 1 && value.length <= drawingGenerationSlotIds.length)
   && value.every(isGenerationSlot)
   && new Set(value.map((slot) => slot.id)).size === value.length
-  && value.every((slot, index) => slot.id === designGenerationSlotIds[index]);
+  && value.every((slot, index) => slot.id === drawingGenerationSlotIds[index]);
 const isRegion = (value: unknown): boolean => isRecord(value)
   && ['x', 'y', 'width', 'height'].every((key) => typeof value[key] === 'number' && Number.isFinite(value[key]) && value[key] >= 0)
   && Number(value.width) > 0 && Number(value.height) > 0;
@@ -147,6 +152,14 @@ const isResult = (value: unknown): value is NonNullable<TaskRecord['result']> =>
 const isTaskRecord = (value: unknown): value is TaskRecord => isRecord(value)
   && Object.keys(value).every((key) => taskRecordKeys.has(key as keyof TaskRecord))
   && typeof value.id === 'string' && value.id.trim().length > 0
+  && (value.imageCheckpoint === undefined || isRecord(value.imageCheckpoint) && typeof value.imageCheckpoint.id === 'string' && /^[a-zA-Z0-9_-]{1,200}$/u.test(value.imageCheckpoint.id) && ['generated', 'ready', 'imported'].includes(String(value.imageCheckpoint.stage)) && Array.isArray(value.imageCheckpoint.designIds) && value.imageCheckpoint.designIds.every((id) => typeof id === 'string') && (value.imageCheckpoint.assetIds === undefined || Array.isArray(value.imageCheckpoint.assetIds) && value.imageCheckpoint.assetIds.every((id) => typeof id === 'string')))
+  && (value.preparation === undefined || isRecord(value.preparation) && ['drawing', 'conversation', 'design-generation'].includes(String(value.preparation.kind)) && typeof value.preparation.inputId === 'string' && /^[a-zA-Z0-9_-]{1,200}$/u.test(value.preparation.inputId) && typeof value.preparation.completed === 'boolean')
+  && (value.defaultImageCount === undefined || isDrawingImageCount(value.defaultImageCount))
+  && (value.intentAssetIds === undefined || Array.isArray(value.intentAssetIds) && value.intentAssetIds.length <= 128 && value.intentAssetIds.every((id) => typeof id === 'string'))
+  && (value.explicitAssetIds === undefined || Array.isArray(value.explicitAssetIds) && value.explicitAssetIds.length <= 128 && value.explicitAssetIds.every((id) => typeof id === 'string'))
+  && (value.agentPlan === undefined || isDrawingPlan(value.agentPlan))
+  && (value.agentTurn === undefined || typeof value.agentTurn === 'boolean')
+  && (value.agentEvents === undefined || (Array.isArray(value.agentEvents) && value.agentEvents.length <= 200 && value.agentEvents.every((event) => isRecord(event) && Object.keys(event).every((key) => ['kind', 'at', 'detail'].includes(key)) && ['planning', 'checking', 'correcting', 'clarification', 'discussion', 'context', 'generation', 'persistence', 'completed', 'failed', 'cancelled', 'retry'].includes(String(event.kind)) && typeof event.at === 'string' && Number.isFinite(Date.parse(event.at)) && (event.detail === undefined || typeof event.detail === 'string'))))
   && typeof value.requestId === 'string' && value.requestId.trim().length > 0
   && (value.requestText === undefined || typeof value.requestText === 'string')
   && isTaskState(value.state)

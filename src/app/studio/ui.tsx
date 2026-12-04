@@ -332,6 +332,7 @@ export const Modal = ({
   locale,
   wide = false,
   footer,
+  initialFocusSelector,
 }: {
   title: string;
   children: ReactNode;
@@ -339,6 +340,7 @@ export const Modal = ({
   locale: Locale;
   wide?: boolean;
   footer?: ReactNode;
+  initialFocusSelector?: string;
 }) => {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -354,7 +356,7 @@ export const Modal = ({
     const content = dialog.querySelector<HTMLElement>('.dialog-content');
     const resetDialogFocus = (): void => {
       if (content) content.scrollTop = 0;
-      dialog.focus({ preventScroll: true });
+      (initialFocusSelector ? dialog.querySelector<HTMLElement>(initialFocusSelector) ?? dialog : dialog).focus({ preventScroll: true });
     };
     resetDialogFocus();
     const focusFrame = window.requestAnimationFrame(resetDialogFocus);

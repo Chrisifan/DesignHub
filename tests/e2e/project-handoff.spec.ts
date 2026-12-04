@@ -19,5 +19,5 @@ test('project package import exposes failure recovery through the bridge', async
 
   await openImport();
   await expect(page.getByRole('status')).toContainText('项目包已导入');
-  await expect(page.getByRole('button', { name: '导入项目', exact: true })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: '项目导航' }).getByRole('button', { name: '打开项目 导入项目', exact: true })).toBeVisible();
 });

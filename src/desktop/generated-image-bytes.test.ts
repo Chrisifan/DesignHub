@@ -48,3 +48,28 @@ it('accepts provider base64 image data without an additional request', async () 
   });
   expect(fetcher).not.toHaveBeenCalled();
 });
+
+it('aborts a generated-image download even when its fetcher ignores cancellation', async () => {
+  const controller = new AbortController();
+  let received: AbortSignal | null | undefined;
+  const pending = generatedImageBytes({ url: 'https://images.example/slow.png' }, async (_url, init) => {
+    received = init?.signal;
+    return new Promise<Response>(() => undefined);
+  }, controller.signal);
+  await vi.waitFor(() => expect(received).toBeDefined());
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  expect(received?.aborted).toBe(true);
+});
+
+it('aborts while reading an image response body', async () => {
+  const controller = new AbortController();
+  let reading = false;
+  const pending = generatedImageBytes({ url: 'https://images.example/slow.png' }, async () => ({
+    ok: true, headers: new Headers({ 'content-type': 'image/png' }),
+    arrayBuffer: async () => { reading = true; return new Promise<ArrayBuffer>(() => undefined); },
+  } as Response), controller.signal);
+  await vi.waitFor(() => expect(reading).toBe(true));
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+});

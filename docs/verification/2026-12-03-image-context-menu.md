@@ -1,0 +1,9 @@
+# Image context menu
+
+Replaced the floating image toolbar with a context menu on generated canvas images, imported reference layers and conversation result thumbnails. The menu keeps all eight existing image tools plus export and add-to-conversation actions. Reference layers also offer removal. Actions bind to the right-clicked image even when another image was previously selected. Editing still opens the existing parameter panel within the canvas; read-only projects retain export while disabling mutations.
+
+The menu renders in a portal, stays within the viewport, scrolls on short windows and supports arrow keys, Home/End, Escape and Shift+F10. Outside clicks, external scrolling and window resizing dismiss it. Right-button release no longer triggers Konva's normal image-selection handler and closes the menu.
+
+Browser regression also exposed a pre-existing timing gap between the 200 ms task poll and 1.2 second canvas refresh: completed generation placeholders could disappear before their images arrived, losing slot coordinates. The live poll now refreshes newly completed images together with task state. A focused regression failed before this fix and passed afterward. The placement fixture now returns independent snapshots like desktop IPC.
+
+Validation: 193 tests passed across eight relevant Vitest suites, with three existing skips. Four browser tests passed across image-context-menu, workspace-shell and canvas-placement specs, covering target selection, editing, export, reference removal, keyboard operation, narrow-window positioning and preservation of moved artwork. TypeScript, ESLint and the production build passed; the build retains its existing bundle-size advisory. Inspected screenshot: /tmp/designhub-image-context-menu.png. No model/provider requests were made. The full legacy browser suite was not run.

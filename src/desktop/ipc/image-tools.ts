@@ -83,6 +83,7 @@ export const createImageToolIpcHandlers = (deps: ImageToolIpcDeps) => {
   const hydratedJobs = new Map<string, Set<string>>();
   const hydratingJobs = new Map<string, Promise<ImageToolJobSnapshot | null>>();
   const saveQueues = new Map<string, Promise<void>>();
+  const failedSaves = new Set<string>();
   const saveSnapshot = async (library: ProjectLibraryHandle, snapshot: ImageToolJobSnapshot): Promise<void> => {
     const key = `${library.library.libraryId}:${snapshot.job.id}`;
     const previous = saveQueues.get(key) ?? Promise.resolve();
@@ -90,6 +91,10 @@ export const createImageToolIpcHandlers = (deps: ImageToolIpcDeps) => {
     saveQueues.set(key, next);
     try {
       await next;
+      failedSaves.delete(key);
+    } catch (error) {
+      failedSaves.add(key);
+      throw error;
     } finally {
       if (saveQueues.get(key) === next) saveQueues.delete(key);
     }
@@ -158,6 +163,11 @@ export const createImageToolIpcHandlers = (deps: ImageToolIpcDeps) => {
     if (library.library.openMode !== 'writable') throw new Error('PROJECT_LIBRARY_READ_ONLY');
   };
   return {
+    hasActiveWork: (): boolean => hydratingJobs.size > 0 || [...schedulers.values()].some((scheduler) => scheduler.hasActiveWork()),
+    flush: async (): Promise<void> => {
+      await Promise.all([...saveQueues.values()]);
+      if (failedSaves.size) throw new Error('IMAGE_TOOL_SAVE_FAILED');
+    },
     chooseInput: (event: Request, window: BrowserWindow) => choose(event, window, ['openFile', 'openDirectory', 'createDirectory']),
     chooseOutput: (event: Request, window: BrowserWindow) => choose(event, window, ['openDirectory', 'createDirectory']),
     scan: async (event: Request, input: unknown) => {

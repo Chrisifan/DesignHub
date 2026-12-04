@@ -228,7 +228,8 @@ export const createImageToolScheduler = (options: BatchSchedulerOptions = {}) =>
     if (running.size === 0 && !hasPendingWork()) return;
     await new Promise<void>((resolve) => idleWaiters.push(resolve));
   };
-  return { enqueue, get, pauseJob, resumeJob, cancelJob, cancelItem, retryItem, stop, waitForIdle };
+  const hasActiveWork = (): boolean => running.size > 0 || hasPendingWork();
+  return { enqueue, get, pauseJob, resumeJob, cancelJob, cancelItem, retryItem, stop, waitForIdle, hasActiveWork };
 };
 
 export const recoverBatchJob = (snapshot: BatchJobSnapshot): BatchJobSnapshot => {

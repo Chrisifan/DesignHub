@@ -9,18 +9,9 @@ it('adds the selected designer to the next home conversation only', async () => 
   render(
     <StudioHome
       locale="zh-CN"
-      projects={[]}
-      visibleProjects={[]}
       profiles={personaProfiles}
-      filter="all"
-      query=""
-      loadFailed={false}
       readOnly={false}
       conversationConnected
-      onFilterChange={vi.fn()}
-      onQueryChange={vi.fn()}
-      onOpenProject={vi.fn()}
-      onRetry={vi.fn()}
       onSubmit={onSubmit}
       notify={vi.fn()}
     />,
@@ -31,25 +22,16 @@ it('adds the selected designer to the next home conversation only', async () => 
   expect(screen.queryByLabelText('提示词建议')).toBeNull();
   fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: '设计海报' } });
   fireEvent.click(screen.getByRole('button', { name: '发送并创建项目' }));
-  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ message: '设计海报', attachments: [], generationRatio: 'original', designerId: 'paper-type' }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ message: '设计海报', attachments: [], generationRatio: 'original', defaultImageCount: 1, designerId: 'paper-type' }));
   expect(screen.getByRole('combobox', { name: '设计师' })).toHaveValue('');
 });
 
 it('clears the pending designer when the workspace changes', async () => {
   const props = {
     locale: 'zh-CN' as const,
-    projects: [],
-    visibleProjects: [],
     profiles: personaProfiles,
-    filter: 'all' as const,
-    query: '',
-    loadFailed: false,
     readOnly: false,
     conversationConnected: true,
-    onFilterChange: vi.fn(),
-    onQueryChange: vi.fn(),
-    onOpenProject: vi.fn(),
-    onRetry: vi.fn(),
     onSubmit: vi.fn(async () => true),
     notify: vi.fn(),
   };
@@ -66,18 +48,9 @@ it('opens a designer profile from the home rail without selecting it for the con
   render(
     <StudioHome
       locale="zh-CN"
-      projects={[]}
-      visibleProjects={[]}
       profiles={personaProfiles}
-      filter="all"
-      query=""
-      loadFailed={false}
       readOnly={false}
       conversationConnected
-      onFilterChange={vi.fn()}
-      onQueryChange={vi.fn()}
-      onOpenProject={vi.fn()}
-      onRetry={vi.fn()}
       onSubmit={vi.fn(async () => true)}
       notify={vi.fn()}
     />,
@@ -95,18 +68,9 @@ it('moves product identity into the home body and widens the empty-state convers
   render(
     <StudioHome
       locale="zh-CN"
-      projects={[]}
-      visibleProjects={[]}
       profiles={[]}
-      filter="all"
-      query=""
-      loadFailed={false}
       readOnly={false}
       conversationConnected
-      onFilterChange={vi.fn()}
-      onQueryChange={vi.fn()}
-      onOpenProject={vi.fn()}
-      onRetry={vi.fn()}
       onSubmit={vi.fn(async () => true)}
       onNewProject={vi.fn()}
       notify={vi.fn()}
@@ -127,18 +91,9 @@ it('hides the designer inspiration rail when no usable designer exists', () => {
   render(
     <StudioHome
       locale="zh-CN"
-      projects={[{ id: 'p1', name: '项目', enName: 'Project', description: '', enDescription: '', designers: [], artwork: 'blank' }]}
-      visibleProjects={[]}
       profiles={[{ ...personaProfiles[0], status: 'archived' }]}
-      filter="all"
-      query=""
-      loadFailed={false}
       readOnly={false}
       conversationConnected
-      onFilterChange={vi.fn()}
-      onQueryChange={vi.fn()}
-      onOpenProject={vi.fn()}
-      onRetry={vi.fn()}
       onSubmit={vi.fn(async () => true)}
       onNewProject={vi.fn()}
       notify={vi.fn()}

@@ -764,7 +764,8 @@ const addProjectDesignsForHandle = (handle: ProjectLibraryHandle, input: { libra
   const current = getProjectMetadata(handle, input.projectId);
   if (!current) throw new Error('PROJECT_NOT_FOUND');
   const existing = current.designs ?? [];
-  const merged = [...existing, ...input.designs];
+  const incoming = new Map(input.designs.map((design) => [design.id, design]));
+  const merged = [...existing.map((design) => incoming.get(design.id) ?? design), ...input.designs.filter((design) => !existing.some((current) => current.id === design.id))];
   const next = updateProjectMetadataForHandle(handle, { libraryId: input.libraryId, projectId: input.projectId, patch: { designs: merged, ...(input.canvasLayout ? { canvasLayout: { ...input.canvasLayout, nodes: { ...current.canvasLayout?.nodes, ...input.canvasLayout.nodes } } } : {}) } });
   return structuredClone(next.designs ?? []);
 };

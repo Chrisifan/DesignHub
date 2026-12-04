@@ -14,6 +14,13 @@ it('requests native platform material while retaining a solid background fallbac
   const windowsOptions = createWindowOptions('win32');
 
   expect(windowsOptions.backgroundMaterial).toBe('mica');
-  expect(windowsOptions.backgroundColor).toBe('#0f131c');
+  expect(windowsOptions.backgroundColor).toBe('#141414');
   expect(windowsOptions.titleBarOverlay).toBe(true);
+});
+
+it('lets the macOS sidebar material show through the unpainted sidebar without a transparent window', () => {
+  const options = createWindowOptions('darwin');
+  expect(options.backgroundColor).toBe('#00000000');
+  expect(options.vibrancy).toBe('sidebar');
+  expect(options.transparent).not.toBe(true);
 });

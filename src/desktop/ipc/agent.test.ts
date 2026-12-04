@@ -12,6 +12,17 @@ const makeFixture = (url: string) => {
 
 const task: TaskRecord = { id: 'task-1', requestId: 'request-1', state: 'running', cancelRequested: false, attempt: 1 };
 
+it('accepts direct drawing only for an explicit project in a writable trusted library', async () => {
+  const fixture = makeFixture('http://localhost:5173/');
+  const workspace = { library: { libraryId: 'workspace-1', openMode: 'writable' } };
+  const handler = createConversationHandler(fixture.window, 'http://localhost:5173/', () => workspace as never, async () => task);
+  const input = { libraryId: 'workspace-1', projectId: 'project-1', connectionId: 'images', message: '画海报', execution: 'drawing-agent', generationRatio: '1:1' };
+  await expect(handler(fixture.event, input)).resolves.toEqual(task);
+  for (const invalid of [{ ...input, projectId: undefined, source: { kind: 'designer-draft', id: 'draft' } }, { ...input, generationRatio: 'bad' }, { ...input, execution: 'unknown' }]) await expect(handler(fixture.event, invalid)).resolves.toBeNull();
+  workspace.library.openMode = 'read-only';
+  await expect(handler(fixture.event, input)).resolves.toBeNull();
+});
+
 it('accepts a conversation only from the active trusted workspace', async () => {
   const fixture = makeFixture('http://localhost:5173/?preview=1');
   const workspace = { library: { libraryId: 'workspace-1' } };
@@ -264,4 +275,15 @@ it('accepts designer artwork generation only for an explicit designer draft', as
     connectionId: 'provider-1',
     prompt: 'Original art director portrait',
   })).resolves.toBeNull();
+});
+
+it('validates the default count and accepts retries for the extended drawing output slots', async () => {
+  const fixture = makeFixture('http://localhost:5173/');
+  const workspace = { library: { libraryId: 'workspace-1', openMode: 'writable' } };
+  const submit = createConversationHandler(fixture.window, 'http://localhost:5173/', () => workspace as never, async (_workspace, input) => { expect(input.defaultImageCount).toBe(4); return task; });
+  const input = { execution: 'drawing-agent', libraryId: 'workspace-1', projectId: 'project', connectionId: 'images', message: '画海报', defaultImageCount: 4 };
+  await expect(submit(fixture.event, input)).resolves.toEqual(task);
+  for (const count of [0, 9, '3', 2.5]) await expect(submit(fixture.event, { ...input, defaultImageCount: count })).resolves.toBeNull();
+  const retry = createDesignGenerationSlotRetryHandler(fixture.window, 'http://localhost:5173/', () => workspace as never, async () => task);
+  await expect(retry(fixture.event, { libraryId: 'workspace-1', taskId: 'task', slotId: 'image-8' })).resolves.toEqual(task);
 });

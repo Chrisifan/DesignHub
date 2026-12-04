@@ -1,0 +1,5 @@
+# Image review tooltip
+
+Replaced inline expanding review details with the existing portal/popover Tooltip. Status buttons stay below their thumbnails; hovering or keyboard focus opens review details in an independent surface to the right, clamped to the viewport. Long summaries scroll within a bounded surface. The optional hoverable behavior allows moving from trigger to tooltip without closing it. Keyboard users can scroll using arrows, Page Up/Down and Home/End while retaining trigger focus; Escape dismisses the tooltip. Existing short tooltips retain their immediate-dismiss behavior.
+
+Verified 12 component tests across AgentTimeline, Tooltip and shared UI. Browser tests verified unchanged card dimensions and positions within the conversation's scroll content, overflow scrolling, mouse transfer, keyboard viewing/dismissal and image/canvas focus. Two existing composer browser tests also passed. TypeScript, ESLint, production build and whitespace check passed. Screenshot inspected: /tmp/designhub-review-tooltip.png. No provider requests were needed.

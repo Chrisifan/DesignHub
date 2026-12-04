@@ -14,6 +14,8 @@ import {
 import type { Locale } from '../i18n';
 import type { PageProps, Theme, View } from './types';
 import { DesignerLibrary } from './DesignerLibrary';
+import { AppUpdateSettings } from './AppUpdateSettings';
+import { ProviderImageSettings } from './ProviderImageSettings';
 import { Drawer } from './Drawer';
 import { PageToolbarSlot } from './PageToolbar';
 import type { PersonaProfile } from './personas';
@@ -728,7 +730,7 @@ const TasksPage = ({
   }, [active, libraryId, loadRequest]);
   const matchesCategory = (task: TaskRecord, value: TaskCategory): boolean => {
     if (value === 'all') return true;
-    if (value === 'failed') return task.state === 'failed' || task.state === 'cancelled' || task.errorCode === 'RESULT_UNKNOWN_AFTER_RESTART';
+    if (value === 'failed') return task.state === 'failed' || task.state === 'cancelled' || task.state === 'unknown';
     return task.state === value;
   };
   const taskCategories: Array<{ value: TaskCategory; label: string }> = [
@@ -773,11 +775,14 @@ const TasksPage = ({
   };
   const stopTask = async (taskId: string): Promise<void> => {
     if (!libraryId) return;
-    const stopped = await getDesktopApi().cancelTask?.(libraryId, taskId);
-    if (!stopped) return;
-    setTasks((current) => current.map((task) => task.id === taskId
-      ? { ...task, state: 'cancelled', cancelRequested: true, updatedAt: new Date().toISOString() }
-      : task));
+    try {
+      const stopped = await getDesktopApi().cancelTask?.(libraryId, taskId);
+      if (stopped) setTasks((current) => current.map((task) => task.id === taskId
+        ? { ...task, cancelRequested: true, updatedAt: new Date().toISOString() }
+        : task));
+      const latest = await getDesktopApi().listTasks?.(libraryId);
+      if (latest) setTasks(latest);
+    } catch (error) { setLoadError(error); }
   };
   const retryTask = async (taskId: string): Promise<void> => {
     if (!libraryId) return;
@@ -796,7 +801,7 @@ const TasksPage = ({
     const completed = task.generationSlots.filter((slot) => slot.state === 'completed').length;
     return t(locale, `候选 ${completed}/${task.generationSlots.length}`, `Candidates ${completed}/${task.generationSlots.length}`);
   };
-  const taskCapabilityLabel = (task: TaskRecord): string => ({
+  const taskCapabilityLabel = (task: TaskRecord): string => task.capability === 'vision-analysis' && task.sourceAssetId && !task.portfolio ? t(locale, '水印识别', 'Watermark detection') : ({
     conversation: t(locale, '对话', 'Conversation'),
     'design-generation': t(locale, '设计生成', 'Design generation'),
     'image-generation': t(locale, '图片生成', 'Image generation'),
@@ -804,7 +809,7 @@ const TasksPage = ({
     'local-transform': t(locale, '本地转换', 'Local transform'),
     'vision-analysis': t(locale, '作品集分析', 'Portfolio analysis'),
   })[task.capability ?? ''] ?? task.capability ?? t(locale, '模型任务', 'Model task');
-  const taskStateLabel = (task: TaskRecord): string => task.state === 'queued'
+  const taskStateLabel = (task: TaskRecord): string => task.cancelRequested && ['queued', 'running'].includes(task.state) ? t(locale, '正在停止', 'Stopping') : task.state === 'queued'
     ? t(locale, '排队', 'Queued')
     : task.state === 'running'
       ? t(locale, '处理中', 'Running')
@@ -812,10 +817,10 @@ const TasksPage = ({
         ? t(locale, '已完成', 'Completed')
         : task.state === 'cancelled'
           ? t(locale, '已取消', 'Cancelled')
-          : task.errorCode === 'RESULT_UNKNOWN_AFTER_RESTART'
+          : task.state === 'unknown'
             ? t(locale, '结果未知', 'Result unknown')
             : t(locale, '失败', 'Failed');
-  const taskTone = (task: TaskRecord): BadgeTone => task.errorCode === 'RESULT_UNKNOWN_AFTER_RESTART'
+  const taskTone = (task: TaskRecord): BadgeTone => task.state === 'unknown'
     ? 'warning'
     : task.state === 'failed'
       ? 'error'
@@ -827,7 +832,7 @@ const TasksPage = ({
   const taskSummary = (task: TaskRecord): string => {
     const guidance = task.state === 'failed' || task.state === 'cancelled'
       ? task.capability === 'vision-analysis'
-        ? t(locale, '请重新选择作品集来源', 'Select portfolio sources again')
+        ? task.sourceAssetId && !task.portfolio ? t(locale, '请从原图重新识别水印', 'Detect watermarks again from the source image') : t(locale, '请重新选择作品集来源', 'Select portfolio sources again')
         : task.capability === 'image-editing' && (!task.sourceAssetId || task.hasMask !== false || task.region)
           ? t(locale, '请重新选择原图', 'Select the source image again')
           : undefined
@@ -878,8 +883,8 @@ const TasksPage = ({
       eyebrow={t(locale, '运行记录', 'Run history')}
       description={t(
         locale,
-        '查看由项目或草稿提交的模型计算任务。',
-        'Review model compute tasks submitted by projects or drafts.',
+        '查看由项目或草稿提交的模型计算任务。停止会中断本地请求与后续步骤；服务商已开始的计算可能仍会继续。',
+        'Review model compute tasks submitted by projects or drafts. Stopping interrupts local requests and later steps; provider computation already started may continue.',
       )}
     />
     <PageToolbarSlot active={active}>
@@ -912,7 +917,7 @@ const TasksPage = ({
         const summary = taskSummary(task);
         const result = taskResult(task);
         const time = taskTime(task);
-        const canRetry = !task.generationSlots?.length && (task.state === 'failed' || task.state === 'cancelled') && task.capability !== 'vision-analysis' && !(task.capability === 'image-editing' && (!task.sourceAssetId || task.hasMask !== false || task.region));
+        const canRetry = !task.generationSlots?.length && (task.state === 'failed' || task.state === 'cancelled' || task.state === 'unknown') && task.capability !== 'vision-analysis' && !(task.capability === 'image-editing' && (!task.sourceAssetId || task.hasMask !== false || task.region));
         const capabilityLabel = taskCapabilityLabel(task);
         return <article className="task-row" aria-label={task.id} key={task.id}>
           <strong className="task-row__cell task-row__type" title={capabilityLabel}>{capabilityLabel}</strong>
@@ -929,7 +934,7 @@ const TasksPage = ({
             : result.label}</span>
           <time className="task-row__cell task-row__time" dateTime={task.updatedAt ?? task.createdAt} title={time.title}>{time.label}</time>
           <span className="task-row__actions">
-            {(task.state === 'queued' || task.state === 'running') && <IconButton name="x" label={t(locale, '停止', 'Stop')} onClick={() => { void stopTask(task.id); }} />}
+            {(task.state === 'queued' || task.state === 'running') && <IconButton name="x" label={task.cancelRequested ? t(locale, '正在停止…', 'Stopping…') : t(locale, '停止', 'Stop')} disabled={task.cancelRequested} onClick={() => { void stopTask(task.id); }} />}
             {canRetry && <IconButton name="rotate-ccw" label={t(locale, '重试', 'Retry')} onClick={() => { void retryTask(task.id); }} />}
           </span>
         </article>;
@@ -1312,12 +1317,13 @@ const SettingsPage = ({
   onLocaleChange,
   notify,
   libraryId,
+  readOnly,
   operatorName = '',
   onOperatorNameChange,
 }: Pick<
   LibraryPagesProps,
   'locale' | 'theme' | 'navigate' | 'onThemeChange' | 'onLocaleChange'
-> & { notify?: (message: string) => void; libraryId?: string; operatorName?: string; onOperatorNameChange?: (name: string) => void }) => {
+> & { notify?: (message: string) => void; libraryId?: string; readOnly?: boolean; operatorName?: string; onOperatorNameChange?: (name: string) => void }) => {
   const [hasConnectedModel, setHasConnectedModel] = useState(false);
   useEffect(() => {
     let cancelled = false;
@@ -1353,6 +1359,8 @@ const SettingsPage = ({
       )}
     />
     <div className="settings-layout">
+      <AppUpdateSettings locale={locale} />
+      <ProviderImageSettings key={libraryId} locale={locale} libraryId={libraryId} readOnly={readOnly} />
       <section className="settings-section">
         <div className="settings-section-heading">
           <span className="settings-icon">
@@ -1643,6 +1651,7 @@ export const LibraryPages = ({
         operatorName={operatorName}
         onOperatorNameChange={onOperatorNameChange}
         libraryId={libraryId}
+        readOnly={readOnly}
       />
     ),
   };

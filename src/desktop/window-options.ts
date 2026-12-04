@@ -9,7 +9,7 @@ export const createWindowOptions = (platform: string): BrowserWindowConstructorO
   titleBarOverlay: platform === 'win32',
   vibrancy: platform === 'darwin' ? 'sidebar' : undefined,
   backgroundMaterial: platform === 'win32' ? 'mica' : undefined,
-  backgroundColor: '#0f131c',
+  backgroundColor: platform === 'darwin' ? '#00000000' : '#141414',
   webPreferences: {
     nodeIntegration: false,
     contextIsolation: true,

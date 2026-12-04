@@ -6,13 +6,36 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: read
+
 jobs:
   verify:
+    environment: release
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, windows-2022]
+        include:
+          - os: macos-15
+            platform: darwin
+            arch: arm64
+          - os: macos-15-intel
+            platform: darwin
+            arch: x64
+          - os: windows-2022
+            platform: win32
+            arch: x64
     runs-on: ${{ matrix.os }}
+    env:
+      DESIGNHUB_UPDATE_BASE_URL: ${{ vars.DESIGNHUB_UPDATE_BASE_URL }}
+      DESIGNHUB_RELEASE_ARCH: ${{ matrix.arch }}
+      DESIGNHUB_RELEASE_NOTES: ${{ vars.DESIGNHUB_RELEASE_NOTES }}
+      DESIGNHUB_MAC_SIGN_IDENTITY: ${{ secrets.DESIGNHUB_MAC_SIGN_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      DESIGNHUB_WINDOWS_CERT_PASSWORD: ${{ secrets.DESIGNHUB_WINDOWS_CERT_PASSWORD }}
+      DESIGNHUB_WINDOWS_CERT_THUMBPRINT: ${{ secrets.DESIGNHUB_WINDOWS_CERT_THUMBPRINT }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -22,13 +45,77 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+          architecture: ${{ matrix.arch }}
       - run: pnpm install --frozen-lockfile
+      - name: Verify native runner and update configuration
+        shell: bash
+        run: |
+          node -e 'if (process.arch !== process.env.DESIGNHUB_RELEASE_ARCH) process.exit(1); const u = new URL(process.env.DESIGNHUB_UPDATE_BASE_URL); if (u.protocol !== "https:" || u.username || u.password || u.search || u.hash) process.exit(1)'
+      - name: Import macOS signing certificate
+        if: runner.os == 'macOS'
+        env:
+          DESIGNHUB_MAC_CERT_BASE64: ${{ secrets.DESIGNHUB_MAC_CERT_BASE64 }}
+          DESIGNHUB_MAC_CERT_PASSWORD: ${{ secrets.DESIGNHUB_MAC_CERT_PASSWORD }}
+          DESIGNHUB_KEYCHAIN_PASSWORD: ${{ secrets.DESIGNHUB_KEYCHAIN_PASSWORD }}
+        run: |
+          test -n "$DESIGNHUB_MAC_SIGN_IDENTITY"
+          test -n "$APPLE_ID"
+          test -n "$APPLE_APP_SPECIFIC_PASSWORD"
+          test -n "$APPLE_TEAM_ID"
+          printf '%s' "$DESIGNHUB_MAC_CERT_BASE64" | base64 --decode > "$RUNNER_TEMP/designhub-signing.p12"
+          security create-keychain -p "$DESIGNHUB_KEYCHAIN_PASSWORD" "$RUNNER_TEMP/designhub-signing.keychain-db"
+          security set-keychain-settings -lut 21600 "$RUNNER_TEMP/designhub-signing.keychain-db"
+          security unlock-keychain -p "$DESIGNHUB_KEYCHAIN_PASSWORD" "$RUNNER_TEMP/designhub-signing.keychain-db"
+          security import "$RUNNER_TEMP/designhub-signing.p12" -P "$DESIGNHUB_MAC_CERT_PASSWORD" -k "$RUNNER_TEMP/designhub-signing.keychain-db" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$DESIGNHUB_KEYCHAIN_PASSWORD" "$RUNNER_TEMP/designhub-signing.keychain-db"
+          security list-keychains -d user -s "$RUNNER_TEMP/designhub-signing.keychain-db"
+      - name: Prepare Windows signing certificate
+        if: runner.os == 'Windows'
+        env:
+          DESIGNHUB_WINDOWS_CERT_BASE64: ${{ secrets.DESIGNHUB_WINDOWS_CERT_BASE64 }}
+        shell: pwsh
+        run: |
+          if (-not $env:DESIGNHUB_WINDOWS_CERT_BASE64 -or -not $env:DESIGNHUB_WINDOWS_CERT_PASSWORD -or -not $env:DESIGNHUB_WINDOWS_CERT_THUMBPRINT) { throw 'Windows signing secrets are required' }
+          $certificate = Join-Path $env:RUNNER_TEMP 'designhub-signing.pfx'
+          [IO.File]::WriteAllBytes($certificate, [Convert]::FromBase64String($env:DESIGNHUB_WINDOWS_CERT_BASE64))
+          "DESIGNHUB_WINDOWS_CERT_FILE=$certificate" >> $env:GITHUB_ENV
+      - run: pnpm exec playwright install chromium
+      - name: Build before browser and native release checks
+        run: pnpm build
       - name: Release checks
-        run: pnpm release:check --package
-      - name: Upload unsigned artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
+        run: pnpm release:check
+      - name: Make signed installers and update packages
+        run: pnpm make --arch=${{ matrix.arch }}
+      - name: Verify signatures and prepare immutable update directory
+        run: pnpm updates:prepare
+      - uses: actions/upload-artifact@v4
         with:
-          name: designhub-${{ matrix.os }}
-          path: out/**
-          if-no-files-found: ignore
+          name: verified-update-${{ matrix.platform }}-${{ matrix.arch }}
+          path: out/updates/**
+          if-no-files-found: error
+      - name: Remove signing material
+        if: always()
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then security delete-keychain "$RUNNER_TEMP/designhub-signing.keychain-db" || true; fi
+          rm -f "$RUNNER_TEMP/designhub-signing.p12" "$RUNNER_TEMP/designhub-signing.pfx"
+
+  assemble:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: verified-update-*
+          path: updates
+          merge-multiple: true
+      - name: Require all release targets
+        run: |
+          test -f updates/stable/darwin/arm64/latest.json
+          test -f updates/stable/darwin/x64/latest.json
+          test -f updates/stable/win32/x64/latest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: designhub-self-hosted-updates
+          path: updates/**
+          if-no-files-found: error

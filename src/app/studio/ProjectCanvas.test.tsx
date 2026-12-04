@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ProjectCanvas, generationDesignNodeIds, getAnalysisHistory, getLatestConversationTask, getPendingCanvasDesigns, imageToolDesignAnchors } from './ProjectCanvas';
+import { updatePreparation } from '../updates/preparation';
 import type { ConversationImageAttachment } from '../../features/agent/task-service';
 import type { ProjectCanvasLayout, ProjectDesign } from '../../features/projects/metadata';
 import type { ProjectGenerationRatio } from '../../features/projects/size';
@@ -17,13 +18,14 @@ type StageMockProps = {
   onSelect: (designId: string | null) => void;
   onAddToConversation?: (designId: string) => void;
   onCanvasBackground?: () => void;
+  onImageContextMenu?: (designId: string, point: { x: number; y: number }) => void;
   onImportImages?: (files: readonly File[]) => void;
   children?: ReactNode;
 };
 
 vi.mock('./ProjectCanvasStage', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./ProjectCanvasStage')>()),
-  ProjectCanvasStage: ({ designs, selectedDesignIds = [], pendingDesigns = [], onSelect, onAddToConversation, onCanvasBackground, onImportImages }: StageMockProps) => (
+  ProjectCanvasStage: ({ designs, selectedDesignIds = [], pendingDesigns = [], onSelect, onAddToConversation, onCanvasBackground, onImportImages, onImageContextMenu }: StageMockProps) => (
     <div
       aria-label="设计画布内容"
       data-testid="project-canvas-stage"
@@ -38,6 +40,7 @@ vi.mock('./ProjectCanvasStage', async (importOriginal) => ({
           key={design.id}
           aria-label={`设计稿 ${design.title}`}
           aria-pressed={selectedDesignIds.includes(design.id)}
+          onContextMenu={(event) => { event.preventDefault(); onImageContextMenu?.(design.id, { x: event.clientX, y: event.clientY }); }}
           onClick={() => onSelect(design.id)}
           onDoubleClick={() => onAddToConversation?.(design.id)}
         >
@@ -48,7 +51,33 @@ vi.mock('./ProjectCanvasStage', async (importOriginal) => ({
   ),
 }));
 
+const openImageMenu = (target?: HTMLElement) => {
+  const images = screen.getAllByRole('button', { name: /^设计稿 / });
+  fireEvent.contextMenu(target ?? images.find((image) => image.getAttribute('aria-pressed') === 'true') ?? images[0]!, { clientX: 450, clientY: 250 });
+};
+const clickImageAction = (name: string | RegExp) => {
+  openImageMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name }));
+};
+
 const originalDesktopApi = window.designhub;
+
+it.each([true, false])('prepares queued canvas saves for update installation and propagates save success=%s', async (success) => {
+  const design: ProjectDesign = { id: 'update-image', projectId: 'project-1', assetId: 'asset-1', sourceTaskId: 'task-1', width: 800, height: 600, title: '升级前保存', createdAt: '2026-12-03T00:00:00Z' };
+  const layout: ProjectCanvasLayout = { viewport: { zoom: 1, offsetX: 0, offsetY: 0 }, nodes: { 'update-image': { x: 0, y: 0 } }, selectedDesignIds: [] };
+  window.designhub = {
+    listProjectDesigns: async () => [design], loadProjectCanvasLayout: async () => layout, listTasks: async () => [],
+    saveProjectCanvasLayout: async (input) => success ? input.layout : null,
+  };
+  const view = render(<ProjectCanvas locale="zh-CN" project={{ id: 'project-1', libraryId: 'workspace-1', name: '项目', enName: 'Project', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [design], canvasLayout: layout }} libraryId="workspace-1" readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitConversation={async () => null} onSubmitDesignGeneration={async () => null} />);
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.click(screen.getByRole('button', { name: '设计稿 升级前保存' }));
+  await act(async () => {
+    if (success) await expect(updatePreparation.flush()).resolves.toBeUndefined();
+    else await expect(updatePreparation.flush()).rejects.toThrow('CANVAS_SAVE_FAILED');
+  });
+  view.unmount();
+});
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
@@ -106,6 +135,21 @@ const renderProjectCanvasWithTasks = (
     />,
   );
 };
+
+it('loads completed image slots with the fast task poll before removing their canvas placeholders', async () => {
+  vi.useFakeTimers();
+  const running: TaskRecord = { ...conversation({ id: 'generation', createdAt: '2026-12-03T00:00:00Z', state: 'running' }), agentTurn: true, capability: 'design-generation', source: { kind: 'project', id: 'project-1' }, generationSlots: [{ id: 'primary', direction: 'primary', state: 'running', attempt: 1 }], agentEvents: [{ kind: 'generation', at: '2026-12-03T00:00:00Z' }] };
+  let records = [running];
+  renderProjectCanvasWithTasks(() => records);
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.getByLabelText('正在处理图片 generation-primary')).toBeVisible();
+  const result: ProjectDesign = { id: 'result', assetId: 'result-asset', sourceTaskId: 'generation', title: '图片 1', width: 1080, height: 1440, createdAt: '2026-12-03T00:00:01Z' };
+  window.designhub!.listProjectDesigns = vi.fn(async () => [result]);
+  records = [{ ...running, state: 'completed', generationSlots: [{ id: 'primary', direction: 'primary', state: 'completed', attempt: 1, assetId: result.assetId }] }];
+  await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+  expect(screen.getByRole('button', { name: '设计稿 图片 1' })).toBeVisible();
+  expect(screen.queryByLabelText('正在处理图片 generation-primary')).not.toBeInTheDocument();
+});
 
 it('releases the composer when polling observes that its active conversation was deleted', async () => {
   vi.useFakeTimers();
@@ -1150,14 +1194,14 @@ describe('ProjectCanvas design references', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: '设计稿 待处理图片' }));
-    fireEvent.click(screen.getByRole('button', { name: '去除背景' }));
+    clickImageAction('去除背景');
     fireEvent.click(screen.getByRole('button', { name: '执行' }));
 
     expect(await screen.findByLabelText('正在处理图片 task-tool-placeholder')).toHaveTextContent('800 × 600');
     expect(screen.queryByRole('dialog', { name: '去除背景' })).not.toBeInTheDocument();
   });
 
-  it('shows image tools in the left toolbar and applies the selected image', async () => {
+  it('shows eight image tools in the context menu and applies the clicked image', async () => {
     const design: ProjectDesign = {
       id: 'design-tool-target', projectId: 'project-1', assetId: 'asset-tool-target', sourceTaskId: 'generation-1',
       width: 800, height: 600, title: '商品图', createdAt: '2026-10-10T00:00:00.000Z',
@@ -1187,20 +1231,15 @@ describe('ProjectCanvas design references', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: '设计稿 商品图' }));
-    expect(screen.getByRole('toolbar', { name: '图片工具' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '画布图像工具' })).not.toBeInTheDocument();
-    const toolButtons = [...screen.getByRole('toolbar', { name: '图片工具' }).querySelectorAll('button')];
+    expect(screen.queryByRole('toolbar', { name: '图片工具' })).not.toBeInTheDocument();
+    openImageMenu();
+    const menu = screen.getByRole('menu', { name: '图片操作' });
+    const toolButtons = within(menu).getAllByRole('menuitem').slice(3);
     expect(toolButtons).toHaveLength(8);
-    expect(toolButtons.map((button) => button.querySelector('.ui-icon')?.getAttribute('style'))).toEqual(
-      imageTools.map((tool) => expect.stringContaining(`image-tool-${tool}.svg`)),
-    );
-    const exportIcon = screen.getByRole('button', { name: '导出所选设计稿' }).querySelector('.ui-icon');
-    expect(exportIcon).toHaveStyle({ width: '20px', height: '20px' });
+    expect(toolButtons.map((button) => button.querySelector('.ui-icon')?.getAttribute('style'))).toEqual(imageTools.map((tool) => expect.stringContaining(`image-tool-${tool}.svg`)));
+    const exportIcon = within(menu).getByRole('menuitem', { name: '导出图片' }).querySelector('.ui-icon');
     expect(exportIcon?.getAttribute('style')).toContain('canvas-export.svg');
-    toolButtons.forEach((button) => {
-      expect(button.querySelector('.ui-icon')).toHaveStyle({ width: '20px', height: '20px' });
-    });
-    fireEvent.click(screen.getByRole('button', { name: '去除背景' }));
+    fireEvent.click(within(menu).getByRole('menuitem', { name: '去除背景' }));
     fireEvent.click(screen.getByRole('button', { name: '执行' }));
 
     await waitFor(() => expect(onSubmitImageTask).toHaveBeenCalledWith(expect.objectContaining({
@@ -1260,7 +1299,7 @@ describe('ProjectCanvas design references', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: '设计稿 Selected image' }));
-    fireEvent.click(within(screen.getByRole('toolbar', { name: 'Image tools' })).getByRole('button', { name: testCase.label }));
+    clickImageAction(testCase.label);
     const dialog = within(screen.getByRole('dialog', { name: testCase.label }));
     if (testCase.prompt) fireEvent.change(dialog.getByRole('textbox', { name: 'Prompt' }), { target: { value: testCase.prompt } });
     if (testCase.regional) {
@@ -1315,7 +1354,7 @@ describe('ProjectCanvas design references', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: '设计稿 直接图片' }));
-    fireEvent.click(screen.getByRole('button', { name: '去除背景' }));
+    clickImageAction('去除背景');
     expect(screen.getByRole('dialog', { name: '去除背景' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '打开主海报' })).not.toBeInTheDocument();
   });
@@ -1353,7 +1392,7 @@ describe('ProjectCanvas design references', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: '设计稿 背景来源测试' }));
-    fireEvent.click(screen.getByRole('button', { name: '替换背景' }));
+    clickImageAction('替换背景');
     const dialog = screen.getByRole('dialog', { name: '替换背景' });
     fireEvent.click(within(dialog).getByRole('combobox', { name: '背景来源' }));
     fireEvent.click(screen.getByRole('option', { name: '素材' }));
@@ -1389,59 +1428,39 @@ describe('ProjectCanvas design references', () => {
     renderProjectCanvasWithTasks([analysis]);
 
     expect(await screen.findByText('你希望修改图一还是图二？')).toBeVisible();
-    expect(screen.getByRole('button', { name: '生成单张' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '生成多张' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '生成单张' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '生成多张' })).not.toBeInTheDocument();
   });
 
-  it('reanalyzes a blocked saved analysis with its original images and thread', async () => {
-    const analysis: TaskRecord = {
-      ...conversation({ id: 'blocked-analysis', createdAt: '2026-10-26T08:20:00.000Z' }),
-      requestText: '参考图一构图，使用图二人物新建海报。',
-      source: { kind: 'project', id: 'project-1' },
-      contextAssetIds: ['asset-layout', 'asset-person'],
-      result: { text: '新建海报。' },
-      visualContextPlan: { version: 1, items: [], clarificationRequired: true },
-    };
-    const submit = vi.fn(async () => ({ ...analysis, id: 'reanalyzed-task', state: 'running' as const }));
-    renderProjectCanvasWithTasks([analysis], submit);
-
-    fireEvent.click(await screen.findByRole('button', { name: '重新分析' }));
-
-    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith(
-      '参考图一构图，使用图二人物新建海报。', [], {
-        analysisThreadId: 'thread-1', conversationParentTaskId: 'blocked-analysis',
-        referencedAssetIds: ['asset-layout', 'asset-person'],
-      },
-    ));
-    await waitFor(() => expect(screen.queryByRole('button', { name: '重新分析' })).not.toBeInTheDocument());
-  });
-
-  it('keeps the next project usable when switching during an analysis resubmission', async () => {
-    const analysis: TaskRecord = {
-      ...conversation({ id: 'blocked-analysis', createdAt: '2026-10-26T08:20:00.000Z' }),
-      source: { kind: 'project', id: 'project-1' }, result: { text: '设计说明' },
-      visualContextPlan: { version: 1, items: [], clarificationRequired: true },
-    };
-    const submission = deferred<TaskRecord | null>();
+  it('clears project drafts and ignores a previous project submission after switching projects', async () => {
+    const pending = deferred<TaskRecord | null>();
+    const submit = vi.fn<SubmitConversation>().mockImplementationOnce(() => pending.promise).mockResolvedValue(null);
+    const design: ProjectDesign = { id: 'reference-a', projectId: 'project-1', assetId: 'asset-a', sourceTaskId: 'generation-a', width: 100, height: 100, title: 'A reference', createdAt: '' };
     window.designhub = {
-      listProjectDesigns: async () => [], loadProjectCanvasLayout: async () => null,
-      listTasks: async () => [analysis],
+      listProjectDesigns: async ({ projectId }) => projectId === 'project-1' ? [design] : [],
+      loadProjectCanvasLayout: async () => null, listTasks: async () => [],
+      readAsset: async () => new Uint8Array([1]),
     };
     const props = {
       locale: 'zh-CN' as const, libraryId: 'workspace-1', readOnly: false, conversationConnected: true,
       designer: null, notify: vi.fn(), onBack: vi.fn(), onConnections: vi.fn(),
-      onSubmitImageTask: vi.fn(async () => undefined), onSubmitConversation: () => submission.promise,
-      onSubmitDesignGeneration: vi.fn(async () => null),
+      onSubmitConversation: submit, onSubmitDesignGeneration: vi.fn(async () => null),
     };
-    const project = { id: 'project-1', libraryId: 'workspace-1', name: '项目一', enName: 'One', description: '', enDescription: '', designers: [], artwork: 'blank' as const, designs: [] };
+    const project = { id: 'project-1', name: '项目一', enName: 'One', description: '', enDescription: '', designers: [], artwork: 'blank' as const, designs: [design] };
     const view = render(<ProjectCanvas {...props} project={project} />);
-    fireEvent.click(await screen.findByRole('button', { name: '重新分析' }));
-    view.rerender(<ProjectCanvas {...props} project={{ ...project, id: 'project-2', name: '项目二' }} />);
-    fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: '新项目需求' } });
-    await waitFor(() => expect(screen.getByRole('button', { name: '发送' })).toBeEnabled());
-    await act(async () => { submission.resolve({ ...analysis, id: 'stale-reanalysis', state: 'running' }); });
-    expect(screen.getByRole('button', { name: '发送' })).toBeEnabled();
-    expect(screen.queryByText('设计说明')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: 'A pending request' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    fireEvent.doubleClick(await screen.findByRole('button', { name: '设计稿 A reference' }));
+    await screen.findByRole('button', { name: '预览 A reference' });
+    fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: 'A unsent draft' } });
+    view.rerender(<ProjectCanvas {...props} project={{ ...project, id: 'project-2', name: '项目二', designs: [] }} />);
+    expect(screen.getByRole('textbox', { name: '设计需求' })).toHaveValue('');
+    expect(screen.queryByRole('button', { name: '预览 A reference' })).not.toBeInTheDocument();
+    await act(async () => { pending.resolve({ ...conversation({ id: 'stale-a', createdAt: '' }), state: 'running', result: { text: 'A stale response' } }); });
+    expect(screen.queryByText('A stale response')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: 'B request' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(submit).toHaveBeenLastCalledWith('B request', [], { defaultImageCount: 1 }));
   });
 
   it('removes the analysis toolbar action and exposes background removal for one selected design', async () => {
@@ -1474,11 +1493,8 @@ describe('ProjectCanvas design references', () => {
     );
 
     expect(screen.queryByRole('button', { name: '设计分析' })).not.toBeInTheDocument();
-    const removeButton = screen.getByRole('button', { name: '去除背景' });
-    expect(removeButton).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: '设计稿 春日海报' }));
-    expect(removeButton).toBeEnabled();
-    fireEvent.click(removeButton);
+    expect(screen.queryByRole('menu', { name: '图片操作' })).toBeNull();
+    clickImageAction('去除背景');
     fireEvent.click(screen.getByRole('button', { name: '执行' }));
     await waitFor(() => expect(onSubmitImageTask).toHaveBeenCalledWith(expect.objectContaining({
       tool: 'remove-background',
@@ -1570,7 +1586,7 @@ describe('ProjectCanvas design references', () => {
     expect(await screen.findByRole('button', { name: '预览 春日海报' })).toBeVisible();
   });
 
-  it('selects every design generated from the chosen analysis without attaching them', async () => {
+  it('selects a result from the conversation without attaching it', async () => {
     const designs: ProjectDesign[] = [
       { id: 'design-1', projectId: 'project-1', assetId: 'asset-1', sourceTaskId: 'generation-1', sourceConversationTaskId: 'analysis-1', width: 1080, height: 1440, title: '方案一', createdAt: '2026-09-21T10:00:00.000Z' },
       { id: 'design-2', projectId: 'project-1', assetId: 'asset-2', sourceTaskId: 'generation-1', sourceConversationTaskId: 'analysis-1', width: 1080, height: 1440, title: '方案二', createdAt: '2026-09-21T10:01:00.000Z' },
@@ -1603,16 +1619,15 @@ describe('ProjectCanvas design references', () => {
       />,
     );
 
-    fireEvent.click(within(await screen.findByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u }));
-    fireEvent.click(screen.getByRole('button', { name: /第一轮分析/u }));
+    fireEvent.click(await screen.findByRole('button', { name: '在画布中查看 方案一' }));
 
     expect(screen.getByRole('button', { name: '设计稿 方案一' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: '设计稿 方案二' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '设计稿 方案二' })).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByRole('button', { name: '设计稿 其他方案' })).toHaveAttribute('aria-pressed', 'false');
-    expect(readAsset).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: '预览 方案一' })).not.toBeInTheDocument();
   });
 
-  it('exports every design selected through an analysis result', async () => {
+  it('exports a design selected from its conversation result', async () => {
     const designs: ProjectDesign[] = [
       { id: 'design-1', projectId: 'project-1', assetId: 'asset-1', sourceTaskId: 'generation-1', sourceConversationTaskId: 'analysis-1', width: 1080, height: 1440, title: '方案一', createdAt: '2026-09-21T10:00:00.000Z' },
       { id: 'design-2', projectId: 'project-1', assetId: 'asset-2', sourceTaskId: 'generation-1', sourceConversationTaskId: 'analysis-1', width: 1080, height: 1440, title: '方案二', createdAt: '2026-09-21T10:01:00.000Z' },
@@ -1641,137 +1656,39 @@ describe('ProjectCanvas design references', () => {
       />,
     );
 
-    fireEvent.click(within(await screen.findByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u }));
-    fireEvent.click(screen.getByRole('button', { name: /第一轮分析/u }));
-    fireEvent.click(screen.getByRole('button', { name: '导出所选设计稿' }));
+    fireEvent.click(await screen.findByRole('button', { name: '在画布中查看 方案一' }));
+    clickImageAction('导出图片');
 
-    await waitFor(() => expect(exportProjectDesign).toHaveBeenCalledTimes(2));
-    expect(exportProjectDesign.mock.calls.map(([input]) => input.designId)).toEqual(['design-1', 'design-2']);
+    await waitFor(() => expect(exportProjectDesign).toHaveBeenCalledTimes(1));
+    expect(exportProjectDesign.mock.calls.map(([input]) => input.designId)).toEqual(['design-1']);
   });
 
-  it('loads an analysis image and appends its request to the conversation draft once', async () => {
-    const analysis = {
-      ...conversation({ id: 'analysis-1', createdAt: '2026-09-21T10:00:00.000Z', requestText: '加入春季植物元素' }),
-      source: { kind: 'project' as const, id: 'project-1' },
-      contextAssetIds: ['asset-1'],
-      result: { text: '使用暖色植物插画。' },
-    };
-    window.designhub = {
-      listProjectDesigns: vi.fn(async () => []),
-      loadProjectCanvasLayout: vi.fn(async () => null),
-      listTasks: vi.fn(async () => [analysis]),
-      listAssets: vi.fn(async () => [{ id: 'asset-1', name: 'plant.png', format: 'PNG' as const, mimeType: 'image/png', contentHash: 'hash-1', managed: true }]),
-      readAsset: vi.fn(async () => new Uint8Array([1, 2, 3])),
-    };
-    render(
-      <ProjectCanvas
-        locale="zh-CN"
-        project={{ id: 'project-1', libraryId: 'workspace-1', name: '海报项目', enName: 'Poster', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [] }}
-        libraryId="workspace-1"
-        readOnly={false}
-        conversationConnected
-        designer={null}
-        notify={vi.fn()}
-        onBack={vi.fn()}
-        onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
-      />,
-    );
-
-    fireEvent.change(screen.getByLabelText('设计需求'), { target: { value: '保留现有草稿' } });
-    fireEvent.click(await screen.findByRole('button', { name: '展开本轮输入' }));
-    expect(await screen.findByRole('img', { name: 'plant.png' })).toBeVisible();
-
-    fireEvent.click(screen.getByRole('button', { name: '复制到对话框' }));
-    fireEvent.click(screen.getByRole('button', { name: '复制到对话框' }));
-
-    expect(screen.getByLabelText('设计需求')).toHaveValue('保留现有草稿\n\n加入春季植物元素');
-    expect(screen.getAllByRole('button', { name: '预览 plant.png' })).toHaveLength(1);
-  });
-
-  it('keeps analysis history open and shows status icons after selecting an item', async () => {
-    const tasks: TaskRecord[] = [
-      { ...conversation({ id: 'analysis-1', createdAt: '2026-09-21T10:00:00.000Z', requestText: '第一轮分析', state: 'completed' }), source: { kind: 'project', id: 'project-1' }, result: { text: '第一轮结果' } },
-      { ...conversation({ id: 'analysis-2', createdAt: '2026-09-21T11:00:00.000Z', requestText: '第二轮分析', state: 'running' }), source: { kind: 'project', id: 'project-1' } },
-      { ...conversation({ id: 'analysis-3', createdAt: '2026-09-21T12:00:00.000Z', requestText: '第三轮分析', state: 'failed' }), source: { kind: 'project', id: 'project-1' } },
-    ];
-    renderProjectCanvasWithTasks(tasks);
-    const history = await screen.findByLabelText('分析历史列表');
-    fireEvent.click(within(history).getByRole('button', { name: /分析历史/u }));
-
-    expect(document.querySelector('.project-canvas-analysis-history__list')).toHaveClass('project-canvas-analysis-history__list-enter');
-    expect(screen.getByTestId('analysis-status-completed')).toBeInTheDocument();
-    expect(screen.getByTestId('analysis-status-running')).toBeInTheDocument();
-    expect(screen.getByTestId('analysis-status-failed')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /第一轮分析/u }));
-
-    expect(screen.getByRole('button', { name: /第二轮分析/u })).toBeVisible();
-  });
-
-  it('keeps history collapsed in its panel and fuses the neural presence with the conversation dock', async () => {
-    const tasks: TaskRecord[] = [
-      { ...conversation({ id: 'analysis-1', createdAt: '2026-09-21T10:00:00.000Z', requestText: '第一轮分析' }), source: { kind: 'project', id: 'project-1' }, result: { text: '第一轮结果' } },
-      { ...conversation({ id: 'analysis-2', createdAt: '2026-09-21T11:00:00.000Z', requestText: '第二轮分析' }), source: { kind: 'project', id: 'project-1' }, result: { text: '第二轮结果' } },
-    ];
-    renderProjectCanvasWithTasks(tasks);
-
-    const history = await screen.findByLabelText('分析历史列表');
-    const historyTrigger = within(history).getByRole('button', { name: /分析历史/u });
-    expect(historyTrigger).toHaveAttribute('aria-expanded', 'false');
-    expect(within(history).queryByRole('button', { name: /第一轮分析/u })).not.toBeInTheDocument();
-
-    const composer = document.querySelector('.project-canvas-composer')!;
-    expect(composer.querySelector('.conversation-dock')).toBeInTheDocument();
-    expect(composer.querySelector('[data-testid="project-canvas-analysis-presence"]')).toBeInTheDocument();
-    const presence = composer.querySelector('[data-testid="project-canvas-analysis-presence"]')!;
-    expect(presence.querySelector('[data-testid="neural-presence"]')).toHaveAttribute('data-connected', 'true');
-    fireEvent.click(historyTrigger);
-
-    expect(history).toHaveClass('is-open');
-    expect(within(history).getByRole('button', { name: /第一轮分析/u })).toBeVisible();
-    expect(screen.getByTestId('project-canvas')).toHaveAttribute('data-analysis-dock-view', 'history');
-    fireEvent.click(historyTrigger);
-    expect(historyTrigger).toHaveAttribute('aria-expanded', 'false');
-    expect(within(history).queryByRole('button', { name: /第一轮分析/u })).not.toBeInTheDocument();
-  });
-
-  it('shows an idle neural presence before the first analysis', async () => {
+  it('shows a quiet ready status before the first analysis', async () => {
     renderProjectCanvasWithTasks([]);
 
-    const presence = await screen.findByRole('status', { name: '神经簇智体待命' });
+    const presence = await screen.findByRole('status', { name: '等待输入' });
     expect(presence).toBeVisible();
     expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'idle');
     expect(screen.getByTestId('project-canvas')).toHaveAttribute('data-analysis-dock-view', 'presence');
     expect(screen.queryByLabelText('分析历史列表')).not.toBeInTheDocument();
   });
 
-  it('keeps the completed result visible while history is expanded', async () => {
-    const analysis = { ...conversation({ id: 'analysis-1', createdAt: '2026-09-21T10:00:00.000Z', requestText: '第一轮分析' }), source: { kind: 'project' as const, id: 'project-1' }, result: { text: '第一轮结果' } };
-    renderProjectCanvasWithTasks([analysis]);
-
-    fireEvent.click(within(await screen.findByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u }));
-
-    expect(screen.getByRole('complementary', { name: '设计分析' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /第一轮分析/u })).toBeVisible();
-  });
-
-  it('keeps history independent while entering thinking and hides the progress analysis panel', async () => {
+  it('keeps earlier turns visible while the active analysis streams in the conversation', async () => {
     const running = { ...conversation({ id: 'analysis-running', createdAt: '2026-09-21T12:00:00.000Z', requestText: '新需求', state: 'running' }), source: { kind: 'project' as const, id: 'project-1' } };
     const submitConversation = vi.fn(async () => running);
     renderProjectCanvasWithTasks([
       { ...conversation({ id: 'analysis-1', createdAt: '2026-09-21T10:00:00.000Z' }), source: { kind: 'project' as const, id: 'project-1' }, result: { text: '第一轮结果' } },
     ], submitConversation);
 
-    fireEvent.click(within(await screen.findByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u }));
+    await screen.findByText('第一轮结果');
     fireEvent.change(screen.getByLabelText('设计需求'), { target: { value: '新需求' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
 
     expect(submitConversation).toHaveBeenCalledOnce();
-    expect(screen.getByLabelText('分析历史列表')).toBeInTheDocument();
-    expect(within(screen.getByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByLabelText('分析历史列表')).not.toBeInTheDocument();
     expect(await screen.findByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'thinking');
-    expect(screen.queryByRole('complementary', { name: '设计分析' })).not.toBeInTheDocument();
+    expect(screen.getByRole('log', { name: '对话记录' })).toBeInTheDocument();
+    expect(screen.getByText('第一轮结果')).toBeInTheDocument();
   });
 
   it.each(['design-generation', 'image-editing', 'local-transform'] as const)('shows the entity working for %s tasks', async (capability) => {
@@ -1787,90 +1704,6 @@ describe('ProjectCanvas design references', () => {
 
     expect(await screen.findByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'working');
     expect(screen.getByTestId('project-canvas-analysis-presence')).not.toHaveClass('project-canvas-analysis-presence--thinking');
-  });
-
-  it('enters working mode as soon as image design generation is requested', async () => {
-    const analysis = {
-      ...conversation({ id: 'analysis-1', createdAt: '2026-10-19T10:00:00.000Z' }),
-      source: { kind: 'project' as const, id: 'project-1' },
-      result: { text: '分析结果' },
-    };
-    const generation = deferred<TaskRecord | null>();
-    const submitGeneration = vi.fn(() => generation.promise);
-
-    renderProjectCanvasWithTasks([analysis], undefined, submitGeneration);
-    fireEvent.click(await screen.findByRole('button', { name: '生成单张' }));
-
-    expect(submitGeneration).toHaveBeenCalledOnce();
-    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'working');
-    expect(screen.getByTestId('project-canvas')).toHaveAttribute('data-analysis-dock-view', 'working');
-  });
-
-  it.each([1, 3] as const)('shows %i generation placeholders before submission returns and keeps them through polling', async (count) => {
-    vi.useFakeTimers();
-    const analysis: TaskRecord = {
-      ...conversation({ id: 'analysis-instant', createdAt: '2026-10-26T00:00:00.000Z' }),
-      source: { kind: 'project', id: 'project-1' }, result: { text: '分析结果' },
-      designContext: { version: 1, libraryId: 'workspace-1', projectId: 'project-1', brief: '',
-        canvas: { width: 1276, height: 1913, currentImageAssetIds: [] }, attachmentAssetIds: [], userMessage: '', baseRevisionId: null },
-    };
-    const submission = deferred<TaskRecord | null>();
-    let records: TaskRecord[] = [analysis];
-    renderProjectCanvasWithTasks(() => records, undefined, () => submission.promise);
-    await act(async () => { await Promise.resolve(); });
-    fireEvent.click(screen.getByRole('button', { name: count === 1 ? '生成单张' : '生成多张' }));
-    const placeholders = screen.getAllByLabelText(/正在处理图片/u);
-    expect(placeholders).toHaveLength(count);
-    placeholders.forEach((placeholder) => expect(placeholder).toHaveTextContent('1276 × 1913'));
-    const ids = placeholders.map((placeholder) => placeholder.getAttribute('aria-label'));
-    const generation: TaskRecord = {
-      ...analysis, id: 'generation-instant', capability: 'design-generation', state: 'running', parentConversationTaskId: analysis.id,
-      generationSlots: (['primary', 'composition', 'expressive'] as const).slice(0, count).map((id) => ({ id, direction: id, state: 'running', attempt: 1 })),
-    };
-    // Polling can observe the task before the IPC submission has returned.
-    records = [analysis, generation];
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
-    expect(screen.getAllByLabelText(/正在处理图片/u).map((placeholder) => placeholder.getAttribute('aria-label'))).toEqual(ids);
-    await act(async () => { submission.resolve(generation); });
-    expect(screen.getAllByLabelText(/正在处理图片/u).map((placeholder) => placeholder.getAttribute('aria-label'))).toEqual(ids);
-  });
-
-  it('does not resurrect placeholders when polling finishes before submission returns', async () => {
-    vi.useFakeTimers();
-    const analysis: TaskRecord = { ...conversation({ id: 'analysis-fast', createdAt: '2026-10-26T00:00:00.000Z' }),
-      source: { kind: 'project', id: 'project-1' }, result: { text: '分析结果' } };
-    const generation: TaskRecord = { ...analysis, id: 'generation-fast', capability: 'design-generation', state: 'completed',
-      parentConversationTaskId: analysis.id, generationSlots: [{ id: 'primary', direction: 'primary', state: 'completed', attempt: 1 }] };
-    const submission = deferred<TaskRecord | null>();
-    let records = [analysis];
-    renderProjectCanvasWithTasks(() => records, undefined, () => submission.promise);
-    await act(async () => { await Promise.resolve(); });
-    fireEvent.click(screen.getByRole('button', { name: '生成单张' }));
-    expect(screen.getAllByLabelText(/正在处理图片/u)).toHaveLength(1);
-    records = [analysis, generation];
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
-    expect(screen.queryAllByLabelText(/正在处理图片/u)).toHaveLength(0);
-    const refresh = deferred<TaskRecord[]>();
-    window.designhub!.listTasks = () => refresh.promise;
-    await act(async () => {
-      submission.resolve({ ...generation, state: 'queued', generationSlots: [{ id: 'primary', direction: 'primary', state: 'queued', attempt: 1 }] });
-    });
-    expect(screen.queryAllByLabelText(/正在处理图片/u)).toHaveLength(0);
-    expect(screen.getByRole('button', { name: '生成单张' })).toBeEnabled();
-  });
-
-  it('removes optimistic generation placeholders when submission is rejected and permits retry', async () => {
-    const analysis: TaskRecord = {
-      ...conversation({ id: 'analysis-retry', createdAt: '2026-10-26T00:00:00.000Z' }),
-      source: { kind: 'project', id: 'project-1' }, result: { text: '分析结果' },
-    };
-    const submission = deferred<TaskRecord | null>();
-    renderProjectCanvasWithTasks([analysis], undefined, () => submission.promise);
-    fireEvent.click(await screen.findByRole('button', { name: '生成多张' }));
-    expect(screen.getAllByLabelText(/正在处理图片/u)).toHaveLength(3);
-    await act(async () => { submission.resolve(null); });
-    expect(screen.queryAllByLabelText(/正在处理图片/u)).toHaveLength(0);
-    expect(screen.getByRole('button', { name: '生成多张' })).toBeEnabled();
   });
 
   it.each(['completed', 'failed'] as const)('does not replay terminal feedback for an initially %s task', async (state) => {
@@ -1925,63 +1758,34 @@ describe('ProjectCanvas design references', () => {
     expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'idle');
   });
 
-  it.each(['project-analysis-panel-from-presence', 'project-analysis-panel-fade'])('reveals the result once and keeps its final state after %s ends', async (animationName) => {
+  it('keeps the streamed result mounted when processing completes and canvas is focused', async () => {
     vi.useFakeTimers();
     const running = { ...conversation({ id: 'analysis-running', createdAt: '2026-10-19T10:00:00.000Z', state: 'running' }), source: { kind: 'project' as const, id: 'project-1' } };
     let records: TaskRecord[] = [running];
-
     renderProjectCanvasWithTasks(() => records);
     await act(async () => { await Promise.resolve(); });
-    expect(document.querySelector('.project-canvas-analysis-panel')).not.toBeInTheDocument();
-
+    const panel = screen.getByRole('log', { name: '对话记录' });
     records = [{ ...running, state: 'completed', result: { text: '完成的分析结果' } }];
     await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
+    expect(screen.getByRole('log', { name: '对话记录' })).toBe(panel);
     expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'success');
-    expect(screen.getByLabelText('设计分析')).toBeVisible();
-
-    const panel = document.querySelector('.project-canvas-analysis-panel')!;
-    expect(panel).toHaveClass('project-canvas-analysis-panel--enter-from-presence');
-    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'success');
-
-    const end = new Event('animationend', { bubbles: true });
-    Object.defineProperty(end, 'animationName', { value: animationName });
-    fireEvent(panel, end);
-    expect(panel).toHaveClass('project-canvas-analysis-panel--enter-from-presence');
-    expect(panel).not.toHaveClass('project-canvas-analysis-panel--expanded');
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
-    expect(document.querySelector('.project-canvas-analysis-panel')).toBe(panel);
-    expect(panel).toHaveClass('project-canvas-analysis-panel--enter-from-presence');
-
     fireEvent.click(screen.getByRole('button', { name: '画布空白' }));
-    fireEvent.click(within(screen.getByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u }));
-    fireEvent.click(screen.getByRole('button', { name: /analysis-running/u }));
-    const reopenedPanel = document.querySelector('.project-canvas-analysis-panel');
-    expect(reopenedPanel).toHaveClass('project-canvas-analysis-panel--expanded');
-    expect(reopenedPanel).not.toHaveClass('project-canvas-analysis-panel--enter-from-presence');
+    expect(screen.getByRole('log', { name: '对话记录' })).toBe(panel);
+    expect(panel).toBeVisible();
   });
 
-  it('keeps the neural presence independent from the history panel on canvas background', async () => {
+  it('keeps the conversation visible when clicking the canvas background', async () => {
     const analysis = { ...conversation({ id: 'analysis-1', createdAt: '2026-09-21T10:00:00.000Z', requestText: '第一轮分析' }), source: { kind: 'project' as const, id: 'project-1' }, result: { text: '第一轮结果' } };
     renderProjectCanvasWithTasks([analysis]);
-
-    fireEvent.click(await screen.findByRole('button', { name: '画布空白' }));
-    expect(document.querySelector('.project-canvas-analysis-panel')).not.toBeInTheDocument();
-    const presence = screen.getByRole('status', { name: '神经簇智体待命' });
-    expect(presence).toBeInTheDocument();
-
-    fireEvent.click(within(screen.getByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u }));
-    expect(screen.getByLabelText('分析历史列表')).toHaveClass('is-open');
-    expect(screen.getByRole('button', { name: /第一轮分析/u })).toBeVisible();
-
-    fireEvent.click(within(screen.getByLabelText('分析历史列表')).getByRole('button', { name: /分析历史/u }));
-    expect(screen.getByTestId('project-canvas')).toHaveAttribute('data-analysis-dock-view', 'presence');
-    expect(screen.getByTestId('project-canvas-analysis-presence')).not.toHaveClass('is-hidden');
-    expect(screen.getByTestId('project-canvas-analysis-presence')).toBeVisible();
-    expect(presence).not.toHaveFocus();
+    await screen.findByText('第一轮结果');
+    fireEvent.click(screen.getByRole('button', { name: '画布空白' }));
+    expect(screen.getByRole('log', { name: '对话记录' })).toBeVisible();
+    expect(screen.queryByLabelText('分析历史列表')).not.toBeInTheDocument();
   });
+
 });
 
-it('syncs reference selection, blocks design operations and removes only its canvas record', async () => {
+it('offers image operations for references and removes only the chosen canvas record', async () => {
   const reference: ProjectDesign = { id: 'reference', kind: 'reference', assetId: 'asset', sourceTaskId: 'task', title: 'Reference', width: 400, height: 300, createdAt: '2026-10-21T00:00:00Z' };
   const onCanvasLayoutChange = vi.fn();
   const onDesignsChange = vi.fn();
@@ -1991,11 +1795,12 @@ it('syncs reference selection, blocks design operations and removes only its can
   render(<ProjectCanvas locale="zh-CN" project={{ id: 'project', name: 'Test', enName: 'Test', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [reference] }} libraryId="workspace" readOnly={false} conversationConnected={false} designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onCanvasLayoutChange={onCanvasLayoutChange} onDesignsChange={onDesignsChange} onSubmitConversation={vi.fn(async () => null)} onSubmitDesignGeneration={vi.fn(async () => null)} />);
   fireEvent.click(screen.getByRole('button', { name: '设计稿 Reference' }));
   expect(onCanvasLayoutChange).toHaveBeenLastCalledWith(expect.objectContaining({ selectedDesignIds: ['reference'] }));
-  expect(screen.getByRole('button', { name: '导出所选设计稿' })).toBeDisabled();
-  expect(screen.getByRole('button', { name: '去除背景' })).toBeDisabled();
-  fireEvent.doubleClick(screen.getByRole('button', { name: '设计稿 Reference' }));
+  openImageMenu();
+  expect(screen.getByRole('menuitem', { name: '导出图片' })).toBeEnabled();
+  expect(screen.getByRole('menuitem', { name: '去除背景' })).toBeEnabled();
+  fireEvent.keyDown(screen.getByRole('menu', { name: '图片操作' }), { key: 'Escape' });
   expect(readAsset).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: '移除参考图层' }));
+  clickImageAction('移除参考图层');
   await waitFor(() => expect(screen.queryByRole('button', { name: '设计稿 Reference' })).not.toBeInTheDocument());
   expect(updateProjectMetadata).toHaveBeenCalledWith(expect.objectContaining({ patch: expect.objectContaining({ designs: [], canvasLayout: expect.objectContaining({ selectedDesignIds: [], nodes: {} }) }) }));
   expect(onDesignsChange).toHaveBeenCalledWith([]);
@@ -2009,9 +1814,27 @@ describe('canvas automatic watermark removal', () => {
     window.designhub = { listProjectDesigns: vi.fn(async () => [source]), loadProjectCanvasLayout: vi.fn(async () => null), listTasks: vi.fn(async () => submittedTask ? [submittedTask] : []), readAsset: vi.fn(async () => new Uint8Array([1, 2])), listAssets: vi.fn(async () => []) };
     const view = render(<ProjectCanvas locale="en" project={{ id: 'project-1', libraryId: 'workspace-1', name: 'Poster', enName: 'Poster', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [source] }} libraryId="workspace-1" readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onDetectWatermarks={onDetectWatermarks} onSubmitImageTask={async (input) => { submittedTask = await onSubmitImageTask(input) ?? null; return submittedTask; }} onSubmitConversation={vi.fn(async () => null)} onSubmitDesignGeneration={vi.fn(async () => null)} />);
     fireEvent.click(screen.getByRole('button', { name: '设计稿 Watermarked image' }));
-    fireEvent.click(screen.getByRole('button', { name: /^Remove watermark$/ }));
+    clickImageAction(/^Remove watermark$/);
     return { submit: onSubmitImageTask, ...view };
   };
+
+  it('stops detection through its request ID and never submits removal from late regions', async () => {
+    const detection = deferred<Array<{ x: number; y: number; width: number; height: number }>>();
+    let requestId: string | undefined;
+    const { submit } = mount(async (input) => { requestId = input.requestId; return detection.promise; });
+    const cancellation = deferred<boolean>();
+    const cancelTask = vi.fn(() => cancellation.promise);
+    window.designhub!.cancelTask = cancelTask;
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop detection' }));
+    await waitFor(() => expect(cancelTask).toHaveBeenCalledWith('workspace-1', expect.stringMatching(/^watermark-detection-/u)));
+    expect(screen.getByRole('button', { name: 'Stopping…' })).toBeDisabled();
+    await act(async () => detection.resolve([{ x: .1, y: .2, width: .3, height: .1 }]));
+    expect(submit).not.toHaveBeenCalled();
+    expect(requestId).toMatch(/^watermark-detection-/u);
+    await act(async () => cancellation.resolve(true));
+    expect(screen.queryByRole('dialog', { name: 'Remove watermark' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Stopping…' })).not.toBeInTheDocument();
+  });
 
   it('detects and submits directly to the canvas without a preview dialog or reading result assets', async () => {
     const detection = deferred<Array<{ x: number; y: number; width: number; height: number }>>();
@@ -2097,4 +1920,45 @@ describe('canvas automatic watermark removal', () => {
     expect(submit).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog', { name: 'Remove watermark' })).not.toBeInTheDocument();
   });
+});
+
+it('keeps conversation and canvas in independent panels and preserves the composer when canvas is focused', async () => {
+  renderProjectCanvasWithTasks([]);
+  const chat = await screen.findByRole('region', { name: '项目对话' });
+  const canvas = screen.getByRole('region', { name: '图片画布' });
+  expect(within(chat).getByRole('textbox', { name: '设计需求' })).toBeVisible();
+  fireEvent.change(within(chat).getByRole('textbox', { name: '设计需求' }), { target: { value: '保留产品，换成夏日背景' } });
+  fireEvent.click(within(canvas).getByTestId('project-canvas-stage'));
+  expect(within(chat).getByRole('textbox', { name: '设计需求' })).toHaveValue('保留产品，换成夏日背景');
+  fireEvent.click(screen.getByRole('button', { name: '仅画布' }));
+  expect(chat).not.toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '对话与画布' }));
+  expect(chat).toBeVisible();
+  expect(within(chat).getByRole('textbox', { name: '设计需求' })).toHaveValue('保留产品，换成夏日背景');
+});
+
+
+it('opens image tools by right-click and applies the clicked image even when another image was selected', async () => {
+  const first: ProjectDesign = { id: 'first', assetId: 'asset-first', sourceTaskId: 'task-first', title: 'First', width: 800, height: 600, createdAt: '' };
+  const second = { ...first, id: 'second', assetId: 'asset-second', title: 'Second' };
+  const submit = vi.fn(async () => null);
+  render(<ProjectCanvas locale="zh-CN" project={{ id: 'p', name: 'Test', enName: 'Test', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [first, second] }} libraryId="library" readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitImageTask={submit} onSubmitConversation={vi.fn(async () => null)} />);
+  fireEvent.click(screen.getByRole('button', { name: '设计稿 First' }));
+  expect(screen.queryByRole('toolbar', { name: '图片工具' })).toBeNull();
+  fireEvent.contextMenu(screen.getByRole('button', { name: '设计稿 Second' }), { clientX: 500, clientY: 300 });
+  const menu = screen.getByRole('menu', { name: '图片操作' });
+  expect(within(menu).getAllByRole('menuitem')).toHaveLength(11);
+  fireEvent.click(within(menu).getByRole('menuitem', { name: '去除背景' }));
+  await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({ tool: 'remove-background', targetLayerId: 'second', beforeScene: expect.objectContaining({ layers: [expect.objectContaining({ assetId: 'asset-second' })] }) })));
+  expect(screen.queryByRole('menu', { name: '图片操作' })).toBeNull();
+});
+
+it('keeps export available but disables editing and reference removal in a read-only project', () => {
+  const reference: ProjectDesign = { id: 'ref', kind: 'reference', assetId: 'asset', sourceTaskId: 'task', title: 'Reference readonly', width: 400, height: 300, createdAt: '' };
+  render(<ProjectCanvas locale="zh-CN" project={{ id: 'p', name: 'Test', enName: 'Test', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [reference] }} libraryId="library" readOnly conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitConversation={vi.fn(async () => null)} />);
+  fireEvent.contextMenu(screen.getByRole('button', { name: '设计稿 Reference readonly' }));
+  expect(screen.getByRole('menuitem', { name: '导出图片' })).toBeEnabled();
+  expect(screen.getByRole('menuitem', { name: '去除背景' })).toBeDisabled();
+  expect(screen.getByRole('menuitem', { name: '添加到对话' })).toBeDisabled();
+  expect(screen.getByRole('menuitem', { name: '移除参考图层' })).toBeDisabled();
 });

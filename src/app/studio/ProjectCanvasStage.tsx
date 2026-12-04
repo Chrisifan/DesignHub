@@ -34,39 +34,41 @@ const pendingStatusLabel = (design: DesignDimensions): string => {
   return design.status === 'queued' ? '排队中' : '处理中';
 };
 
+/** Scale spacing with image resolution so zoomed-out generations still have breathing room. */
+export const canvasNodeGap = (left: DesignDimensions, right: DesignDimensions, sameTask = left.rowKey !== undefined && left.rowKey === right.rowKey): number =>
+  Math.ceil(Math.max(24, Math.max(left.width, left.height, right.width, right.height) * .06) * (sameTask ? 1 : 2));
+
 export const layoutProjectDesigns = (
   designs: readonly DesignDimensions[],
   options: { maxWidth?: number; gap?: number; centerRows?: boolean } = {},
 ): Record<string, { x: number; y: number }> => {
   const maxWidth = options.maxWidth ?? 1180;
-  const gap = options.gap ?? 24;
   const positions: Record<string, { x: number; y: number }> = {};
+  const ordered = orderAnchoredDesigns(designs);
   let x = 0;
   let y = 0;
   let rowHeight = 0;
-  let rowKey: string | undefined;
-  orderAnchoredDesigns(designs).forEach((design) => {
+  let rowLargest: DesignDimensions | undefined;
+  let previous: DesignDimensions | undefined;
+  ordered.forEach((design) => {
     const width = Math.max(1, design.width);
     const height = Math.max(1, design.height);
-    const startsExplicitRow = design.rowKey !== undefined && design.rowKey !== rowKey;
-    if (startsExplicitRow || (design.rowKey === undefined && rowKey !== undefined)) {
-      if (x > 0) y += rowHeight + gap;
-      x = 0;
-      rowHeight = 0;
-    }
-    if (design.rowKey === undefined && x > 0 && x + width > maxWidth) {
-      x = 0;
-      y += rowHeight + gap;
-      rowHeight = 0;
-    }
-    rowKey = design.rowKey;
+    const gap = previous ? options.gap ?? canvasNodeGap(previous, design, true) : 0;
+    const rowChanged = previous && design.rowKey !== previous.rowKey;
+    const wrap = previous && design.rowKey === undefined && x + gap + width > maxWidth;
+    if (rowChanged || wrap) {
+      y += rowHeight + (options.gap ?? canvasNodeGap(rowLargest!, design, !rowChanged));
+      x = 0; rowHeight = 0; rowLargest = undefined;
+    } else if (previous) x += gap;
     positions[design.id] = { x, y };
-    x += width + gap;
+    x += width;
     rowHeight = Math.max(rowHeight, height);
+    if (!rowLargest || Math.max(width, height) > Math.max(rowLargest.width, rowLargest.height)) rowLargest = design;
+    previous = design;
   });
   if (options.centerRows) {
     const rows = new Map<number, { minX: number; maxX: number; ids: string[] }>();
-    orderAnchoredDesigns(designs).forEach((design) => {
+    ordered.forEach((design) => {
       const position = positions[design.id];
       if (!position) return;
       const row = rows.get(position.y) ?? { minX: position.x, maxX: position.x, ids: [] };
@@ -83,83 +85,64 @@ export const layoutProjectDesigns = (
   return positions;
 };
 
-const canvasGap = 24;
-
-const sameCanvasRow = (left: DesignDimensions, right: DesignDimensions, positions: Record<string, Point>): boolean => {
-  const leftPosition = positions[left.id];
-  const rightPosition = positions[right.id];
-  if (!leftPosition || !rightPosition) return false;
-  return Math.abs(leftPosition.y - rightPosition.y) <= Math.max(canvasGap, Math.min(left.height, right.height) * 0.1);
-};
-
-/** Keep existing/manual positions and insert new results beside their source. */
+/** Existing image coordinates are authoritative. Only new items find free space. */
 export const layoutAnchoredCanvasNodes = (
   designs: readonly DesignDimensions[],
   pendingDesigns: readonly DesignDimensions[],
   currentNodes: Record<string, Point>,
 ): Record<string, Point> => {
-  const fallback = layoutProjectDesigns(designs, { centerRows: true });
-  const combinedFallback = layoutProjectDesigns([...designs, ...pendingDesigns], { centerRows: true });
+  const all = [...designs, ...pendingDesigns];
+  const items = new Map(all.map((item) => [item.id, item]));
+  const pendingIds = new Set(pendingDesigns.map((item) => item.id));
+  const fallback = layoutProjectDesigns(all, { centerRows: true });
   const positions: Record<string, Point> = {};
-  const items = new Map<string, DesignDimensions>();
-  const pendingIds = new Set(pendingDesigns.map((design) => design.id));
-  designs.forEach((design) => {
-    items.set(design.id, design);
-    const current = (design.nodeId ? currentNodes[design.nodeId] : undefined)
-      ?? currentNodes[design.id]
-      ?? (design.sourceTaskId ? currentNodes[design.sourceTaskId] : undefined);
-    const fallbackPosition = fallback[design.id];
-    positions[design.id] = current
-      ? { x: current.x, y: current.y }
-      : fallbackPosition
-        ? { x: fallbackPosition.x, y: fallbackPosition.y }
-        : { x: 0, y: 0 };
-  });
-  pendingDesigns.forEach((design) => {
-    items.set(design.id, design);
-    const current = currentNodes[design.id];
-    if (current) positions[design.id] = { x: current.x, y: current.y };
-  });
-
-  const ordered = orderAnchoredDesigns([...designs, ...pendingDesigns]);
-  const insertedByAnchor = new Map<string, number>();
-  ordered.forEach((item) => {
-    const anchor = item.anchorId ? items.get(item.anchorId) : undefined;
-    const directCurrent = currentNodes[item.id];
-    const current = (item.nodeId ? currentNodes[item.nodeId] : undefined)
-      ?? directCurrent
-      ?? (item.sourceTaskId ? currentNodes[item.sourceTaskId] : undefined);
-    const shouldRepairAnchoredRow = Boolean(anchor && directCurrent && !pendingIds.has(item.id) && !sameCanvasRow(item, anchor, positions));
-    if (current && !shouldRepairAnchoredRow) return;
-    delete positions[item.id];
-
-    const anchorPosition = anchor ? positions[anchor.id] : undefined;
-    if (!anchor || !anchorPosition) {
-      const rowItems = item.rowKey === undefined
-        ? []
-        : Array.from(items.entries()).filter(([id, candidate]) => id !== item.id && candidate.rowKey === item.rowKey && positions[id]);
-      if (rowItems.length > 0) {
-        const rowY = positions[rowItems[0]![0]]!.y;
-        const rowRight = Math.max(...rowItems.map(([id, candidate]) => positions[id]!.x + candidate.width));
-        positions[item.id] = { x: rowRight + canvasGap, y: rowY };
-      } else {
-        positions[item.id] = combinedFallback[item.id] ?? fallback[item.id] ?? { x: 0, y: 0 };
-      }
-      return;
+  // Reserve real moved artwork first, regardless of input/completion order.
+  for (const item of designs) {
+    const current = currentNodes[item.id];
+    if (current) positions[item.id] = { ...current };
+  }
+  const collides = (item: DesignDimensions, point: Point, other: DesignDimensions, otherPoint: Point): boolean => {
+    const gap = canvasNodeGap(item, other);
+    return point.x < otherPoint.x + other.width + gap && point.x + item.width + gap > otherPoint.x
+      && point.y < otherPoint.y + other.height + gap && point.y + item.height + gap > otherPoint.y;
+  };
+  const freePosition = (item: DesignDimensions, preferred: Point, direction: 'right' | 'down'): Point => {
+    const point = { ...preferred };
+    // Every move clears at least one existing right/bottom boundary.
+    for (let pass = 0; pass <= all.length; pass += 1) {
+      const blockers = Object.entries(positions).filter(([id, position]) => id !== item.id && collides(item, point, items.get(id)!, position));
+      if (!blockers.length) return point;
+      if (direction === 'right') point.x = Math.max(...blockers.map(([id, position]) => position.x + items.get(id)!.width + canvasNodeGap(item, items.get(id)!)));
+      else point.y = Math.max(...blockers.map(([id, position]) => position.y + items.get(id)!.height + canvasNodeGap(item, items.get(id)!)));
     }
-
-    const previousWidth = insertedByAnchor.get(anchor.id) ?? 0;
-    const insertionX = anchorPosition.x + anchor.width + canvasGap + previousWidth;
-    const shift = item.width + canvasGap;
-    Object.entries(positions).forEach(([id, position]) => {
-      const candidate = items.get(id);
-      if (!candidate || id === anchor.id || !sameCanvasRow(candidate, anchor, positions)) return;
-      if (position.x >= insertionX) position.x += shift;
-    });
-    positions[item.id] = { x: insertionX, y: anchorPosition.y };
-    insertedByAnchor.set(anchor.id, previousWidth + shift);
-  });
-
+    return point;
+  };
+  // Preserve pending reservations and transfer them to results before placing later work.
+  for (const item of all) {
+    if (positions[item.id]) continue;
+    const reserved = pendingIds.has(item.id) ? currentNodes[item.id]
+      : (item.nodeId ? currentNodes[item.nodeId] : undefined) ?? (item.sourceTaskId ? currentNodes[item.sourceTaskId] : undefined);
+    if (reserved) positions[item.id] = freePosition(item, reserved, item.anchorId ? 'right' : 'down');
+  }
+  for (const item of orderAnchoredDesigns(all)) {
+    if (positions[item.id]) continue;
+    const anchor = item.anchorId ? items.get(item.anchorId) : undefined;
+    const anchorPosition = anchor ? positions[anchor.id] : undefined;
+    if (anchor && anchorPosition) {
+      positions[item.id] = freePosition(item, { x: anchorPosition.x + anchor.width + canvasNodeGap(item, anchor), y: anchorPosition.y }, 'right');
+      continue;
+    }
+    const row = item.rowKey === undefined ? [] : Object.entries(positions).filter(([id]) => items.get(id)!.rowKey === item.rowKey);
+    if (row.length) {
+      const rightmost = row.reduce((right, candidate) => candidate[1].x + items.get(candidate[0])!.width > right[1].x + items.get(right[0])!.width ? candidate : right);
+      const neighbor = items.get(rightmost[0])!;
+      positions[item.id] = freePosition(item, { x: rightmost[1].x + neighbor.width + canvasNodeGap(item, neighbor), y: rightmost[1].y }, 'right');
+    } else if (Object.keys(positions).length && item.rowKey !== undefined) {
+      // A new task starts below the real occupied bounds, including manual drags.
+      const y = Math.max(...Object.entries(positions).map(([id, position]) => position.y + items.get(id)!.height + canvasNodeGap(item, items.get(id)!)));
+      positions[item.id] = freePosition(item, { x: fallback[item.id]?.x ?? 0, y }, 'down');
+    } else positions[item.id] = freePosition(item, fallback[item.id] ?? { x: 0, y: 0 }, 'down');
+  }
   return positions;
 };
 
@@ -224,6 +207,7 @@ type ProjectCanvasStageProps = {
   onSelect: (designId: string | null) => void;
   onAddToConversation?: (designId: string) => void;
   onCanvasBackground?: () => void;
+  onImageContextMenu?: (designId: string, point: { x: number; y: number }) => void;
   onLayoutChange?: (layout: Pick<ProjectCanvasLayout, 'viewport' | 'nodes'>) => void;
   onViewportChange?: (viewport: CanvasViewport) => void;
   onReady?: (size: CanvasSize) => void;
@@ -231,7 +215,7 @@ type ProjectCanvasStageProps = {
 };
 
 type Point = { x: number; y: number };
-type StageEvent = { evt: { preventDefault?: () => void; deltaY?: number }; target: { getStage?: () => { getPointerPosition?: () => Point } | undefined; getParent?: () => { className?: string }; getClassName?: () => string } };
+type StageEvent = { evt: { preventDefault?: () => void; deltaY?: number; button?: number }; target: { getStage?: () => { getPointerPosition?: () => Point } | undefined; getParent?: () => { className?: string }; getClassName?: () => string } };
 
 const useAssetImages = (libraryId: string | undefined, projectId: string, designs: readonly ProjectDesign[]) => {
   const [images, setImages] = useState<Record<string, HTMLImageElement>>({});
@@ -281,6 +265,7 @@ export const ProjectCanvasStage = ({
   onSelect,
   onAddToConversation,
   onCanvasBackground,
+  onImageContextMenu,
   onLayoutChange,
   onViewportChange,
   onReady,
@@ -296,7 +281,7 @@ export const ProjectCanvasStage = ({
   const [nodes, setNodes] = useState<Record<string, Point>>(() => layoutAnchoredCanvasNodes(
     initialLayoutDesigns,
     pendingDesigns,
-    initialNodes ?? layoutProjectDesigns(initialLayoutDesigns, { centerRows: true }),
+    initialNodes ?? {},
   ));
   const [skeletonPhase, setSkeletonPhase] = useState(0);
   const dragRef = useRef<{ start: Point; viewport: CanvasViewport } | null>(null);
@@ -434,6 +419,7 @@ export const ProjectCanvasStage = ({
 
   const handlePointerDown = (rawEvent: unknown): void => {
     const event = rawEvent as StageEvent;
+    if (event.evt?.button !== undefined && event.evt.button !== 0) return;
     const className = event.target.getClassName?.();
     if (className !== 'Stage' && className !== 'Layer') return;
     const stage = stageRef.current;
@@ -470,7 +456,15 @@ export const ProjectCanvasStage = ({
   };
 
   return (
-    <div ref={hostRef} className="project-canvas-stage" data-testid="project-canvas-stage" data-pending-design-count={pendingDesigns.length} onDragOver={(event) => event.preventDefault()} onDrop={handleDrop}>
+    <div ref={hostRef} tabIndex={0} aria-label="图片画布" onKeyDown={(event) => {
+      if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
+      const design = designs.find((entry) => selectedDesignIds.includes(entry.id));
+      if (!design) return;
+      event.preventDefault();
+      const bounds = hostRef.current!.getBoundingClientRect();
+      const position = displayNodes[design.id] ?? { x: 0, y: 0 };
+      onImageContextMenu?.(design.id, { x: bounds.left + (position.x + design.width / 2) * viewport.zoom + viewport.offsetX, y: bounds.top + (position.y + design.height / 2) * viewport.zoom + viewport.offsetY });
+    }} className="project-canvas-stage" data-testid="project-canvas-stage" data-pending-design-count={pendingDesigns.length} onDragOver={(event) => event.preventDefault()} onDrop={handleDrop}>
       {isTestCanvas ? <div aria-label="设计画布内容">
         {pendingDesigns.map((design) => <span key={`pending-${design.id}`} role="status" aria-label={`${pendingStatusLabel(design)} ${design.id}`} />)}
         {designs.map((design) => (
@@ -479,6 +473,7 @@ export const ProjectCanvasStage = ({
             key={design.id}
             aria-label={`${design.kind === 'reference' ? '参考图' : '设计稿'} ${design.title}`}
             aria-pressed={selectedDesignIds.includes(design.id)}
+            onContextMenu={(event) => { event.preventDefault(); onImageContextMenu?.(design.id, { x: event.clientX, y: event.clientY }); }}
             onClick={() => onSelect(design.id)}
             onDoubleClick={() => { onSelect(design.id); if (design.kind !== 'reference') onAddToConversation?.(design.id); }}
           >
@@ -493,6 +488,7 @@ export const ProjectCanvasStage = ({
         scaleY={viewport.zoom}
         x={viewport.offsetX}
         y={viewport.offsetY}
+        onContextMenu={(event) => { event.evt.preventDefault(); onCanvasBackground?.(); }}
         onWheel={handleWheel}
         onMouseDown={handlePointerDown}
         onMouseMove={handlePointerMove}
@@ -517,8 +513,9 @@ export const ProjectCanvasStage = ({
                   stroke={selected ? '#2563eb' : 'rgba(15,23,42,.16)'}
                   strokeWidth={(selected ? 4 : 1) / viewport.zoom}
                   draggable={!readOnly}
-                  onClick={(event) => { event.cancelBubble = true; onSelect(design.id); }}
-                  onDblClick={(event) => { event.cancelBubble = true; onSelect(design.id); }}
+                  onContextMenu={(event) => { event.evt.preventDefault(); event.cancelBubble = true; onImageContextMenu?.(design.id, { x: event.evt.clientX, y: event.evt.clientY }); }}
+                  onClick={(event) => { if (event.evt?.button !== undefined && event.evt.button !== 0) return; event.cancelBubble = true; onSelect(design.id); }}
+                  onDblClick={(event) => { if (event.evt?.button !== undefined && event.evt.button !== 0) return; event.cancelBubble = true; onSelect(design.id); }}
                   onTap={(event) => { event.cancelBubble = true; onSelect(design.id); }}
                   onDragEnd={(event) => moveDesign(design, { x: event.target.x(), y: event.target.y() })}
                 />
@@ -561,8 +558,9 @@ export const ProjectCanvasStage = ({
                 stroke={selected ? '#2563eb' : 'rgba(15,23,42,.16)'}
                 strokeWidth={(selected ? 4 : 1) / viewport.zoom}
                 draggable={!readOnly}
-                onClick={(event) => { event.cancelBubble = true; onSelect(design.id); }}
-                onDblClick={(event) => { event.cancelBubble = true; onSelect(design.id); onAddToConversation?.(design.id); }}
+                onContextMenu={(event) => { event.evt.preventDefault(); event.cancelBubble = true; onImageContextMenu?.(design.id, { x: event.evt.clientX, y: event.evt.clientY }); }}
+                onClick={(event) => { if (event.evt?.button !== undefined && event.evt.button !== 0) return; event.cancelBubble = true; onSelect(design.id); }}
+                onDblClick={(event) => { if (event.evt?.button !== undefined && event.evt.button !== 0) return; event.cancelBubble = true; onSelect(design.id); onAddToConversation?.(design.id); }}
                 onTap={(event) => { event.cancelBubble = true; onSelect(design.id); }}
                 onDragEnd={(event) => moveDesign(design, { x: event.target.x(), y: event.target.y() })}
               />

@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 
 import { getMessages, type Locale, type Messages } from './i18n';
 import { WindowBar } from './shell/WindowBar';
+import { UpdatePreparationBoundary } from './updates/UpdatePreparationBoundary';
+import { AppUpdateNotice } from './updates/AppUpdateNotice';
 import { ModelStep } from './onboarding/ModelStep';
 import { ProfileStep } from './onboarding/ProfileStep';
 import { Studio } from './studio/Studio';
+import { PsdExportPanel } from './studio/PsdExportPanel';
 import { t } from './studio/ui';
 import type { Theme } from './studio/types';
 import type { ProjectLibraryDescriptor, ProjectLibraryStatus } from '../features/project-library/open-project-library';
@@ -16,6 +19,9 @@ import { getStartupProgress, type StartupCheck, type StartupCheckStatus } from '
 import { isProviderProfileStatusCacheValid, mergeProviderConnectionStatus } from '../features/providers/status';
 import './styles/tokens.css';
 import './styles/window.css';
+import './styles/oneloop-theme.css';
+import './studio/workspace-shell.css';
+import './styles/oneloop-components.css';
 
 const splashDurationMs = 2200;
 const splashCompletionHoldMs = 320;
@@ -213,6 +219,9 @@ export const App = () => {
 
   return (
     <main ref={appShellRef} className="app-shell" aria-label={copy.appName} data-theme={theme}>
+      <UpdatePreparationBoundary locale={locale} />
+      <AppUpdateNotice locale={locale} />
+      {entered && <PsdExportPanel locale={locale} libraryId={library.libraryId} />}
       {phase !== 'splash' && !entered && <WindowBar copy={copy} locale={locale} theme={theme} nativeControlSide={nativeControlSide} onLocaleChange={changeLocale} onThemeChange={changeTheme} themeLabel={t(locale, '切换主题', 'Switch theme')} />}
       {phase === 'splash' ? (
         <section className="startup-splash" aria-label={copy.appName}>

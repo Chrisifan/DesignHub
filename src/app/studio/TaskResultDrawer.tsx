@@ -42,7 +42,7 @@ const buildResultItems = (task: TaskRecord | null, locale: Locale): ResultItem[]
     primary: t(locale, '主方案', 'Primary'),
     composition: t(locale, '构图探索', 'Composition'),
     expressive: t(locale, '视觉突破', 'Expressive'),
-  })[slotId];
+  } as Record<string, string>)[slotId] ?? (locale === 'zh-CN' ? `图片 ${slotId.replace('image-', '')}` : `Image ${slotId.replace('image-', '')}`);
   if (task.generationSlots?.length) {
     const candidates = new Map((task.result?.candidates ?? []).map((candidate) => [candidate.id, candidate]));
     return task.generationSlots.map((slot) => ({

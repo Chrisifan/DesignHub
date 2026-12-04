@@ -1,7 +1,5 @@
 import sharp from 'sharp';
-
-const maximumProviderImageBytes = 2 * 1024 * 1024;
-const maximumProviderImageEdge = 2048;
+import { defaultProviderImageCompressionThresholdMb, isProviderImageCompressionThresholdMb } from '../features/workspace/settings';
 
 export type ProviderImageInput = {
   bytes: Uint8Array;
@@ -10,19 +8,18 @@ export type ProviderImageInput = {
 
 const normalizedMimeType = (value: string): string => value.toLowerCase().split(';', 1)[0]?.trim() || 'image/png';
 
-export const normalizeProviderImage = async (input: ProviderImageInput): Promise<ProviderImageInput> => {
+export const normalizeProviderImage = async (input: ProviderImageInput, thresholdMb = defaultProviderImageCompressionThresholdMb): Promise<ProviderImageInput> => {
   try {
+    if (!isProviderImageCompressionThresholdMb(thresholdMb)) throw new Error('INVALID_IMAGE_COMPRESSION_THRESHOLD');
+    const maximumProviderImageBytes = thresholdMb * 1024 * 1024;
     const mimeType = normalizedMimeType(input.mimeType);
     const image = sharp(Buffer.from(input.bytes), { animated: false });
-    const metadata = await image.metadata();
-    const longestEdge = Math.max(metadata.width ?? 0, metadata.height ?? 0);
-    if (longestEdge > 0 && longestEdge <= maximumProviderImageEdge && input.bytes.byteLength <= maximumProviderImageBytes) {
+    await image.metadata();
+    if (input.bytes.byteLength <= maximumProviderImageBytes) {
       return { bytes: input.bytes, mimeType };
     }
 
-    const pipeline = image
-      .rotate()
-      .resize({ width: maximumProviderImageEdge, height: maximumProviderImageEdge, fit: 'inside', withoutEnlargement: true });
+    const pipeline = image.rotate();
     if (mimeType === 'image/jpeg') {
       return {
         bytes: new Uint8Array(await pipeline.jpeg({ quality: 84, chromaSubsampling: '4:2:0', mozjpeg: true }).toBuffer()),

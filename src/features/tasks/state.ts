@@ -1,9 +1,12 @@
 import type { Region } from '../canvas/selection';
 import type { DesignScene } from '../canvas/scene';
 import type { ImageTool, ToolParams } from '../image-tools/target';
+import type { DrawingImageCount } from '../agent/drawing-count';
+import type { DrawingPlan, DrawingReview } from '../agent/drawing-quality';
 import type { VisualContextPlan } from '../agent/visual-context';
 
 export type TaskState = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown';
+export type AgentEvent = { kind: 'planning' | 'checking' | 'correcting' | 'clarification' | 'discussion' | 'context' | 'generation' | 'persistence' | 'completed' | 'failed' | 'cancelled' | 'retry'; at: string; detail?: string };
 
 export type TaskSource = { kind: 'project' | 'creation-draft' | 'designer-draft'; id: string };
 
@@ -33,9 +36,14 @@ export type ToolCandidate = {
 };
 
 export const designGenerationSlotIds = ['primary', 'composition', 'expressive'] as const;
-export type DesignGenerationSlotId = typeof designGenerationSlotIds[number];
+export const drawingGenerationSlotIds = [...designGenerationSlotIds, 'image-4', 'image-5', 'image-6', 'image-7', 'image-8'] as const;
+export type DesignGenerationSlotId = typeof drawingGenerationSlotIds[number];
 export type DesignGenerationSlotState = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-export type TaskDiagnostic = { host?: string; causeName?: string; causeCode?: string };
+export const canResumeGeneratedOutput = (errorCode?: string): boolean => ![
+  'RESULT_ASPECT_RATIO_INVALID', 'RESULT_DIMENSIONS_INVALID', 'INVALID_PROVIDER_IMAGE',
+  'WATERMARK_REMOVAL_INCOMPLETE', 'TRANSPARENCY_REQUIRED', 'IMAGE_RESULT_EMPTY',
+].includes(errorCode ?? '');
+export type TaskDiagnostic = { host?: string; causeName?: string; causeCode?: string; expectedWidth?: number; expectedHeight?: number; actualWidth?: number; actualHeight?: number; providerWidth?: number; providerHeight?: number };
 
 export type DesignGenerationSlot = {
   id: DesignGenerationSlotId;
@@ -49,6 +57,8 @@ export type DesignGenerationSlot = {
   diagnostic?: TaskDiagnostic;
   providerFailure?: TaskProviderFailure;
   cost?: number | null;
+  review?: DrawingReview;
+  checkpoint?: { id: string; designId: string; stage: 'generated' | 'ready' | 'imported'; assetId?: string; review?: DrawingReview; cost: number | null; correctionAttempted?: boolean };
 };
 
 export type PortfolioTaskMetadata = {
@@ -73,7 +83,7 @@ export type TaskProviderFailure = {
   retryAfterSeconds?: number;
 };
 
-const designGenerationDirections: Record<DesignGenerationSlotId, string> = {
+const designGenerationDirections: Record<typeof designGenerationSlotIds[number], string> = {
   primary: '主方案：准确落实用户需求、内容层级、品牌约束和设计师风格。',
   composition: '构图探索：保持内容、品牌和风格约束，明显改变构图、视觉动线和信息层级。',
   expressive: '视觉突破：保持核心需求和可用性，采用更大胆但仍可交付的视觉表达。',
@@ -85,6 +95,8 @@ export const createDesignGenerationSlots = (count: 1 | 3 = 3): DesignGenerationS
   state: 'queued',
   attempt: 1,
 }));
+
+export const createDrawingGenerationSlots = (outputs: readonly { brief: string }[]): DesignGenerationSlot[] => outputs.map((output, index) => ({ id: drawingGenerationSlotIds[index]!, direction: output.brief, state: 'queued', attempt: 1 }));
 
 export const portfolioAnalysisDiagnostics = [
   'payload.invalid_json',
@@ -115,7 +127,7 @@ export const isPortfolioAnalysisDiagnostic = (value: unknown): value is Portfoli
 
 const safeProviderCodes = new Set([
   'content_policy_violation', 'context_length_exceeded', 'image_too_large', 'image_too_small',
-  'insufficient_quota', 'invalid_image_format', 'invalid_request_error', 'model_not_found',
+  'insufficient_user_quota', 'insufficient_quota', 'invalid_image_format', 'invalid_request_error', 'model_not_found',
   'rate_limit_exceeded', 'server_error', 'service_unavailable', 'unsupported_image_format',
   'unsupported_image_type',
 ]);
@@ -131,9 +143,22 @@ export const taskRecordKeys = new Set<keyof TaskRecord>([
   'errorCode', 'providerFailure', 'analysisDiagnostic', 'result', 'parentConversationTaskId', 'contextAssetIds', 'contextVersion', 'designContext',
   'analysisThreadId', 'conversationParentTaskId', 'progressText', 'generationSlots', 'visualContextPlan',
   'remoteRequestId', 'remoteSupportsCancellation', 'remoteSupportsStatusQuery',
+  'agentTurn', 'agentEvents', 'agentPlan', 'defaultImageCount', 'intentAssetIds', 'explicitAssetIds',
+  'preparation',
+  'imageCheckpoint',
 ]);
 
 export type TaskRecord = {
+  imageCheckpoint?: { id: string; stage: 'generated' | 'ready' | 'imported'; assetIds?: string[]; designIds: string[] };
+  preparation?: { kind: 'drawing' | 'conversation' | 'design-generation'; inputId: string; completed: boolean };
+  /** Immutable images explicitly attached or referenced by the user in this turn. */
+  explicitAssetIds?: string[];
+  defaultImageCount?: DrawingImageCount;
+  /** Candidate IDs available to intent analysis; never implicit image attachments. */
+  intentAssetIds?: string[];
+  agentPlan?: DrawingPlan;
+  agentTurn?: boolean;
+  agentEvents?: AgentEvent[];
   id: string;
   requestId: string;
   requestText?: string;
@@ -237,7 +262,8 @@ export const retryTask = (task: TaskRecord, id: string): TaskRecord => {
     errorCode: undefined,
     providerFailure: undefined,
     analysisDiagnostic: undefined,
-    ...(task.capability === 'design-generation' && !task.generationSlots?.length
+    ...(!canResumeGeneratedOutput(task.errorCode) ? { imageCheckpoint: undefined } : {}),
+    ...(task.capability === 'design-generation' && !task.agentTurn && !task.generationSlots?.length
       ? { generationSlots: createDesignGenerationSlots(), result: undefined }
       : {}),
   };

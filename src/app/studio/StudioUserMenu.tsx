@@ -13,6 +13,7 @@ type StudioUserMenuProps = {
   onImportProject: () => void;
   importDisabled?: boolean;
   onOpenTaskRepair?: () => void;
+  sidebar?: boolean;
 };
 
 type MenuItem = {
@@ -68,6 +69,7 @@ export const StudioUserMenu = ({
   onImportProject,
   importDisabled = false,
   onOpenTaskRepair,
+  sidebar = false,
 }: StudioUserMenuProps) => {
   const [open, setOpen] = useState(false);
   const [menuMounted, setMenuMounted] = useState(false);
@@ -152,7 +154,7 @@ export const StudioUserMenu = ({
   };
 
   return (
-    <div className="studio-user-menu" ref={rootRef}>
+    <div className={`studio-user-menu${sidebar ? ' studio-user-menu--sidebar' : ''}`} ref={rootRef}>
       <button
         ref={triggerRef}
         type="button"
@@ -172,6 +174,7 @@ export const StudioUserMenu = ({
         }}
       >
         {avatarDataUrl ? <img className="operator-avatar operator-avatar--image" src={avatarDataUrl} alt={t(locale, '用户头像', 'User avatar')} /> : <span className="operator-avatar">{avatarText}</span>}
+        {sidebar && <><span className="studio-user-menu__name">{operatorName || t(locale, '本地用户', 'Local user')}</span><Icon name="chevron-down" size={14} /></>}
       </button>
       {menuMounted ? (
         <div className={`ui-menu-surface ui-menu-surface--animated studio-user-menu__popover ${open ? 'is-open' : 'is-closed'}`} role="menu" aria-hidden={open ? undefined : true} onKeyDown={onMenuKeyDown}>

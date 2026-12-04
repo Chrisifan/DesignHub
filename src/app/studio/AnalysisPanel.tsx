@@ -216,6 +216,8 @@ const renderAnalysisBlock = (block: AnalysisBlock, index: number, attachments: A
   return <p key={`${block.type}-${index}`}>{renderInlineMarkdown(block.text, attachments)}</p>;
 };
 
+export const AnalysisMessageBody = ({ text }: { text: string }) => <div className="workbench-analysis-panel__markdown">{parseAnalysisMarkdown(normalizeAnalysisText(text)).map((block, index) => renderAnalysisBlock(block, index, []))}</div>;
+
 export const AnalysisPanel = ({ locale, message, attachments, task, canGenerate, generationBusy = false, collapsed = false, onGenerate, onRetry, onCopyRequest, onExpand }: AnalysisPanelProps) => {
   const [expanded, setExpanded] = useState(false);
   const [requestExpanded, setRequestExpanded] = useState(false);

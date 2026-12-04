@@ -811,17 +811,19 @@ it('shows an empty state when a task category has no matches', async () => {
 });
 
 it('lets a running task be stopped through the desktop bridge', async () => {
+  let stopping = false;
   const listTasks = vi.fn(async () => [{
-    id: 'task-1', requestId: 'request-1', state: 'running' as const, cancelRequested: false, attempt: 1,
+    id: 'task-1', requestId: 'request-1', state: 'running' as const, cancelRequested: stopping, attempt: 1,
     source: { kind: 'project' as const, id: 'project-1' },
   }]);
-  const cancelTask = vi.fn(async () => true);
+  const cancelTask = vi.fn(async () => { stopping = true; return true; });
   window.designhub = {  listTasks, cancelTask };
   render(<Harness initialView="tasks" libraryId="workspace-1" />);
   await screen.findByText('处理中');
   fireEvent.click(screen.getByRole('button', { name: '停止' }));
   await waitFor(() => expect(cancelTask).toHaveBeenCalledWith('workspace-1', 'task-1'));
-  expect(await screen.findByText('已取消')).toBeInTheDocument();
+  expect(await screen.findByText('正在停止')).toBeInTheDocument();
+  expect(screen.queryByText('已取消')).not.toBeInTheDocument();
 });
 
 it('lets a failed task create a new retry attempt through the desktop bridge', async () => {

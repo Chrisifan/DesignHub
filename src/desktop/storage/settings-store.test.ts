@@ -51,6 +51,17 @@ it('writes an atomic settings file and rejects malformed content', async () => {
   }
 });
 
+it('persists the model image threshold and preserves it when older backup settings are saved', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'designhub-settings-'));
+  const handle = await initializeProjectLibrary(root);
+  try {
+    await saveWorkspaceSettings(handle, handle.library.libraryId, { ...settings, providerImageCompressionThresholdMb: 30 });
+    await saveWorkspaceSettings(handle, handle.library.libraryId, { ...settings, backup: { ...settings.backup, schedule: 'daily' } });
+    expect(await loadWorkspaceSettings(handle, handle.library.libraryId)).toMatchObject({ providerImageCompressionThresholdMb: 30, backup: { schedule: 'daily' } });
+    await expect(saveWorkspaceSettings(handle, handle.library.libraryId, { ...settings, providerImageCompressionThresholdMb: 0 })).rejects.toThrow('INVALID_WORKSPACE_SETTINGS');
+  } finally { handle.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 it.each(['daily', 'weekly'] as const)('loads persisted %s schedules with damaged or missing timestamps as overdue', async (schedule) => {
   const root = await mkdtemp(join(tmpdir(), 'designhub-settings-'));
   const handle = await initializeProjectLibrary(root);

@@ -81,8 +81,8 @@ describe('project canvas math', () => {
     ]);
     expect(positions).toEqual({
       a: { x: 0, y: 0 },
-      b: { x: 1104, y: 0 },
-      c: { x: 0, y: 1464 },
+      b: { x: 1167, y: 0 },
+      c: { x: 0, y: 1613 },
     });
   });
 
@@ -98,7 +98,7 @@ describe('project canvas math', () => {
     expect(positions.sibling).toEqual({ x: 848, y: 0 });
   });
 
-  it('inserts pending results into the current row and pushes siblings without creating a phantom row', () => {
+  it('finds free space for pending results without moving existing siblings', () => {
     const designs = [
       { id: 'source', width: 400, height: 300, rowKey: 'source-row' },
       { id: 'sibling', width: 400, height: 300, rowKey: 'different-task' },
@@ -113,8 +113,8 @@ describe('project canvas math', () => {
 
     expect(layoutAnchoredCanvasNodes(designs, pending, currentNodes)).toEqual({
       source: { x: 100, y: 20 },
-      pending: { x: 524, y: 20 },
-      sibling: { x: 948, y: 20 },
+      pending: { x: 972, y: 20 },
+      sibling: { x: 524, y: 20 },
       'other-row': { x: 100, y: 420 },
     });
     expect(layoutAnchoredCanvasNodes(designs, [], currentNodes)).toEqual(currentNodes);
@@ -132,8 +132,8 @@ describe('project canvas math', () => {
       { id: 'sibling', width: 400, height: 300, rowKey: 'source-row' },
     ], [{ id: 'pending', width: 400, height: 300, rowKey: 'source-row', anchorId: 'source', status: 'running' as const }], currentNodes)).toEqual({
       source: { x: 100, y: 20 },
-      pending: { x: 524, y: 20 },
-      sibling: { x: 948, y: 20 },
+      pending: { x: 948, y: 20 },
+      sibling: { x: 524, y: 20 },
     });
     expect(currentNodes).toEqual(snapshot);
   });
@@ -169,7 +169,7 @@ describe('project canvas math', () => {
     });
   });
 
-  it('keeps completed generation slots in their original placeholder positions', () => {
+  it('transfers generated slot positions while preserving an independently moved result', () => {
     const currentNodes = {
       source: { x: 100, y: 20 },
       'task-generation-primary': { x: 524, y: 20 },
@@ -185,7 +185,7 @@ describe('project canvas math', () => {
       { id: 'result-composition', sourceTaskId: 'task-generation', nodeId: 'task-generation-composition', width: 400, height: 300, rowKey: 'task-generation' },
     ], [], currentNodes)).toEqual({
       source: { x: 100, y: 20 },
-      'result-primary': { x: 524, y: 20 },
+      'result-primary': { x: 999, y: 420 },
       'result-composition': { x: 948, y: 20 },
       'result-expressive': { x: 1372, y: 20 },
     });
@@ -205,7 +205,7 @@ describe('project canvas math', () => {
     });
   });
 
-  it('repairs an anchored result that was persisted on a different row', () => {
+  it('keeps a completed edit where the user positioned it on another row', () => {
     const designs = [
       { id: 'source', width: 400, height: 300, rowKey: 'source-row' },
       { id: 'sibling', width: 400, height: 300, rowKey: 'source-row' },
@@ -219,8 +219,8 @@ describe('project canvas math', () => {
 
     expect(layoutAnchoredCanvasNodes(designs, [], currentNodes)).toEqual({
       source: { x: 100, y: 20 },
-      result: { x: 524, y: 20 },
-      sibling: { x: 948, y: 20 },
+      result: { x: 100, y: 420 },
+      sibling: { x: 524, y: 20 },
     });
   });
 
@@ -238,7 +238,7 @@ describe('project canvas math', () => {
     });
   });
 
-  it('persists the inserted result position together with shifted siblings', async () => {
+  it('persists a new result in free space and preserves sibling positions', async () => {
     const onLayoutChange = vi.fn();
     const source = { id: 'source', width: 400, height: 300, sourceTaskId: 'generation-1', title: 'Source', assetId: 'asset-source', createdAt: '2026-10-10T00:00:00.000Z' };
     const sibling = { id: 'sibling', width: 400, height: 300, sourceTaskId: 'generation-1', title: 'Sibling', assetId: 'asset-sibling', createdAt: '2026-10-10T00:01:00.000Z' };
@@ -271,8 +271,8 @@ describe('project canvas math', () => {
     await vi.waitFor(() => expect(onLayoutChange).toHaveBeenCalledWith(expect.objectContaining({
       nodes: {
         source: { x: 100, y: 20 },
-        result: { x: 524, y: 20 },
-        sibling: { x: 948, y: 20 },
+        result: { x: 972, y: 20 },
+        sibling: { x: 524, y: 20 },
       },
     })));
   });
@@ -287,7 +287,7 @@ describe('project canvas math', () => {
     await act(async () => rerender(<ProjectCanvasStage {...base} designs={[source, sibling]} pendingDesigns={[{ id: 'detection', anchorId: 'source', width: 400, height: 300, status: 'running' }]} />));
     onLayoutChange.mockClear();
     await act(async () => rerender(<ProjectCanvasStage {...base} designs={[source, sibling, result]} designAnchors={{ result: 'source' }} designNodeIds={{ result: 'detection' }} />));
-    expect(onLayoutChange).toHaveBeenCalledWith(expect.objectContaining({ nodes: { source: { x: 100, y: 20 }, result: { x: 524, y: 20 }, sibling: { x: 948, y: 20 } } }));
+    expect(onLayoutChange).toHaveBeenCalledWith(expect.objectContaining({ nodes: { source: { x: 100, y: 20 }, result: { x: 972, y: 20 }, sibling: { x: 524, y: 20 } } }));
   });
 
   it('centers each automatic row within the layout width', () => {
@@ -498,14 +498,14 @@ describe('project canvas design interactions', () => {
       />,
     );
 
-    await vi.waitFor(() => expect(screen.getByTestId('pending-rect')).toHaveAttribute('data-x', '524'));
+    await vi.waitFor(() => expect(screen.getByTestId('pending-rect')).toHaveAttribute('data-x', '948'));
 
     await act(async () => {
       rerender(
         <ProjectCanvasStage
           projectId="project-1"
           designs={[source, sibling]}
-          initialNodes={{ source: { x: 300, y: 420 }, sibling: { x: 948, y: 20 } }}
+          initialNodes={{ source: { x: 300, y: 420 }, sibling: { x: 524, y: 20 } }}
           pendingDesigns={pending}
           onSelect={vi.fn()}
         />,
@@ -513,10 +513,10 @@ describe('project canvas design interactions', () => {
     });
 
     await vi.waitFor(() => {
-      expect(screen.getByTestId('pending-rect')).toHaveAttribute('data-x', '524');
+      expect(screen.getByTestId('pending-rect')).toHaveAttribute('data-x', '948');
       expect(screen.getByTestId('pending-rect')).toHaveAttribute('data-y', '20');
       const siblingNode = screen.getAllByTestId('design-image')[1];
-      expect(siblingNode).toHaveAttribute('data-x', '948');
+      expect(siblingNode).toHaveAttribute('data-x', '524');
       expect(siblingNode).toHaveAttribute('data-y', '20');
     });
     interval.mockRestore();
@@ -653,4 +653,50 @@ it.each([false, true])('centers an explicitly focused reference even with an act
   expect(2200 * zoom + Number(stage.dataset.x)).toBeCloseTo(600);
   expect(650 * zoom + Number(stage.dataset.y)).toBeCloseTo(380);
   width.mockRestore(); height.mockRestore(); userAgent.mockRestore();
+});
+
+describe('new canvas output placement around moved artwork', () => {
+  const separated = (left: { x: number; y: number; width: number; height: number }, right: { x: number; y: number; width: number; height: number }, gap: number) => left.x + left.width + gap <= right.x || right.x + right.width + gap <= left.x || left.y + left.height + gap <= right.y || right.y + right.height + gap <= left.y;
+  it('starts a new task below actual moved bounds with visible spacing and preserves every existing position', () => {
+    const existing = [{ id: 'a', width: 1080, height: 1440, rowKey: 'first' }, { id: 'b', width: 1080, height: 1440, rowKey: 'first' }];
+    const current = { a: { x: -800, y: 1200 }, b: { x: 400, y: 1600 } };
+    const pending = [{ id: 'new-1', width: 1080, height: 1440, rowKey: 'next' }, { id: 'new-2', width: 1080, height: 1440, rowKey: 'next' }];
+    const positions = layoutAnchoredCanvasNodes(existing, pending, current);
+    expect(positions.a).toEqual(current.a);
+    expect(positions.b).toEqual(current.b);
+    expect(positions['new-1']!.y).toBeGreaterThanOrEqual(3040 + 1440 * .12);
+    expect(positions['new-2']!.x - positions['new-1']!.x - 1080).toBeGreaterThanOrEqual(1440 * .06);
+    expect(positions['new-1']!.y).toBe(positions['new-2']!.y);
+    for (const output of pending) for (const old of existing) expect(separated({ ...positions[output.id]!, ...output }, { ...positions[old.id]!, ...old }, 1440 * .12)).toBe(true);
+    expect(layoutAnchoredCanvasNodes(existing, pending, positions)).toEqual(positions);
+  });
+  it('places an anchored edit in free space without shifting manually positioned neighbors', () => {
+    const existing = [{ id: 'source', width: 400, height: 600, rowKey: 'first' }, { id: 'neighbor', width: 500, height: 900, rowKey: 'other' }];
+    const current = { source: { x: 100, y: 200 }, neighbor: { x: 530, y: 300 } };
+    const pending = [{ id: 'edit', width: 400, height: 600, rowKey: 'first', anchorId: 'source' }];
+    const positions = layoutAnchoredCanvasNodes(existing, pending, current);
+    expect(positions.source).toEqual(current.source);
+    expect(positions.neighbor).toEqual(current.neighbor);
+    expect(separated({ ...pending[0]!, ...positions.edit! }, { ...existing[1]!, ...positions.neighbor! }, 108)).toBe(true);
+  });
+  it('keeps a moved completed image at its own coordinates instead of reverting to its old placeholder', () => {
+    const image = { id: 'result', nodeId: 'task-primary', width: 1080, height: 1440, rowKey: 'task' };
+    expect(layoutAnchoredCanvasNodes([image], [], { result: { x: 900, y: -500 }, 'task-primary': { x: 0, y: 0 } }).result).toEqual({ x: 900, y: -500 });
+  });
+  it('checks replacement dimensions against actual neighbors and retains the resulting location on refresh', () => {
+    const existing = [{ id: 'old', width: 400, height: 300, rowKey: 'old' }, { id: 'result', width: 1200, height: 1600, rowKey: 'new', nodeId: 'placeholder' }];
+    const current = { old: { x: 650, y: 500 }, placeholder: { x: 0, y: 0 } };
+    const positions = layoutAnchoredCanvasNodes(existing, [], current);
+    expect(positions.old).toEqual(current.old);
+    expect(separated({ ...existing[0]!, ...positions.old! }, { ...existing[1]!, ...positions.result! }, 192)).toBe(true);
+    expect(layoutAnchoredCanvasNodes(existing, [], positions)).toEqual(positions);
+  });
+});
+
+it('opens an image context menu for both design and reference nodes with pointer coordinates', () => {
+  const onImageContextMenu = vi.fn();
+  render(<ProjectCanvasStage projectId="p" designs={[{ id: 'design', assetId: 'd', sourceTaskId: 't', width: 400, height: 300, title: 'Design', createdAt: '' }, { id: 'reference', assetId: 'r', sourceTaskId: 't', kind: 'reference', width: 400, height: 300, title: 'Reference', createdAt: '' }]} onSelect={vi.fn()} onImageContextMenu={onImageContextMenu} />);
+  fireEvent.contextMenu(screen.getByRole('button', { name: '设计稿 Design' }), { clientX: 200, clientY: 300 });
+  fireEvent.contextMenu(screen.getByRole('button', { name: '参考图 Reference' }), { clientX: 400, clientY: 500 });
+  expect(onImageContextMenu.mock.calls).toEqual([['design', { x: 200, y: 300 }], ['reference', { x: 400, y: 500 }]]);
 });

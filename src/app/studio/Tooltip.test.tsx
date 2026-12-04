@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import { Tooltip } from './Tooltip';
 
@@ -41,4 +41,22 @@ it('marks side tooltips for toolbar positioning', () => {
   fireEvent.mouseEnter(trigger);
 
   expect(screen.getByRole('tooltip', { hidden: true })).toHaveClass('ui-tooltip--right');
+});
+
+
+it('keeps a hoverable tooltip open while moving onto its content and dismisses with Escape', () => {
+  vi.useFakeTimers();
+  try {
+    render(<Tooltip content="长检查说明" hoverable tooltipClassName="review-tooltip">已检查</Tooltip>);
+    const trigger = screen.getByText('已检查');
+    fireEvent.mouseEnter(trigger);
+    const tooltip = screen.getByRole('tooltip', { hidden: true });
+    expect(tooltip).toHaveClass('review-tooltip', 'ui-tooltip--hoverable');
+    fireEvent.mouseLeave(trigger);
+    fireEvent.mouseEnter(tooltip);
+    vi.advanceTimersByTime(250);
+    expect(screen.getByRole('tooltip', { hidden: true })).toBeInTheDocument();
+    fireEvent.keyDown(trigger, { key: 'Escape' });
+    expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
+  } finally { vi.useRealTimers(); }
 });

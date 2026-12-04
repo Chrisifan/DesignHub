@@ -24,7 +24,7 @@ type LifecycleDependencies = {
   open: OpenLibrary;
   initialize: InitializeLibrary;
   getActiveHandle: () => ProjectLibraryHandle | null;
-  activate: (handle: ProjectLibraryHandle) => void;
+  activate: (handle: ProjectLibraryHandle) => void | Promise<void>;
 };
 
 const errorCode = (error: unknown): string | null => {
@@ -52,7 +52,7 @@ export const createProjectLibraryLifecycleHandlers = (dependencies: LifecycleDep
 
     try {
       const handle = await dependencies.open(directory);
-      dependencies.activate(handle);
+      await dependencies.activate(handle);
       return { state: 'ready', library: asDescriptor(handle) };
     } catch (error) {
       return { state: 'needs-location', directory, reason: statusReason(error) };
@@ -79,7 +79,7 @@ export const createProjectLibraryLifecycleHandlers = (dependencies: LifecycleDep
 
     try {
       await dependencies.saveDirectory(handle.library.directory);
-      dependencies.activate(handle);
+      await dependencies.activate(handle);
       return asDescriptor(handle);
     } catch (error) {
       handle.close();

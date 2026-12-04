@@ -1,5 +1,9 @@
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createUpdateWorkGate } from './updates/work-gate';
+import { initializeAppUpdates } from './updates/lifecycle';
+import { handleSquirrelStartup } from './updates/squirrel-startup';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { access, appendFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -31,9 +35,12 @@ import { createPortfolioSourceInspector } from './portfolio-source-inspector';
 import { registerPortfolioHandlers } from './ipc/register-portfolio';
 import { registerExportHandlers } from './ipc/register-export';
 import { exportSceneToFile } from './export-scene';
+import { createPsdExportService } from './services/psd-export-service';
+import { encodePsdInWorker } from './services/psd-worker-client';
+import { createProviderAdapterResolver } from './provider-adapter-resolver';
 import { registerSupportHandlers } from './ipc/register-support-handlers';
 import { createWorkspaceBackupStore } from './storage/backup-store';
-import { loadWorkspaceSettings, saveWorkspaceSettings } from './storage/settings-store';
+import { loadProviderImageCompressionThresholdMb, loadWorkspaceSettings, saveWorkspaceSettings } from './storage/settings-store';
 import { registerSearchHandlers } from './ipc/register-search';
 import { createSearchIndexStore } from './storage/search-index-store';
 import { registerProjectPackageHandlers } from './ipc/register-project-package';
@@ -65,12 +72,27 @@ protocol.registerSchemesAsPrivileged([
 
 const testUserDataDirectory = process.env.DESIGNHUB_TEST_USER_DATA;
 if (testUserDataDirectory) app.setPath('userData', testUserDataDirectory);
-const ownsSingleInstanceLock = app.requestSingleInstanceLock();
+const squirrelStartup = handleSquirrelStartup(process.platform, process.argv, process.execPath, (path, args) => {
+  const child = spawn(path, args, { detached: true, stdio: 'ignore' });
+  child.on('error', () => app.quit());
+  child.on('exit', () => app.quit());
+  child.unref();
+});
+if (squirrelStartup) {
+  const timer = setTimeout(() => app.quit(), 5000);
+  timer.unref();
+}
+const ownsSingleInstanceLock = !squirrelStartup && app.requestSingleInstanceLock();
+const updateWorkGate = createUpdateWorkGate();
+const guardedIpc = {
+  handle: (channel: string, listener: (...args: unknown[]) => unknown) => ipcMain.handle(channel, (event, ...args) => updateWorkGate.run(channel, () => listener(event, ...args), args[0])),
+};
 
 let activeWindow: BrowserWindow | null = null;
 let activeTrustedUrl: string | null = null;
 let activeProjectLibraryHandle: ProjectLibraryHandle | null = null;
 let taskServicePromise: Promise<AgentTaskService> | null = null;
+const createdTaskServices = new Set<AgentTaskService>();
 let credentialStore: SystemCredentialStore = createUnavailableCredentialStore();
 let credentialBoundary: CredentialBoundary = createCredentialBoundary(credentialStore);
 const portfolioSourceInspector = createPortfolioSourceInspector();
@@ -87,20 +109,35 @@ const logProviderRequest = (record: import('../features/providers/adapter').Prov
   record,
   { append: appendFile, makeDirectory: mkdir },
 );
-const loadGeneratedImageBytes = (image: import('../features/providers/adapter').GeneratedImage) => generatedImageBytes(
+const loadGeneratedImageBytes = (image: import('../features/providers/adapter').GeneratedImage, signal?: AbortSignal) => generatedImageBytes(
   image,
   (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
+  signal,
 );
 
-const closeActiveProjectLibrary = (): void => {
-  activeProjectLibraryHandle?.close();
+let libraryClosing: Promise<void> = Promise.resolve();
+const closeActiveProjectLibrary = (): Promise<void> => {
+  const handle = activeProjectLibraryHandle;
+  const service = taskServicePromise;
   activeProjectLibraryHandle = null;
+  taskServicePromise = null;
+  if (!handle) return libraryClosing;
+  const closing = libraryClosing.then(async () => {
+    try {
+      if (service) {
+        const owner = await service;
+        await owner.shutdown();
+        createdTaskServices.delete(owner);
+      }
+    } finally { handle.close(); }
+  });
+  libraryClosing = closing.catch(() => undefined);
+  return closing;
 };
 
-const activateProjectLibrary = (handle: ProjectLibraryHandle): void => {
-  closeActiveProjectLibrary();
+const activateProjectLibrary = async (handle: ProjectLibraryHandle): Promise<void> => {
+  await closeActiveProjectLibrary();
   activeProjectLibraryHandle = handle;
-  taskServicePromise = null;
 };
 
 const createSystemCredentialStore = async (): Promise<SystemCredentialStore> => {
@@ -167,7 +204,7 @@ const createWindow = (): { window: BrowserWindow; trustedUrl: string } => {
     if (activeWindow !== window) return;
     activeWindow = null;
     activeTrustedUrl = null;
-    closeActiveProjectLibrary();
+    void closeActiveProjectLibrary().catch(() => undefined);
     portfolioSourceInspector.discardAll();
   });
   return { window, trustedUrl };
@@ -176,25 +213,28 @@ const createWindow = (): { window: BrowserWindow; trustedUrl: string } => {
 const getAgentTaskService = (): Promise<AgentTaskService> => {
   if (!activeProjectLibraryHandle) return Promise.reject(new Error('PROJECT_LIBRARY_NOT_OPEN'));
   if (taskServicePromise) return taskServicePromise;
-  taskServicePromise = createAgentTaskServiceForLibrary({
+  const handle = activeProjectLibraryHandle;
+  const pending = createAgentTaskServiceForLibrary({
     workspace: activeProjectLibraryHandle,
     credentialStore,
     providerConfigPath: providerConfigPath(),
     generatedImageBytes: loadGeneratedImageBytes,
     onImageResponse: logImageResponse,
     onProviderRequest: logProviderRequest,
-  }).then(bindAgentTaskService);
+  }).then(bindAgentTaskService).then((service) => { createdTaskServices.add(service); return service; }).catch((error: unknown) => {
+    if (activeProjectLibraryHandle === handle && taskServicePromise === pending) taskServicePromise = null;
+    throw error;
+  });
+  taskServicePromise = pending;
   return taskServicePromise;
 };
 
-if (!ownsSingleInstanceLock) app.quit();
+if (!ownsSingleInstanceLock && !squirrelStartup) app.quit();
 else app.on('second-instance', () => { focusExistingWindow(activeWindow); });
 
 if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
   credentialStore = await createSystemCredentialStore();
-  credentialBoundary = createCredentialBoundary(credentialStore, () => {
-    taskServicePromise = null;
-  });
+  credentialBoundary = createCredentialBoundary(credentialStore);
   await migrateLegacyProviderCredential(credentialStore, 'openai-compatible');
   await migrateLegacyCredentialFile(join(app.getPath('userData'), 'secure'), credentialStore);
   protocol.handle(
@@ -227,6 +267,16 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     importAsset: imageToolService.importAsset,
     executeProvider: imageToolService.executeProvider,
   });
+  const updates = initializeAppUpdates({
+    version: app.getVersion(), packaged: app.isPackaged, gate: updateWorkGate,
+    getWindow: () => activeWindow, getTrustedUrl: () => activeTrustedUrl,
+    hasBackgroundWork: async () => imageToolHandlers.hasActiveWork() || [...createdTaskServices].some((service) => service.hasActiveWork()),
+    flush: async () => {
+      await Promise.all([...createdTaskServices].map((service) => service.flush()));
+      await imageToolHandlers.flush();
+    },
+  });
+  app.once('will-quit', updates.dispose);
   const createProjectLibraryHandlers = () => createProjectLibraryLifecycleHandlers({
     window: activeWindow!,
     trustedUrl: activeTrustedUrl!,
@@ -239,14 +289,14 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     activate: activateProjectLibrary,
   });
   registerProjectLibraryHandlers({
-    ipc: ipcMain,
+    ipc: guardedIpc,
     getWindow: () => activeWindow,
     getTrustedUrl: () => activeTrustedUrl,
     createHandlers: createProjectLibraryHandlers,
   });
-  registerImageToolIpcHandlers({ ipc: ipcMain, getWindow: () => activeWindow, handlers: imageToolHandlers as never });
+  registerImageToolIpcHandlers({ ipc: guardedIpc, getWindow: () => activeWindow, handlers: imageToolHandlers as never });
   registerProfileHandlers({
-    ipc: ipcMain,
+    ipc: guardedIpc,
     getWindow: () => activeWindow,
     getTrustedUrl: () => activeTrustedUrl,
     store: profileStore,
@@ -254,7 +304,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     hasActiveProjectLibrary: () => activeProjectLibraryHandle !== null,
   });
   registerProjectHandlers({
-    ipc: ipcMain,
+    ipc: guardedIpc,
     getWindow: () => activeWindow,
     getTrustedUrl: () => activeTrustedUrl,
     getLibrary: () => activeProjectLibraryHandle,
@@ -273,14 +323,14 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     purgeFromTrash: (workspace, input) => createProjectStore(workspace).purgeProjectFromTrash(input),
   });
   registerProjectPackageHandlers({
-    ipc: ipcMain,
+    ipc: guardedIpc,
     getWindow: () => activeWindow,
     getTrustedUrl: () => activeTrustedUrl,
     getLibrary: () => activeProjectLibraryHandle,
     importPackage: projectPackageService.importPackage,
   });
   registerContentHandlers({
-    ipc: ipcMain,
+    ipc: guardedIpc,
     getWindow: () => activeWindow,
     getTrustedUrl: () => activeTrustedUrl,
     getLibrary: () => activeProjectLibraryHandle,
@@ -292,13 +342,13 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     readAsset: (workspace, input) => createAssetStore(workspace).readAsset(input),
   });
   registerCredentialHandlers({
-    ipc: ipcMain,
+    ipc: guardedIpc,
     getWindow: () => activeWindow,
     getTrustedUrl: () => activeTrustedUrl,
     boundary: credentialBoundary,
   });
   registerSettingsProviderHandlers({
-    ipc: ipcMain,
+    ipc: guardedIpc,
     getWindow: () => activeWindow,
     getTrustedUrl: () => activeTrustedUrl,
     getLibrary: () => activeProjectLibraryHandle,
@@ -308,18 +358,21 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     saveProviderConfig: async (saveInput) => {
       const current = await loadProviderConfigs(providerConfigPath());
       const saved = await saveProviderConfigs(providerConfigPath(), { ...current, [saveInput.connectionId]: saveInput.config });
-      if (saved) taskServicePromise = null;
       return saved;
     },
     loadProviderStatuses: () => loadProviderConnectionStatuses(join(app.getPath('userData'), 'provider-status.json')),
     saveProviderStatuses: (statuses) => saveProviderConnectionStatuses(join(app.getPath('userData'), 'provider-status.json'), statuses),
   });
   registerTaskHandlers({
-    ipc: ipcMain,
+    ipc: guardedIpc,
     getWindow: () => activeWindow,
     getTrustedUrl: () => activeTrustedUrl,
     getLibrary: () => activeProjectLibraryHandle,
-    loadTasks: loadTaskState,
+    loadTasks: async (workspace) => {
+      const service = await getAgentTaskService();
+      if (workspace !== activeProjectLibraryHandle) throw new Error('PROJECT_LIBRARY_NOT_OPEN');
+      return service.listTasks();
+    },
     repairTasks: async (workspace, taskIds, action) => {
       // The initial scan reads persisted active records without triggering recovery writes.
       if (taskIds === undefined && !taskServicePromise) return {
@@ -332,7 +385,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     },
   });
   registerPortfolioHandlers({
-    ipc: ipcMain,
+    ipc: guardedIpc,
     getWindow: () => activeWindow,
     getTrustedUrl: () => activeTrustedUrl,
     getLibrary: () => activeProjectLibraryHandle,
@@ -350,7 +403,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     },
   });
   registerAgentHandlers({
-    ipc: ipcMain,
+    ipc: guardedIpc,
     getWindow: () => activeWindow,
     getTrustedUrl: () => activeTrustedUrl,
     getLibrary: () => activeProjectLibraryHandle,
@@ -367,7 +420,9 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
         }
       }
       const service = await getAgentTaskService();
-      return service.submitConversation(conversation);
+      return conversation.execution === 'drawing-agent'
+        ? service.submitDrawingTurn({ ...conversation, projectId: conversation.projectId! })
+        : service.submitConversation(conversation);
     },
     submitDesignGeneration: async (workspace, generationInput) => {
       const projectStore = createProjectStore(workspace);
@@ -427,12 +482,56 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
       return service.retry(taskId);
     },
   });
+  const psdExporter = createPsdExportService({
+    compressionThresholdMb: async (input) => {
+      const workspace = activeProjectLibraryHandle;
+      if (!workspace || workspace.library.libraryId !== input.libraryId) throw new Error('PROJECT_NOT_FOUND');
+      return loadProviderImageCompressionThresholdMb(workspace);
+    },
+    encodePsd: (psd, signal) => encodePsdInWorker(psd, signal, join(__dirname, 'psd-writer.cjs')),
+    sourceTitle: async (input) => {
+      const workspace = activeProjectLibraryHandle;
+      if (!workspace || workspace.library.libraryId !== input.libraryId) throw new Error('PROJECT_NOT_FOUND');
+      return (await createProjectStore(workspace).getProjectMetadata(input.projectId))?.designs?.find((design) => design.id === input.designId)?.title ?? input.designId;
+    },
+    choosePath: async (designId) => {
+      const result = await dialog.showSaveDialog(activeWindow!, { defaultPath: `designhub-${designId}.psd`, filters: [{ name: 'Photoshop PSD', extensions: ['psd'] }] });
+      return result.canceled ? null : result.filePath ?? null;
+    },
+    loadSource: async (input) => {
+      const workspace = activeProjectLibraryHandle;
+      if (!workspace || workspace.library.libraryId !== input.libraryId) throw new Error('PROJECT_NOT_FOUND');
+      const metadata = await createProjectStore(workspace).getProjectMetadata(input.projectId);
+      const design = metadata?.designs?.find((entry) => entry.id === input.designId);
+      if (!design) throw new Error('EXPORT_ASSET_MISSING');
+      const bytes = await createAssetStore(workspace).readAsset({ libraryId: input.libraryId, projectId: input.projectId, assetId: design.assetId });
+      if (!bytes) throw new Error('EXPORT_ASSET_MISSING');
+      return bytes;
+    },
+    resolveAdapter: async () => createProviderAdapterResolver({
+      connectionId: 'openai-compatible', config: (await loadProviderConfigs(providerConfigPath()))['openai-compatible'],
+      environment: { baseUrl: process.env.DESIGNHUB_PROVIDER_BASE_URL, apiKey: process.env.DESIGNHUB_PROVIDER_API_KEY },
+      getCredential: async (account) => credentialStore.getCredential?.(account) ?? null,
+      onImageResponse: logImageResponse, onProviderRequest: logProviderRequest,
+    })(),
+    generatedImageBytes: loadGeneratedImageBytes,
+    recordExport: async (input, result) => {
+      const workspace = activeProjectLibraryHandle;
+      if (!workspace || workspace.library.libraryId !== input.libraryId) return;
+      await appendWorkspaceExportHistory(workspace, input.libraryId, { id: `export-${randomUUID()}`, projectId: input.projectId, designId: input.designId, revisionId: input.designId, format: 'psd', targetPath: result.path, sha256: result.sha256, status: 'success', archived: false, createdAt: new Date().toISOString() });
+    },
+  });
   registerExportHandlers({
-    ipc: ipcMain,
+    ipc: guardedIpc,
     getWindow: () => activeWindow,
     getTrustedUrl: () => activeTrustedUrl,
     getLibrary: () => activeProjectLibraryHandle,
+    getPsdExportProgress: psdExporter.progress,
+    listPsdExports: psdExporter.list,
+    cancelPsdExport: psdExporter.cancel,
+    dismissPsdExport: psdExporter.dismiss,
     exportProjectDesign: async (_workspace, exportInput) => {
+      if (exportInput.format === 'psd') return psdExporter.export({ libraryId: exportInput.libraryId, projectId: exportInput.projectId, designId: exportInput.designId, requestId: exportInput.requestId! });
       const extension = exportInput.format === 'jpeg' ? 'jpg' : exportInput.format;
       const result = await dialog.showSaveDialog(activeWindow!, {
         defaultPath: `designhub-${exportInput.designId}.${extension}`,
@@ -505,7 +604,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     },
   });
   registerSupportHandlers({
-    ipc: ipcMain,
+    ipc: guardedIpc,
     getWindow: () => activeWindow,
     getTrustedUrl: () => activeTrustedUrl,
     getLibrary: () => activeProjectLibraryHandle,
@@ -532,7 +631,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     },
   });
   registerSearchHandlers({
-    ipc: ipcMain,
+    ipc: guardedIpc,
     getWindow: () => activeWindow,
     getTrustedUrl: () => activeTrustedUrl,
     getLibrary: () => activeProjectLibraryHandle,
@@ -548,11 +647,16 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
 });
 
 if (ownsSingleInstanceLock) app.on('window-all-closed', () => {
-  closeActiveProjectLibrary();
+  void closeActiveProjectLibrary().catch(() => undefined);
   if (process.platform !== 'darwin') app.quit();
 });
 
-if (ownsSingleInstanceLock) app.on('before-quit', closeActiveProjectLibrary);
+let quitDrained = false;
+if (ownsSingleInstanceLock) app.on('before-quit', (event) => {
+  if (quitDrained) return;
+  event.preventDefault();
+  void closeActiveProjectLibrary().finally(() => { quitDrained = true; app.quit(); }).catch(() => undefined);
+});
 
 if (ownsSingleInstanceLock) app.on('activate', () => {
   recreateWindowOnActivate(() => BrowserWindow.getAllWindows().length > 0, () => {

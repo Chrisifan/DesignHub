@@ -1,3 +1,4 @@
+import type { DrawingImageCount } from '../../features/agent/drawing-count';
 import { useState } from 'react';
 
 import type { ConversationImageAttachment } from '../../features/agent/task-service';
@@ -8,6 +9,8 @@ import type { PersonaProfile } from './personas';
 import { Icon, t } from './ui';
 
 type HomeConversationComposerProps = {
+  defaultImageCount?: DrawingImageCount;
+  onDefaultImageCountChange?: (count: DrawingImageCount) => void;
   locale: Locale;
   readOnly: boolean;
   conversationConnected: boolean;
@@ -15,11 +18,13 @@ type HomeConversationComposerProps = {
   designerOptions?: PersonaProfile[];
   onDesignerChange?: (designerId: string) => void;
   onNewProject?: (input: { designerId?: string; generationRatio: ProjectGenerationRatio }) => void;
-  onSubmit: (input: { message: string; attachments: ConversationImageAttachment[]; generationRatio: ProjectGenerationRatio }) => Promise<boolean>;
+  onSubmit: (input: { message: string; attachments: ConversationImageAttachment[]; generationRatio: ProjectGenerationRatio; defaultImageCount?: DrawingImageCount }) => Promise<boolean>;
   notify: (message: string) => void;
 };
 
 export const HomeConversationComposer = ({
+  defaultImageCount = 1,
+  onDefaultImageCountChange,
   locale,
   readOnly,
   conversationConnected,
@@ -48,7 +53,7 @@ export const HomeConversationComposer = ({
     setBusy(true);
     try {
       const plainAttachments = attachments.map(({ name, mimeType, bytes }) => ({ name, mimeType, bytes }));
-      const succeeded = await onSubmit({ message: trimmed, attachments: plainAttachments, generationRatio });
+      const succeeded = await onSubmit({ message: trimmed, attachments: plainAttachments, generationRatio, defaultImageCount });
       if (succeeded) {
         setAttachments([]);
         setMessage('');
@@ -74,6 +79,8 @@ export const HomeConversationComposer = ({
         </button>
       ) : null}
       <ConversationDock
+        defaultImageCount={defaultImageCount}
+        onDefaultImageCountChange={onDefaultImageCountChange}
         variant="expanded"
         locale={locale}
         value={message}

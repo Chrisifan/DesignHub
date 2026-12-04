@@ -20,7 +20,7 @@ V1 retains one built-in `openai-compatible` provider connection with separate co
 - Every image-producing path must append the same immutable `ProjectDesign` shape.
 - Historical document/revision plans remain available as records but are superseded.
 - V1 release artifacts are macOS arm64, macOS x64, and Windows x64, signed through CI secrets.
-- Updates are manual downloads; no in-app updater is part of V1.
+- The original manual-only update boundary is superseded by [ADR 0030](0030-self-hosted-client-updates.md).
 
 ## Supersedes
 

@@ -1,4 +1,6 @@
-import { designGenerationSlotIds, type DesignGenerationSlotId, type TaskRecord } from '../../features/tasks/state';
+import { maxProviderAttachmentBytes } from '../../features/providers/image-input-policy';
+import { isDrawingImageCount, type DrawingImageCount } from '../../features/agent/drawing-count';
+import { drawingGenerationSlotIds, type DesignGenerationSlotId, type TaskRecord } from '../../features/tasks/state';
 import type { TaskSource } from '../../features/tasks/state';
 import type { ProjectLibraryHandle } from '../../features/project-library/open-project-library';
 import type { AgentTaskService, ConversationImageAttachment, ConversationTestInput, ConversationTestResult, DesignerArtworkGenerationInput, DesignGenerationInput, DesignGenerationSlotRetryInput, ImageEditSubmissionInput, ImageGenerationInput, ImageGenerationTestInput, ImageGenerationTestResult, PortfolioAnalysisInput, WatermarkDetectionInput } from '../../features/agent/task-service';
@@ -26,6 +28,9 @@ type AgentRequest = { sender: AgentSender; senderFrame: { url: string } | null }
 type AgentWindow = { webContents: AgentSender };
 
 export type ConversationInput = {
+  execution?: 'drawing-agent';
+  defaultImageCount?: DrawingImageCount;
+  generationRatio?: import('../../features/projects/size').ProjectGenerationRatio;
   projectId?: string;
   source?: TaskSource;
   analysisThreadId?: string;
@@ -61,7 +66,7 @@ const isConversationAttachment = (value: unknown): value is ConversationImageAtt
   const bytes = attachment.bytes;
   return isNonEmpty(attachment.name) && attachment.name.length <= 255
     && typeof attachment.mimeType === 'string' && /^image\/[a-z0-9.+-]+$/iu.test(attachment.mimeType)
-    && bytes instanceof Uint8Array && bytes.byteLength > 0 && bytes.byteLength <= 8 * 1024 * 1024;
+    && bytes instanceof Uint8Array && bytes.byteLength > 0 && bytes.byteLength <= maxProviderAttachmentBytes;
 };
 const isConversationInput = (value: unknown): value is ConversationBridgeInput => {
   if (!value || typeof value !== 'object') return false;
@@ -69,7 +74,11 @@ const isConversationInput = (value: unknown): value is ConversationBridgeInput =
   const sourceValid = input.source === undefined || isTaskSource(input.source);
   const projectValid = input.projectId === undefined || isNonEmpty(input.projectId);
   const hasBinding = isNonEmpty(input.projectId) || isTaskSource(input.source);
-  return isNonEmpty(input.libraryId) && hasBinding && sourceValid && projectValid && isNonEmpty(input.connectionId) && isNonEmpty(input.message)
+  return (input.defaultImageCount === undefined || isDrawingImageCount(input.defaultImageCount))
+    && (input.execution === undefined || input.execution === 'drawing-agent')
+    && (input.generationRatio === undefined || isProjectGenerationRatio(input.generationRatio))
+    && (input.execution !== 'drawing-agent' || isNonEmpty(input.projectId))
+    && isNonEmpty(input.libraryId) && hasBinding && sourceValid && projectValid && isNonEmpty(input.connectionId) && isNonEmpty(input.message)
     && (input.analysisThreadId === undefined || isNonEmpty(input.analysisThreadId))
     && (input.conversationParentTaskId === undefined || isNonEmpty(input.conversationParentTaskId))
     && (input.referencedAssetIds === undefined || (Array.isArray(input.referencedAssetIds) && input.referencedAssetIds.length <= 32 && input.referencedAssetIds.every(isNonEmpty)))
@@ -129,7 +138,7 @@ const isDesignGenerationSlotRetryInput = (value: unknown): value is DesignGenera
   && typeof value === 'object'
   && isNonEmpty((value as Record<string, unknown>).libraryId)
   && isNonEmpty((value as Record<string, unknown>).taskId)
-  && designGenerationSlotIds.includes((value as Record<string, unknown>).slotId as DesignGenerationSlotId);
+  && drawingGenerationSlotIds.includes((value as Record<string, unknown>).slotId as DesignGenerationSlotId);
 const isImageGenerationInput = (value: unknown): value is ImageGenerationBridgeInput => {
   if (!value || typeof value !== 'object') return false;
   const input = value as Record<string, unknown>;
@@ -200,7 +209,8 @@ const isWatermarkDetectionInput = (value: unknown): value is WatermarkDetectionB
   if (!value || typeof value !== 'object') return false;
   const input = value as Record<string, unknown>;
   return isNonEmpty(input.libraryId) && isNonEmpty(input.projectId) && isNonEmpty(input.sourceAssetId)
-    && isNonEmpty(input.connectionId) && (input.model === undefined || isNonEmpty(input.model));
+    && isNonEmpty(input.connectionId) && (input.model === undefined || isNonEmpty(input.model))
+    && (input.requestId === undefined || isNonEmpty(input.requestId) && input.requestId.length <= 200);
 };
 
 export const createConversationHandler = (
@@ -211,7 +221,7 @@ export const createConversationHandler = (
 ) => async (event: AgentRequest, input: unknown): Promise<TaskRecord | null> => {
   if (!isTrustedProjectLibraryRequest(event, window, trustedUrl) || !isConversationInput(input)) return null;
   const workspace = getLibrary();
-  if (!workspace || workspace.library.libraryId !== input.libraryId) return null;
+  if (!workspace || workspace.library.libraryId !== input.libraryId || input.execution === 'drawing-agent' && workspace.library.openMode !== 'writable') return null;
   return submit(workspace, input);
 };
 

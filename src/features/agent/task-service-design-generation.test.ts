@@ -195,7 +195,7 @@ it('persists each generated image as a project design linked to its task and con
       width: 1080,
       height: 1080,
     })],
-  });
+  }, expect.any(AbortSignal));
 });
 
 it('returns the queued task while persisting the completed result asynchronously', async () => {

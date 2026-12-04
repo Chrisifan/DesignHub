@@ -8,7 +8,7 @@ it('submits trimmed text once and clears only after success', async () => {
   render(<HomeConversationComposer locale="zh-CN" readOnly={false} conversationConnected designer={null} onSubmit={onSubmit} notify={vi.fn()} />);
   fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: '  设计一张海报  ' } });
   fireEvent.click(screen.getByRole('button', { name: '发送并创建项目' }));
-  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ message: '设计一张海报', attachments: [], generationRatio: 'original' }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ message: '设计一张海报', attachments: [], generationRatio: 'original', defaultImageCount: 1 }));
   expect(screen.getByRole('textbox', { name: '设计需求' })).toHaveValue('');
 });
 
@@ -29,7 +29,7 @@ it('submits even when the displayed connection status is disconnected', async ()
   const submit = screen.getByRole('button', { name: '发送并创建项目' });
   expect(submit).not.toBeDisabled();
   fireEvent.click(submit);
-  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ message: '设计海报', attachments: [], generationRatio: 'original' }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ message: '设计海报', attachments: [], generationRatio: 'original', defaultImageCount: 1 }));
   expect(notify).not.toHaveBeenCalled();
 });
 
@@ -47,7 +47,7 @@ it('reads an image attachment, submits bytes, and clears its preview after succe
   await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({
     message: '参考图片设计',
     attachments: [expect.objectContaining({ name: 'reference.png', mimeType: 'image/png', bytes: expect.any(Uint8Array) })],
-    generationRatio: 'original',
+    generationRatio: 'original', defaultImageCount: 1,
   }));
   expect(screen.queryByRole('button', { name: '预览 reference.png' })).toBeNull();
 });
@@ -70,7 +70,7 @@ it('submits the selected generation ratio for the new project', async () => {
   fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: '设计横版主视觉' } });
   fireEvent.click(screen.getByRole('button', { name: '发送并创建项目' }));
 
-  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ message: '设计横版主视觉', attachments: [], generationRatio: '16:9' }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ message: '设计横版主视觉', attachments: [], generationRatio: '16:9', defaultImageCount: 1 }));
 });
 
 it('keeps text and attachments when project creation fails', async () => {

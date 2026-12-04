@@ -44,7 +44,7 @@ it('sends a decodable transparent watermark mask and persists the result directl
   expect(editImage).toHaveBeenCalledOnce();
   expect(persistProjectDesigns).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     projectId: 'project-1', designs: [expect.objectContaining({ assetId: 'watermark-result', sourceTaskId: task.id, width: 8, height: 6 })],
-  }));
+  }), expect.any(AbortSignal));
 });
 
 it('detects watermark candidates with the configured vision model from a managed source image', async () => {
@@ -59,11 +59,11 @@ it('detects watermark candidates with the configured vision model from a managed
 
   await expect(service.detectWatermarks({ projectId: 'project-1', sourceAssetId: 'source-1', connectionId: 'provider-1', model: 'vision-1' }))
     .resolves.toEqual([{ x: 0.1, y: 0.2, width: 0.3, height: 0.1 }]);
-  expect(loadSourceImage).toHaveBeenCalledWith({ projectId: 'project-1', assetId: 'source-1' });
+  expect(loadSourceImage).toHaveBeenCalledWith({ projectId: 'project-1', assetId: 'source-1' }, expect.any(AbortSignal));
   expect(analyzeVision).toHaveBeenCalledWith(expect.objectContaining({
     model: 'vision-1',
     images: [{ base64: btoa('source-image'), mimeType: 'image/jpeg' }],
-  }));
+  }), expect.any(AbortSignal));
 });
 
 it('rejects invalid model output without creating an edit task', async () => {
@@ -74,7 +74,7 @@ it('rejects invalid model output without creating an edit task', async () => {
     loadSourceImage: async () => ({ type: 'image/png', arrayBuffer: async () => new TextEncoder().encode('source').buffer }) as Blob,
   });
   await expect(service.detectWatermarks({ projectId: 'project-1', sourceAssetId: 'source-1', connectionId: 'provider-1' })).rejects.toThrow('WATERMARK_DETECTION_INVALID_RESPONSE');
-  expect(runtime.list()).toHaveLength(0);
+  expect(runtime.list()).toEqual([expect.objectContaining({ capability: 'vision-analysis', state: 'failed', errorCode: 'WATERMARK_DETECTION_INVALID_RESPONSE' })]);
 });
 
 it('loads a managed source image before executing an image edit', async () => {
@@ -107,7 +107,7 @@ it('loads a managed source image before executing an image edit', async () => {
   } as never);
   await service.flush();
 
-  expect(loadSourceImage).toHaveBeenCalledWith({ projectId: 'project-1', assetId: 'asset-source' });
+  expect(loadSourceImage).toHaveBeenCalledWith({ projectId: 'project-1', assetId: 'asset-source' }, expect.any(AbortSignal));
   expect(editImage).toHaveBeenCalledWith(expect.objectContaining({ image: source }), expect.any(AbortSignal));
 });
 
@@ -139,7 +139,7 @@ it('loads a managed replacement background as an image reference', async () => {
   });
   await service.flush();
 
-  expect(loadSourceImage).toHaveBeenCalledWith({ projectId: 'project-1', assetId: 'asset-background' });
+  expect(loadSourceImage).toHaveBeenCalledWith({ projectId: 'project-1', assetId: 'asset-background' }, expect.any(AbortSignal));
   expect(editImage).toHaveBeenCalledWith(expect.objectContaining({
     image: source,
     referenceImages: [background],
@@ -177,12 +177,9 @@ it('rejects submission when the managed source image is unavailable', async () =
     loadSourceImage: async () => null,
   });
 
-  await expect(service.submitImageEdit({
-    projectId: 'project-1',
-    connectionId: 'provider-1',
-    prompt: 'remove background',
-    sourceAssetId: 'asset-missing',
-  } as never)).rejects.toThrow('SOURCE_ASSET_MISSING');
+  const task = await service.submitImageEdit({ projectId: 'project-1', connectionId: 'provider-1', prompt: 'remove background', sourceAssetId: 'asset-missing' });
+  await service.flush();
+  expect(service.getTask(task.id)).toMatchObject({ state: 'failed', errorCode: 'SOURCE_ASSET_MISSING' });
 });
 
 it('persists an image tool result in the same task row as its placeholder', async () => {

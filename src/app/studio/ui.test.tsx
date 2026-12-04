@@ -1,10 +1,20 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Field, IconButton, Modal, Select } from './ui';
+
+const popoverDescriptors = ['showPopover', 'hidePopover'].map((key) => [key, Object.getOwnPropertyDescriptor(HTMLElement.prototype, key)] as const);
+beforeEach(() => {
+  // jsdom does not implement the top-layer API used by Electron's Chromium.
+  for (const [key] of popoverDescriptors) Object.defineProperty(HTMLElement.prototype, key, { configurable: true, value: vi.fn() });
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  for (const [key, descriptor] of popoverDescriptors) {
+    if (descriptor) Object.defineProperty(HTMLElement.prototype, key, descriptor);
+    else Reflect.deleteProperty(HTMLElement.prototype, key);
+  }
 });
 
 it('keeps the base icon button appearance when a custom class is provided', () => {

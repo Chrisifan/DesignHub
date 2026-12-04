@@ -58,6 +58,7 @@ export type Project = {
   updatedAt?: string;
 };
 export type HomeConversationRequest = {
+  defaultImageCount?: import('../../features/agent/drawing-count').DrawingImageCount;
   message: string;
   attachments: ConversationImageAttachment[];
   generationRatio: ProjectGenerationRatio;

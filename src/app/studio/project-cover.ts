@@ -1,4 +1,4 @@
-export const defaultProjectCoverUrl = '/project-default-cover.png';
+export const defaultProjectCoverUrl = './project-default-cover.png';
 export const maxProjectCoverBytes = 20 * 1024 * 1024;
 export const supportedProjectCoverMimeTypes = ['image/png', 'image/jpeg', 'image/webp'] as const;
 

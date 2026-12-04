@@ -37,3 +37,12 @@ export const startTaskPolling = (
     scheduler.clearInterval(intervalId);
   };
 };
+
+/** Canvas refreshes can finish after the smaller live-process request. */
+export const mergeLiveTaskSnapshots = (current: readonly TaskRecord[], incoming: readonly TaskRecord[]): TaskRecord[] => {
+  const existing = new Map(current.map((task) => [task.id, task]));
+  return incoming.map((task) => {
+    const previous = existing.get(task.id);
+    return previous && Date.parse(previous.updatedAt ?? '') > Date.parse(task.updatedAt ?? '') ? previous : task;
+  });
+};

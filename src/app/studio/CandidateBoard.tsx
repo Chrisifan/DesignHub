@@ -64,7 +64,7 @@ const slotLabel = (locale: Locale, slotId: DesignGenerationSlotId): string => ({
   primary: locale === 'zh-CN' ? '主方案' : 'Primary',
   composition: locale === 'zh-CN' ? '构图探索' : 'Composition',
   expressive: locale === 'zh-CN' ? '视觉突破' : 'Expressive',
-})[slotId];
+} as Record<string, string>)[slotId] ?? (locale === 'zh-CN' ? `图片 ${slotId.replace('image-', '')}` : `Image ${slotId.replace('image-', '')}`);
 
 export const CandidateBoard = ({ locale, tasks, libraryId, projectId, analysisThreadId, width, height, displayWidth = 280, selectedCandidateId, onSelect, onRetrySlot, onRequestFocus }: CandidateBoardProps) => {
   const [previews, setPreviews] = useState<Record<string, string>>({});

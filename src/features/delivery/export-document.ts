@@ -23,6 +23,7 @@ export type ExportProjectDesignInput = {
 export type ExportResult = { revisionId: string; path: string; sha256: string; archived: boolean; archiveError?: string };
 
 const matchesMagic = (format: ExportFormat, bytes: Uint8Array): boolean => {
+  if (format === 'psd') return new TextDecoder().decode(bytes.slice(0, 4)) === '8BPS' && bytes[4] === 0 && bytes[5] === 1;
   if (format === 'png') return bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71;
   if (format === 'jpeg') return bytes[0] === 255 && bytes[1] === 216;
   if (format === 'webp') return new TextDecoder().decode(bytes.slice(0, 4)) === 'RIFF' && new TextDecoder().decode(bytes.slice(8, 12)) === 'WEBP';
@@ -39,7 +40,7 @@ export const exportProjectDesign = async (input: ExportProjectDesignInput): Prom
   if (await input.target.exists(input.targetPath)) throw new Error('TARGET_EXISTS');
   const rendered = await input.render();
   let bytes = rendered;
-  if (input.codec) {
+  if (input.codec && input.format !== 'psd') {
     if (input.format === 'pdf') {
       if (!matchesMagic('pdf', rendered)) bytes = await input.codec.toPdf(rendered);
     } else {
@@ -49,7 +50,7 @@ export const exportProjectDesign = async (input: ExportProjectDesignInput): Prom
     }
   }
   if (!matchesMagic(input.format, bytes)) throw new Error('INVALID_OUTPUT');
-  if (input.codec && input.format !== 'pdf') {
+  if (input.codec && input.format !== 'pdf' && input.format !== 'psd') {
     const metadata = await input.codec.inspect(bytes);
     if (metadata.colorSpace && metadata.colorSpace.toLowerCase() !== 'srgb') throw new Error('INVALID_COLOR_SPACE');
     if (metadata.format !== input.format) throw new Error('INVALID_OUTPUT');

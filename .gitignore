@@ -1,4 +1,5 @@
 .DS_Store
+.designhub-updates/
 .superpowers/
 node_modules
 .pnpm-store/

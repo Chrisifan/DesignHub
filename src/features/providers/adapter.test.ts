@@ -13,6 +13,20 @@ const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mP4z
 const jpegBase64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBD';
 
 describe('OpenAI-compatible provider adapter', () => {
+  it.each(['images', 'responses'] as const)('requests real transparent PNG layers through %s transport', async (imageTransport) => {
+    const adapter = createOpenAICompatibleAdapter({ baseUrl: 'https://example.test/v1', apiKey: 'secret-key', imageTransport, fetch: async (_url, init) => {
+      if (imageTransport === 'images') {
+        const form = init?.body as FormData;
+        expect(form.get('background')).toBe('transparent');
+        expect(form.get('output_format')).toBe('png');
+        return response({ data: [{ b64_json: pngBase64 }] });
+      }
+      const body = JSON.parse(String(init?.body));
+      expect(body.tools[0]).toMatchObject({ background: 'transparent', output_format: 'png' });
+      return response({ output: [{ type: 'image_generation_call', result: pngBase64 }] });
+    } });
+    await adapter.editImage({ prompt: 'Extract one layer', image: new Blob(['image'], { type: 'image/png' }), requiresTransparency: true });
+  });
   it('treats the complete alpha mask as the edit area instead of restricting watermark removal to the first rectangle', async () => {
     const adapter = createOpenAICompatibleAdapter({ baseUrl: 'https://example.test/v1', apiKey: 'secret-key', fetch: async (_url, init) => {
       const form = init?.body as FormData;

@@ -9,7 +9,7 @@ export type ImageMetadata = {
 };
 
 export type ImageEncodeOptions = {
-  format: Exclude<ExportFormat, 'pdf'>;
+  format: Exclude<ExportFormat, 'pdf' | 'psd'>;
   background?: string;
 };
 

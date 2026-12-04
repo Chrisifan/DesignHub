@@ -1,0 +1,56 @@
+// @vitest-environment node
+import { mkdtemp, readFile, writeFile, mkdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
+import { normalizeUpdateConfig, buildEnvironment, saveUpdateConfig, loadUpdateConfig, checkUpdatePrerequisites } from '../../scripts/updates/config.mjs';
+import { startUpdateServer } from '../../scripts/updates/server.mjs';
+
+it('defaults to an isolated local test channel and validates platform and origin', () => {
+  expect(normalizeUpdateConfig({ channel: 'test', baseUrl: 'http://127.0.0.1:18765/', arch: 'arm64' }, 'darwin')).toMatchObject({ channel: 'test', baseUrl: 'http://127.0.0.1:18765/', arch: 'arm64', port: 18765 });
+  for (const baseUrl of ['http://example.com/', 'http://127.0.0.1.evil.test/', 'https://user:pass@example.com/', 'https://example.com/?token=x']) {
+    expect(() => normalizeUpdateConfig({ channel: 'test', baseUrl, arch: 'x64' }, 'win32')).toThrow();
+  }
+  expect(() => normalizeUpdateConfig({ channel: 'stable', baseUrl: 'http://127.0.0.1:18765/', arch: 'arm64' }, 'darwin')).toThrow();
+  expect(() => normalizeUpdateConfig({ channel: 'test', baseUrl: 'https://example.com/', arch: 'arm64' }, 'win32')).toThrow();
+});
+
+it('persists only public local configuration and clears inherited production credentials from test builds', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'designhub-tooling-'));
+  const config = normalizeUpdateConfig({ channel: 'test', arch: 'arm64', baseUrl: 'http://127.0.0.1:18765/', macIdentity: 'Local Test Identity' }, 'darwin');
+  await saveUpdateConfig(root, { ...config, APPLE_APP_SPECIFIC_PASSWORD: 'secret' });
+  expect(await readFile(join(root, '.designhub-updates/config.json'), 'utf8')).not.toContain('secret');
+  expect(await loadUpdateConfig(root, 'darwin')).toEqual(config);
+  const env = buildEnvironment(config, '0.1.1', { APPLE_ID: 'account', APPLE_TEAM_ID: 'TEAM', APPLE_APP_SPECIFIC_PASSWORD: 'secret', DESIGNHUB_WINDOWS_CERT_FILE: '/production.pfx' });
+  expect(env.DESIGNHUB_UPDATE_CHANNEL).toBe('test');
+  expect(env.DESIGNHUB_BUILD_VERSION).toBe('0.1.1');
+  expect(env.APPLE_ID).toBeUndefined();
+  expect(env.APPLE_APP_SPECIFIC_PASSWORD).toBeUndefined();
+  expect(env.DESIGNHUB_WINDOWS_CERT_FILE).toBeUndefined();
+  expect(() => buildEnvironment(config, '0.1.1-beta', {})).toThrow();
+});
+
+it('requires a real mac signing identity for test builds but permits unsigned Windows testing', () => {
+  const mac = normalizeUpdateConfig({ channel: 'test', arch: 'arm64', baseUrl: 'http://127.0.0.1:18765/' }, 'darwin');
+  expect(checkUpdatePrerequisites(mac, {}).some((issue) => issue.includes('签名'))).toBe(true);
+  const win = normalizeUpdateConfig({ channel: 'test', arch: 'x64', baseUrl: 'http://127.0.0.1:18765/' }, 'win32');
+  expect(checkUpdatePrerequisites(win, {})).toEqual([]);
+});
+
+it('serves the configured prefix, disables manifest caching and rejects traversal and private files', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'designhub-update-server-'));
+  await mkdir(join(root, 'test/darwin/arm64'), { recursive: true });
+  await writeFile(join(root, 'test/darwin/arm64/latest.json'), '{"version":"0.1.1"}');
+  await writeFile(join(root, 'secret.p12'), 'private');
+  const server = await startUpdateServer({ root, port: 0, prefix: '/updates/' });
+  try {
+    const response = await fetch(`${server.url}test/darwin/arm64/latest.json`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toContain('no-store');
+    expect(await response.json()).toEqual({ version: '0.1.1' });
+    expect((await fetch(`${server.url}secret.p12`)).status).toBe(404);
+    expect((await fetch(`${server.url}%2e%2e%2fpackage.json`)).status).toBe(404);
+    expect((await fetch(`${server.url}test/`)).status).toBe(404);
+    expect((await fetch(`${server.url}test/darwin/arm64/latest.json`, { method: 'POST' })).status).toBe(405);
+  } finally { await server.close(); }
+});

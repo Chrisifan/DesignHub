@@ -1,0 +1,59 @@
+/* OneLoop's neutral palette and component roles, mapped to DesignHub tokens.
+ * Reference: OneLoop/packages/client-loop/src/styles/index.css. */
+:root {
+  --loop-canvas: light-dark(#fff, #151517);
+  --loop-surface: light-dark(#fff, #232324);
+  --loop-raised: light-dark(#fff, #2c2c2e);
+  --loop-muted: light-dark(#f5f6f7, #353638);
+  --loop-sidebar: light-dark(#f9fafb, #1b1b1c);
+  --loop-hover: light-dark(#f1f3f5, #2c2c2e);
+  --loop-selected: light-dark(#ebeef2, #43454a);
+  --loop-text: light-dark(#0f1115, #f9fafb);
+  --loop-secondary: light-dark(#61666b, #cfd3d6);
+  --loop-tertiary: light-dark(#81858c, #adb2b8);
+  --loop-on-primary: light-dark(#fff, #0f1115);
+  --loop-border-subtle: light-dark(rgb(0 0 0 / 4%), rgb(255 255 255 / 6%));
+  --loop-border: light-dark(rgb(0 0 0 / 10%), rgb(255 255 255 / 12%));
+  --loop-control-border: light-dark(rgb(0 0 0 / 16%), rgb(255 255 255 / 20%));
+  --sidebar-material: light-dark(rgb(249 250 251 / 65%), rgb(27 27 28 / 70%));
+  --sidebar-fallback: var(--loop-sidebar);
+  --sidebar-wash: light-dark(rgb(255 255 255 / 10%), rgb(255 255 255 / 3%));
+  --sidebar-bottom-wash: light-dark(rgb(15 17 21 / 3%), rgb(0 0 0 / 5%));
+  --workbench-app: var(--loop-canvas);
+  --workbench-stage: var(--loop-sidebar);
+  --workbench-surface: var(--loop-surface);
+  --workbench-raised: var(--loop-muted);
+  --workbench-hover: var(--loop-hover);
+  --workbench-selected: var(--loop-selected);
+  --workbench-line: var(--loop-border);
+  --workbench-ink: var(--loop-text);
+  --workbench-secondary: var(--loop-secondary);
+  --workbench-muted: var(--loop-tertiary);
+}
+:root, :root[data-theme], :root:not([data-theme]) {
+  --background: var(--loop-canvas); --on-background: var(--loop-text);
+  --surface: var(--loop-canvas); --surface-dim: var(--loop-sidebar); --surface-bright: var(--loop-raised);
+  --surface-container-lowest: var(--loop-raised); --surface-container-low: var(--loop-sidebar);
+  --surface-container: var(--loop-surface); --surface-container-high: var(--loop-muted);
+  --surface-container-highest: var(--loop-selected); --surface-raised: var(--loop-raised);
+  --surface-variant: var(--loop-muted); --surface-tint: var(--loop-text);
+  --on-surface: var(--loop-text); --on-surface-variant: var(--loop-secondary);
+  --outline: var(--loop-tertiary); --outline-variant: var(--loop-border);
+  --primary: var(--loop-text); --primary-container: var(--loop-text);
+  --on-primary: var(--loop-on-primary); --on-primary-container: var(--loop-on-primary);
+  --secondary: var(--loop-secondary); --secondary-container: var(--loop-muted); --on-secondary: var(--loop-text); --on-secondary-container: var(--loop-text);
+  --tertiary: var(--loop-secondary); --tertiary-container: var(--loop-muted); --on-tertiary: var(--loop-text); --on-tertiary-container: var(--loop-text);
+  --success: light-dark(#168340, #22c55e); --success-container: light-dark(#e6faed, #233c2c); --on-success-container: light-dark(#166534, #86efac);
+  --warning: light-dark(#a56218, #f7ad31); --warning-container: light-dark(#fef5e7, #27241f); --on-warning-container: light-dark(#854d0e, #fcd68a);
+  --error: light-dark(#ec1313, #f25a5a); --error-container: light-dark(#fef2f2, #3b2020); --on-error-container: light-dark(#991b1b, #fecaca);
+  --info: var(--loop-secondary); --info-container: var(--loop-muted); --on-info-container: var(--loop-text);
+  --shell-solid: var(--loop-raised); --shell-glass: var(--loop-raised); --shell-glass-border: var(--loop-border-subtle); --shell-backdrop: none;
+  --glass-solid: var(--loop-raised); --glass: var(--loop-raised); --glass-border: var(--loop-border-subtle); --glass-backdrop: none;
+  --conversation-solid: var(--loop-muted); --conversation-glass: var(--loop-muted); --conversation-glass-border: var(--loop-border); --conversation-backdrop: none;
+  --canvas-bg: var(--loop-sidebar); --surface-base: var(--loop-raised); --surface-subdued: var(--loop-sidebar);
+  --accent-tint: var(--loop-selected); --border-subtle: var(--loop-border-subtle); --border-strong: var(--loop-control-border);
+  --text-primary: var(--loop-text); --text-secondary: var(--loop-secondary); --text-muted: var(--loop-tertiary);
+  --radius-ui: 8px; --radius-conversation: 12px;
+  --shadow-overlay: 0 18px 56px rgb(15 17 21 / 20%);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+}

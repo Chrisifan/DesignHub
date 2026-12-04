@@ -189,8 +189,18 @@ const readAssetForProject = async (handle: ProjectLibraryHandle, input: AssetRea
   }
 };
 
+const projectImports = new WeakMap<ProjectLibraryHandle, Map<string, Promise<AssetImportResult[]>>>();
+const importSerially = async (handle: ProjectLibraryHandle, input: AssetImportInput): Promise<AssetImportResult[]> => {
+  const projects = projectImports.get(handle) ?? new Map<string, Promise<AssetImportResult[]>>();
+  projectImports.set(handle, projects);
+  const pending = (projects.get(input.projectId) ?? Promise.resolve()).catch(() => undefined).then(() => importAssetsForProject(handle, input));
+  projects.set(input.projectId, pending);
+  try { return await pending; }
+  finally { if (projects.get(input.projectId) === pending) projects.delete(input.projectId); }
+};
+
 export const createAssetStore = (handle: ProjectLibraryHandle): AssetStore => ({
   listAssets: async (input) => listAssetsForProject(handle, input),
-  importAssets: async (input) => importAssetsForProject(handle, input),
+  importAssets: async (input) => importSerially(handle, input),
   readAsset: async (input) => readAssetForProject(handle, input),
 });

@@ -1,3 +1,4 @@
+import { createAgentCheckpointStore } from '../storage/agent-checkpoints';
 import { randomUUID } from 'node:crypto';
 
 import type { GeneratedImage, ImageResponseLog, ProviderRequestLog, VisionRequest } from '../../features/providers/adapter';
@@ -11,9 +12,12 @@ import type { ProjectLibraryHandle } from '../../features/project-library/open-p
 import { createAssetStore } from '../storage/asset-store';
 import { createProjectStore } from '../storage/project-store';
 import { loadTaskState, saveTaskState } from '../storage/task-store';
+import { loadProviderImageCompressionThresholdMb } from '../storage/settings-store';
 import { saveDesignerArtwork } from '../storage/designer-store';
 import { transformImageBytes } from '../../features/image-tools/local-codec';
 import sharp from 'sharp';
+import { abortable } from '../../features/tasks/cancellation';
+import { withDeadline } from '../../features/agent/execution-policy';
 import { normalizeExpandedImageResult, prepareExpandedImage } from './expand-image';
 import { parseWatermarkDetectionResponse, watermarkDetectionPrompt } from '../../features/image-tools/watermark-detection';
 import { resolveGenerationRatioSize } from '../../features/projects/size';
@@ -22,7 +26,7 @@ export type TaskServiceFactoryDependencies = {
   workspace: ProjectLibraryHandle;
   credentialStore: Pick<SystemCredentialStore, 'getCredential'>;
   providerConfigPath: string;
-  generatedImageBytes: (image: GeneratedImage) => Promise<{ bytes: Uint8Array; mimeType: string }>;
+  generatedImageBytes: (image: GeneratedImage, signal?: AbortSignal) => Promise<{ bytes: Uint8Array; mimeType: string }>;
   onImageResponse?: (record: ImageResponseLog) => void | Promise<void>;
   onProviderRequest?: (record: ProviderRequestLog) => void | Promise<void>;
 };
@@ -80,8 +84,10 @@ export const expectedImageResultSize = (
 export const normalizeProviderImageResults = async (
   input: ImageResultDimensionInput,
   images: readonly GeneratedImage[],
-  loadImage: (image: GeneratedImage) => Promise<{ bytes: Uint8Array; mimeType: string }>,
+  loadImage: (image: GeneratedImage, signal?: AbortSignal) => Promise<{ bytes: Uint8Array; mimeType: string }>,
+  signal?: AbortSignal,
 ): Promise<GeneratedImage[]> => {
+  signal?.throwIfAborted();
   if ((!input.tool && !input.targetSize) || input.tool === 'resize') return [...images];
   const source = input.originalImage ?? input.image;
   const sourceMetadata = source ? await sharp(Buffer.from(await source.arrayBuffer()), { animated: false }).metadata() : undefined;
@@ -89,7 +95,8 @@ export const normalizeProviderImageResults = async (
   if (!target) return [...images];
 
   return Promise.all(images.map(async (image) => {
-    let generated = await loadImage(image);
+    signal?.throwIfAborted();
+    let generated = await abortable(signal, () => loadImage(image, signal));
     let metadata = await sharp(Buffer.from(generated.bytes), { animated: false }).metadata();
     if (!input.tool && metadata.orientation && metadata.orientation !== 1) {
       generated = { bytes: await sharp(Buffer.from(generated.bytes), { animated: false }).autoOrient().png().toBuffer(), mimeType: 'image/png' };
@@ -100,11 +107,18 @@ export const normalizeProviderImageResults = async (
       const bytes = await normalizeExpandedImageResult(generated.bytes, target.width, target.height);
       return bytes === generated.bytes ? image : { base64: Buffer.from(bytes).toString('base64'), mimeType: 'image/png' };
     }
-    // Allow only sub-pixel rounding differences in aspect ratio. Never fit a square result into a portrait.
     const frame = input.providerCanvas;
     const providerTarget = frame ?? target;
     const crossError = Math.abs(metadata.width * providerTarget.height - metadata.height * providerTarget.width);
-    if (crossError > Math.max(metadata.width, metadata.height, providerTarget.width, providerTarget.height)) throw new Error('RESULT_ASPECT_RATIO_INVALID');
+    // Generated images can be rounded to provider pixel grids. Keep raster/masked tools strict.
+    const tolerance = !input.tool ? Math.max(
+      Math.max(metadata.width, metadata.height, providerTarget.width, providerTarget.height),
+      Math.max(metadata.width * providerTarget.height, metadata.height * providerTarget.width) * .02,
+    ) : Math.max(metadata.width, metadata.height, providerTarget.width, providerTarget.height);
+    if (crossError > tolerance) throw Object.assign(new Error('RESULT_ASPECT_RATIO_INVALID'), { diagnostic: {
+      expectedWidth: target.width, expectedHeight: target.height, actualWidth: metadata.width, actualHeight: metadata.height,
+      ...(frame ? { providerWidth: frame.width, providerHeight: frame.height } : {}),
+    } });
     let bytes: Buffer = Buffer.from(generated.bytes);
     if (frame) {
       // Undo only the known input padding, never infer a crop from an arbitrary provider result.
@@ -139,20 +153,22 @@ export const normalizeProviderImageResults = async (
 
 export const verifyWatermarkRemoval = async (
   images: readonly GeneratedImage[],
-  loadImage: (image: GeneratedImage) => Promise<{ bytes: Uint8Array; mimeType: string }>,
+  loadImage: (image: GeneratedImage, signal?: AbortSignal) => Promise<{ bytes: Uint8Array; mimeType: string }>,
   analyzeVision: (request: VisionRequest, signal?: AbortSignal) => Promise<{ text: string }>,
   signal?: AbortSignal,
+  compressionThresholdMb?: number,
 ): Promise<void> => {
   for (const image of images) {
     signal?.throwIfAborted();
-    const generated = await loadImage(image);
-    const normalized = await normalizeProviderImage(generated);
+    const generated = await abortable(signal, () => loadImage(image, signal));
+    const normalized = await normalizeProviderImage(generated, compressionThresholdMb);
     let regions;
     try {
-      const response = await analyzeVision({
+      signal?.throwIfAborted();
+      const response = await abortable(signal, () => analyzeVision({
         prompt: 'Check this edited image for remaining watermark overlays. Report only overlays still visible in this image, never marks that have already been removed.\n\n' + watermarkDetectionPrompt,
         images: [{ base64: Buffer.from(normalized.bytes).toString('base64'), mimeType: normalized.mimeType }],
-      }, signal);
+      }, signal));
       regions = parseWatermarkDetectionResponse(response.text);
     } catch (error) {
       signal?.throwIfAborted();
@@ -164,7 +180,7 @@ export const verifyWatermarkRemoval = async (
   }
 };
 
-export const prepareProviderImageEdit = async (input: ImageEditInput): Promise<ImageEditInput> => {
+export const prepareProviderImageEdit = async (input: ImageEditInput, compressionThresholdMb?: number): Promise<ImageEditInput> => {
   const originalImage = input.originalImage ?? input.image;
   const originalMask = input.originalMask ?? input.mask;
   if (input.tool === 'resize') return input;
@@ -174,9 +190,35 @@ export const prepareProviderImageEdit = async (input: ImageEditInput): Promise<I
   }
   const sourceBytes = new Uint8Array(await originalImage.arrayBuffer());
   const sourceMetadata = await sharp(Buffer.from(sourceBytes)).metadata();
-  const normalized = await normalizeProviderImage({ bytes: sourceBytes, mimeType: originalImage.type || 'image/png' });
-  const metadata = await sharp(Buffer.from(normalized.bytes)).metadata();
+  let normalized = await normalizeProviderImage({ bytes: sourceBytes, mimeType: originalImage.type || 'image/png' }, compressionThresholdMb);
+  let metadata = await sharp(Buffer.from(normalized.bytes)).metadata();
+  if (!input.tool && metadata.orientation && metadata.orientation !== 1) {
+    normalized = { bytes: await sharp(Buffer.from(normalized.bytes)).autoOrient().png().toBuffer(), mimeType: 'image/png' };
+    metadata = await sharp(Buffer.from(normalized.bytes)).metadata();
+  }
   const target = expectedImageResultSize(input, sourceMetadata);
+  const drawingTarget = !input.tool ? parseExactImageSize(input.size) : undefined;
+  if (drawingTarget && metadata.width && metadata.height) {
+    const ratio = drawingTarget.width / drawingTarget.height;
+    const sourceRatio = metadata.width / metadata.height;
+    // Extreme original-size edits need a transport frame, not a different final composition.
+    if ((ratio > 1.5 || ratio < 2 / 3) && Math.abs(sourceRatio / ratio - 1) <= .02) {
+      const width = ratio > 1 ? 1536 : 1024;
+      const height = ratio > 1 ? 1024 : 1536;
+      const scale = Math.min(width / metadata.width, height / metadata.height, 1);
+      const contentWidth = Math.max(1, Math.round(metadata.width * scale));
+      const contentHeight = Math.max(1, Math.round(metadata.height * scale));
+      const left = Math.floor((width - contentWidth) / 2);
+      const top = Math.floor((height - contentHeight) / 2);
+      const bytes = await sharp(Buffer.from(normalized.bytes)).autoOrient().resize(contentWidth, contentHeight).ensureAlpha()
+        .extend({ left, top, right: width - contentWidth - left, bottom: height - contentHeight - top, background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
+      return {
+        ...input, originalImage, providerCanvas: { width, height, left, top, contentWidth, contentHeight },
+        image: new Blob([new Uint8Array(bytes).buffer], { type: 'image/png' }), size: `${width}x${height}`,
+        prompt: `${input.prompt}\n\nTransport canvas instruction: Return the entire ${width}x${height} supplied canvas. The artwork occupies x=${left}, y=${top}, width=${contentWidth}, height=${contentHeight}. Edit the artwork at these exact coordinates and scale. Keep surrounding padding unchanged; do not crop, zoom, reframe, or stretch the artwork to fill the canvas. The application will remove only this known padding and restore the final ${drawingTarget.width}x${drawingTarget.height} image. The final-size requirements above apply after restoration; this provider call must return ${width}x${height}.`,
+      };
+    }
+  }
   let mask: Buffer | undefined;
   if (originalMask) {
     const maskBytes = Buffer.from(await originalMask.arrayBuffer());
@@ -187,7 +229,8 @@ export const prepareProviderImageEdit = async (input: ImageEditInput): Promise<I
   if (mask && (input.tool === 'remove-watermark' || input.tool === 'inpaint')) {
     const contentWidth = metadata.width!;
     const contentHeight = metadata.height!;
-    const side = Math.max(contentWidth, contentHeight) <= 1024 ? 1024 : 2048;
+    const longestEdge = Math.max(contentWidth, contentHeight);
+    const side = longestEdge <= 1024 ? 1024 : Math.max(2048, longestEdge);
     const left = Math.floor((side - contentWidth) / 2);
     const top = Math.floor((side - contentHeight) / 2);
     const padding = { left, top, right: side - contentWidth - left, bottom: side - contentHeight - top };
@@ -214,7 +257,7 @@ export const prepareProviderImageEdit = async (input: ImageEditInput): Promise<I
   };
 };
 
-export const createAgentTaskServiceForLibrary = async ({
+const createLibraryService = async ({
   workspace,
   credentialStore,
   providerConfigPath,
@@ -225,21 +268,27 @@ export const createAgentTaskServiceForLibrary = async ({
   const initialTasks = await loadTaskState(workspace, workspace.library.libraryId);
   const runtime: TaskRuntime = createTaskRuntime({
     initialTasks,
-    persist: async (tasks) => {
+    persist: workspace.library.openMode === 'writable' ? async (tasks) => {
       await saveTaskState(workspace, workspace.library.libraryId, tasks);
-    },
+    } : undefined,
   });
+  await runtime.flush();
+  const checkpoints = createAgentCheckpointStore(workspace);
   const projectStore = createProjectStore(workspace);
   const assetStore = createAssetStore(workspace);
-  const loadManagedProviderImage = async (projectId: string, assetId: string, normalize = true) => {
+  const normalizeImage = async (image: Parameters<typeof normalizeProviderImage>[0]) => normalizeProviderImage(image, await loadProviderImageCompressionThresholdMb(workspace));
+  const loadManagedProviderImage = async (projectId: string, assetId: string, normalize = true, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
     const assets = await assetStore.listAssets({ libraryId: workspace.library.libraryId, projectId, includeContextAssets: true });
+    signal?.throwIfAborted();
     const asset = assets.find((candidate) => candidate.id === assetId);
     const bytes = await assetStore.readAsset({ libraryId: workspace.library.libraryId, projectId, assetId });
+    signal?.throwIfAborted();
     if (!asset || !bytes) return null;
-    return { name: asset.name, ...(normalize ? await normalizeProviderImage({ bytes, mimeType: asset.mimeType }) : { bytes, mimeType: asset.mimeType }) };
+    return { name: asset.name, ...(normalize ? await normalizeImage({ bytes, mimeType: asset.mimeType }) : { bytes, mimeType: asset.mimeType }) };
   };
-  const loadImageDimensions = async ({ projectId, assetId }: { projectId: string; assetId: string }) => {
-    const image = await loadManagedProviderImage(projectId, assetId, false);
+  const loadImageDimensions = async ({ projectId, assetId }: { projectId: string; assetId: string }, signal?: AbortSignal) => {
+    const image = await loadManagedProviderImage(projectId, assetId, false, signal);
     if (!image) return null;
     const metadata = await sharp(Buffer.from(image.bytes), { animated: false }).metadata();
     const { width, height } = metadata.autoOrient;
@@ -249,7 +298,7 @@ export const createAgentTaskServiceForLibrary = async ({
   const resolveAdapter = async (connectionId: string) => {
     if (connectionId !== 'openai-compatible') throw new Error('PROVIDER_NOT_CONFIGURED');
     const savedConfig = (await loadProviderConfigs(providerConfigPath))['openai-compatible'];
-    return createProviderAdapterResolver({
+    const adapter = await createProviderAdapterResolver({
       connectionId,
       config: savedConfig,
       environment: { baseUrl: process.env.DESIGNHUB_PROVIDER_BASE_URL, apiKey: process.env.DESIGNHUB_PROVIDER_API_KEY },
@@ -257,31 +306,55 @@ export const createAgentTaskServiceForLibrary = async ({
       onImageResponse,
       onProviderRequest,
     })();
+    return {
+      ...adapter,
+      analyzeVision: async (request: VisionRequest, signal?: AbortSignal) => {
+        const images = await Promise.all(request.images.map(async (image) => {
+          const normalized = await abortable(signal, async () => normalizeImage(await generatedImageBytes(image, signal)));
+          return { base64: Buffer.from(normalized.bytes).toString('base64'), mimeType: normalized.mimeType };
+        }));
+        signal?.throwIfAborted();
+        return adapter.analyzeVision({ ...request, images }, signal);
+      },
+    };
   };
 
   return createAgentTaskService({
     runtime,
+    saveCheckpoint: checkpoints.save,
+    loadCheckpoint: checkpoints.load,
+    resolveDrawingReasoner: resolveAdapter,
+    generatedImageForReview: async (image, signal) => {
+      const normalized = await abortable(signal, async () => normalizeImage(await generatedImageBytes(image, signal)));
+      return { base64: Buffer.from(normalized.bytes).toString('base64'), mimeType: normalized.mimeType };
+    },
     loadImageDimensions,
-    normalizeDesignGenerationResult: async (size, image) => {
-      const normalized = await normalizeProviderImageResults({ targetSize: size }, [image], generatedImageBytes);
+    normalizeDesignGenerationResult: async (size, image, providerCanvas, signal) => {
+      const normalized = await abortable(signal, () => normalizeProviderImageResults({ targetSize: size, providerCanvas }, [image], generatedImageBytes, signal));
       return normalized[0]!;
     },
-    persistGeneratedImages: async ({ projectId, images }) => {
+    persistGeneratedImages: async ({ projectId, images }, signal) => {
+      signal?.throwIfAborted();
       const items = await Promise.all(images.map(async (image, index) => {
-        const generated = await generatedImageBytes(image);
+        const generated = await generatedImageBytes(image, signal);
+        signal?.throwIfAborted();
         const extension = generated.mimeType === 'image/jpeg' ? 'jpg' : generated.mimeType === 'image/webp' ? 'webp' : 'png';
         return { name: `generated-${index + 1}.${extension}`, mimeType: generated.mimeType, data: generated.bytes };
       }));
+      signal?.throwIfAborted();
       const imported = await assetStore.importAssets({ libraryId: workspace.library.libraryId, projectId, items });
+      signal?.throwIfAborted();
       const failures = imported.filter((result) => result.status === 'error');
       if (failures.length > 0) throw new Error(failures[0].error);
       return imported.filter((result): result is Extract<typeof result, { status: 'success' }> => result.status === 'success').map((result) => result.asset.id);
     },
-    persistProjectDesigns: async ({ projectId, designs }) => {
+    persistProjectDesigns: async ({ projectId, designs }, signal) => {
+      signal?.throwIfAborted();
       await projectStore.addProjectDesigns({ libraryId: workspace.library.libraryId, projectId, designs });
     },
-    persistDesignerArtwork: async ({ images }) => {
-      const generated = await Promise.all(images.map(generatedImageBytes));
+    persistDesignerArtwork: async ({ images }, signal) => {
+      const generated = await Promise.all(images.map((image) => generatedImageBytes(image, signal)));
+      signal?.throwIfAborted();
       const saved = await Promise.all(generated.map((image) => saveDesignerArtwork(
         workspace,
         workspace.library.libraryId,
@@ -291,16 +364,34 @@ export const createAgentTaskServiceForLibrary = async ({
       )));
       return saved.map((item) => item.artworkId);
     },
-    loadSourceImage: async ({ projectId, assetId }) => {
-      const image = await loadManagedProviderImage(projectId, assetId, false);
+    prepareVisionImage: async (image, signal) => {
+      const bytes = new Uint8Array(await abortable(signal, () => image.arrayBuffer()));
+      const normalized = await abortable(signal, () => normalizeImage({ bytes, mimeType: image.type || 'image/png' }));
+      return new Blob([new Uint8Array(normalized.bytes).buffer], { type: normalized.mimeType });
+    },
+    loadSourceImage: async ({ projectId, assetId }, signal) => {
+      const image = await loadManagedProviderImage(projectId, assetId, false, signal);
       return image ? new Blob([new Uint8Array(image.bytes).buffer as ArrayBuffer], { type: image.mimeType }) : null;
     },
-    loadMaskImage: async ({ projectId, assetId }) => {
-      const image = await loadManagedProviderImage(projectId, assetId, false);
+    loadMaskImage: async ({ projectId, assetId }, signal) => {
+      const image = await loadManagedProviderImage(projectId, assetId, false, signal);
       return image ? new Blob([new Uint8Array(image.bytes).buffer as ArrayBuffer], { type: image.mimeType }) : null;
     },
-    prepareImageEdit: prepareProviderImageEdit,
-    normalizeImageResult: async (input, images) => normalizeProviderImageResults(input, images, generatedImageBytes),
+    prepareImageEdit: async (input, signal) => abortable(signal, async () => {
+      const threshold = await loadProviderImageCompressionThresholdMb(workspace);
+      signal?.throwIfAborted();
+      return prepareProviderImageEdit(input, threshold);
+    }),
+    normalizeImageResult: async (input, images, signal) => abortable(signal, async () => {
+      const normalized = await normalizeProviderImageResults(input, images, generatedImageBytes, signal);
+      // Recovery must retain bytes even if the provider's temporary URL expires before a save retry.
+      return Promise.all(normalized.map(async (image) => {
+        if (image.base64) return image;
+        const generated = await generatedImageBytes(image, signal);
+        signal?.throwIfAborted();
+        return { base64: Buffer.from(generated.bytes).toString('base64'), mimeType: generated.mimeType };
+      }));
+    }),
     executeLocalImageTool: async (input, signal) => {
       if (input.tool !== 'resize') throw new Error('LOCAL_TOOL_UNSUPPORTED');
       if (signal.aborted) throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
@@ -318,41 +409,48 @@ export const createAgentTaskServiceForLibrary = async ({
       const sourceMetadata = sourceBytes ? await sharp(Buffer.from(sourceBytes), { animated: false }).metadata() : undefined;
       const expectedSize = expectedImageResultSize(input, sourceMetadata);
       for (const image of images) {
-        const generated = await generatedImageBytes(image);
+        const generated = await generatedImageBytes(image, signal);
+        signal?.throwIfAborted();
         const metadata = await sharp(Buffer.from(generated.bytes), { animated: false }).metadata();
         if (input.tool === 'remove-background' && !metadata.hasAlpha) throw new Error('TRANSPARENCY_REQUIRED');
         if (expectedSize && (metadata.width !== expectedSize.width || metadata.height !== expectedSize.height)) throw new Error('RESULT_DIMENSIONS_INVALID');
       }
       if (input.tool === 'remove-watermark') {
-        const adapter = await resolveAdapter(input.connectionId);
+        const adapter = await abortable(signal, () => resolveAdapter(input.connectionId));
+        signal?.throwIfAborted();
         if (!adapter.analyzeVision) throw new Error('WATERMARK_VERIFICATION_FAILED');
-        await verifyWatermarkRemoval(images, generatedImageBytes, adapter.analyzeVision, signal);
+        const threshold = await loadProviderImageCompressionThresholdMb(workspace);
+        await withDeadline(signal, 90_000, 'WATERMARK_VERIFICATION_FAILED', (child) => verifyWatermarkRemoval(images, generatedImageBytes, adapter.analyzeVision!, child, threshold));
       }
     },
-    persistConversationAttachments: async ({ projectId, attachments }) => {
+    persistConversationAttachments: async ({ projectId, attachments }, signal) => {
+      signal?.throwIfAborted();
       const imported = await assetStore.importAssets({
         libraryId: workspace.library.libraryId,
         projectId,
         items: attachments.map((attachment) => ({ name: attachment.name, mimeType: attachment.mimeType, data: attachment.bytes, metadata: { purpose: 'conversation-reference' } })),
       });
+      signal?.throwIfAborted();
       const failures = imported.filter((result) => result.status === 'error');
       if (failures.length > 0) throw new Error(failures[0].error);
       return imported.filter((result): result is Extract<typeof result, { status: 'success' }> => result.status === 'success').map((result) => result.asset.id);
     },
-    loadContextImage: async ({ projectId, assetId }) => {
-      const image = await loadManagedProviderImage(projectId, assetId);
+    loadContextImage: async ({ projectId, assetId }, signal) => {
+      const image = await loadManagedProviderImage(projectId, assetId, true, signal);
       return image ? { name: image.name, mimeType: image.mimeType, bytes: image.bytes } : null;
     },
-    resolveDesignContext: async ({ input, attachmentAssetIds }) => {
+    resolveDesignContext: async ({ input, attachmentAssetIds }, signal) => {
+      signal?.throwIfAborted();
       if (!input.projectId || !input.libraryId) throw new Error('DESIGN_CONTEXT_BINDING_REQUIRED');
       const metadata = await projectStore.getProjectMetadata(input.projectId);
+      signal?.throwIfAborted();
       if (!metadata || metadata.workspaceId !== input.libraryId) throw new Error('PROJECT_NOT_FOUND');
       const currentImageAssetIds = (metadata.designs ?? []).map((design) => design.assetId);
       const firstDesign = metadata.designs?.[0];
-      const sourceId = attachmentAssetIds[0] ?? input.referencedAssetIds?.[0] ?? firstDesign?.assetId;
-      const originalSize = sourceId ? await loadImageDimensions({ projectId: input.projectId, assetId: sourceId }) : null;
+      const sourceId = input.execution === 'drawing-agent' ? undefined : attachmentAssetIds[0] ?? input.referencedAssetIds?.[0] ?? firstDesign?.assetId;
+      const originalSize = sourceId ? await loadImageDimensions({ projectId: input.projectId, assetId: sourceId }, signal) : null;
       const generationRatio = metadata.generationRatio ?? 'original';
-      const size = resolveGenerationRatioSize(generationRatio, originalSize ?? { width: firstDesign?.width ?? 1080, height: firstDesign?.height ?? 1440 });
+      const size = resolveGenerationRatioSize(generationRatio, originalSize ?? (input.execution === 'drawing-agent' ? { width: 1080, height: 1440 } : { width: firstDesign?.width ?? 1080, height: firstDesign?.height ?? 1440 }));
       return {
         version: 1 as const,
         libraryId: input.libraryId,
@@ -368,4 +466,14 @@ export const createAgentTaskServiceForLibrary = async ({
     },
     resolveAdapter,
   });
+};
+
+const libraryServices = new WeakMap<ProjectLibraryHandle, Promise<AgentTaskService>>();
+/** Configuration is read per execution; changing it never replaces task ownership. */
+export const createAgentTaskServiceForLibrary = (dependencies: TaskServiceFactoryDependencies): Promise<AgentTaskService> => {
+  const existing = libraryServices.get(dependencies.workspace);
+  if (existing) return existing;
+  const pending = createLibraryService(dependencies).catch((error: unknown) => { libraryServices.delete(dependencies.workspace); throw error; });
+  libraryServices.set(dependencies.workspace, pending);
+  return pending;
 };

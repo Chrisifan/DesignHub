@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { mergePolledTasks, startTaskPolling, type TaskPollingScheduler } from './task-polling';
+import { mergeLiveTaskSnapshots, mergePolledTasks, startTaskPolling, type TaskPollingScheduler } from './task-polling';
 import type { TaskRecord } from '../../features/tasks/state';
 
 const createScheduler = (): TaskPollingScheduler & { tick: () => void; delay?: number } => {
@@ -66,4 +66,11 @@ describe('mergePolledTasks', () => {
       [task('local-generation', 'completed')],
     )).toEqual([task('local-generation', 'completed')]);
   });
+});
+
+it('keeps a newer streamed process snapshot when an older poll finishes late', () => {
+  const current: TaskRecord = { id: 'stream', requestId: 'request', state: 'running', cancelRequested: false, attempt: 1, updatedAt: '2026-12-03T00:00:02Z', agentEvents: [{ kind: 'planning', at: '2026-12-03T00:00:00Z', detail: '新的分析内容' }] };
+  const older = { ...current, updatedAt: '2026-12-03T00:00:01Z', agentEvents: [{ kind: 'planning' as const, at: '2026-12-03T00:00:00Z' }] };
+  expect(mergeLiveTaskSnapshots([current], [older])[0]?.agentEvents?.[0]?.detail).toBe('新的分析内容');
+  expect(mergeLiveTaskSnapshots([current], [{ ...older, updatedAt: '2026-12-03T00:00:03Z', state: 'completed' }])[0]?.state).toBe('completed');
 });

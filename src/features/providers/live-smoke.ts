@@ -80,6 +80,7 @@ export const runLiveProviderSmoke = async (options: LiveProviderSmokeOptions): P
       if (timeout) clearTimeout(timeout);
       if (!completed) {
         service.cancel(submitted.id);
+        await service.flush();
         return {
           name,
           status: 'failed',
@@ -144,7 +145,7 @@ export const runLiveProviderSmoke = async (options: LiveProviderSmokeOptions): P
     prompt: 'Remove the background while preserving the subject.',
     image,
     tool: 'remove-background',
-    toolParams: { edgeRefinement: 50 },
+    toolParams: {},
   })));
 
   return { status: checks.every((item) => item.status === 'passed') ? 'passed' : 'failed', checks };

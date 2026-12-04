@@ -1,58 +1,22 @@
-@property --conversation-dock-border-angle {
-  syntax: '<angle>';
-  inherits: false;
-  initial-value: 0deg;
-}
-
+/* Adapted from OneLoop's DeepAgentComposer surface and controls. */
 .conversation-dock {
   position: relative;
-  isolation: isolate;
   min-width: 0;
+  min-height: 104px;
   display: grid;
-  gap: 0;
-  padding: 12px 14px 9px;
-  border: 1px solid var(--conversation-glass-border);
-  border-radius: var(--radius-conversation);
-  background: var(--conversation-glass);
-  -webkit-backdrop-filter: var(--conversation-backdrop);
-  backdrop-filter: var(--conversation-backdrop);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, white 4%, transparent);
+  grid-template-rows: 1fr auto;
+  gap: 7px;
+  padding: 14px 14px 10px;
+  border: 1px solid var(--loop-border-subtle);
+  border-radius: 24px;
+  background: var(--loop-raised);
+  color: var(--loop-text);
+  box-shadow: 0 8px 24px rgb(31 38 48 / 9%);
+  transition: box-shadow 180ms ease, border-color 180ms ease;
 }
-
-.conversation-dock::before {
-  position: absolute;
-  z-index: 0;
-  inset: -1px;
-  padding: 1px;
-  border-radius: inherit;
-  background: conic-gradient(
-    from var(--conversation-dock-border-angle),
-    color-mix(in srgb, white 92%, var(--primary)) 0%,
-    color-mix(in srgb, white 42%, var(--secondary)) 8%,
-    var(--secondary) 14%,
-    var(--tertiary) 18%,
-    color-mix(in srgb, var(--tertiary) 35%, transparent) 22%,
-    color-mix(in srgb, var(--primary) 18%, transparent) 30%,
-    var(--primary) 100%
-  );
-  --conversation-dock-border-angle: 0deg;
-  content: '';
-  opacity: 0;
-  pointer-events: none;
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  mask-composite: exclude;
-}
-
-.conversation-dock > * { position: relative; z-index: 1; }
-.conversation-dock--input-focused::before {
-  opacity: 1;
-  animation: conversation-dock-border-spin 2.6s cubic-bezier(0.33, 1, 0.68, 1) infinite;
-}
-
-@keyframes conversation-dock-border-spin {
-  to { --conversation-dock-border-angle: 360deg; }
+.conversation-dock:focus-within { border-color: var(--loop-border); box-shadow: 0 10px 30px rgb(31 38 48 / 13%); }
+@supports (corner-shape: superellipse(1.6)) {
+  .conversation-dock { border-radius: 38px; corner-shape: superellipse(1.6); }
 }
 
 .conversation-dock--compact {
@@ -69,98 +33,68 @@
   width: 100%;
 }
 
-.conversation-dock__status {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 1px 3px;
-  color: var(--on-surface-variant);
-  font-size: 10px;
-  white-space: nowrap;
-}
-
-.conversation-dock__busy-label { color: var(--on-surface-variant); }
+.conversation-dock__status { min-width: 0; color: var(--loop-secondary); font-size: 12px; line-height: 18px; }
 .conversation-dock__input-wrap { min-width: 0; }
-
 .conversation-dock textarea {
+  display: block;
+  field-sizing: content;
   min-width: 0;
   width: 100%;
+  min-height: 60px;
+  max-height: 240px;
   resize: none;
-  padding: 4px 2px;
+  overflow-y: auto;
+  padding: 0;
   border: 0;
   outline: 0;
-  color: var(--on-surface);
+  border-radius: 0;
+  color: var(--loop-text);
   background: transparent;
-  font-size: 13px;
-  line-height: 20px;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 24px;
+  overflow-wrap: anywhere;
 }
+.conversation-dock textarea::placeholder { color: var(--loop-tertiary); opacity: 1; }
+.conversation-dock textarea:disabled { opacity: .55; }
 
-.conversation-dock--compact textarea { height: 46px; }
-.conversation-dock--expanded textarea { min-height: 116px; padding: 10px 3px; font-size: 15px; line-height: 23px; }
-.conversation-dock textarea::placeholder { color: var(--on-surface-variant); }
-
-.conversation-dock__attachments {
-  display: flex;
-  min-width: 0;
-  max-width: 100%;
-  gap: 8px;
-  overflow-x: auto;
-  padding-bottom: 8px;
-}
-
-.conversation-dock__attachment { position: relative; flex: 0 0 144px; width: 144px; height: 34px; }
-.conversation-dock__attachment-preview {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  width: 100%;
-  height: 34px;
-  padding: 3px 24px 3px 5px;
-  overflow: hidden;
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius-ui);
-  color: var(--on-surface);
-  background: var(--glass);
-  -webkit-backdrop-filter: var(--glass-backdrop);
-  backdrop-filter: var(--glass-backdrop);
-  font-size: 10px;
-  text-align: left;
-}
-.conversation-dock__attachment-preview img { flex: 0 0 25px; width: 25px; height: 25px; border-radius: 50%; object-fit: cover; }
+.conversation-dock__attachments { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 7px; }
+.conversation-dock__attachment { position: relative; flex: 0 1 180px; width: 180px; max-width: 100%; height: 54px; }
+.conversation-dock__attachment-preview { display: flex; align-items: center; gap: 8px; width: 100%; height: 54px; padding: 7px 26px 7px 8px; overflow: hidden; border: 1px solid var(--loop-border-subtle); border-radius: 10px; color: var(--loop-text); background: var(--loop-muted); font-size: 11px; text-align: left; }
+.conversation-dock__attachment-preview img { flex: 0 0 38px; width: 38px; height: 38px; border-radius: 6px; object-fit: cover; }
 .conversation-dock__attachment-preview span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conversation-dock__attachment > .icon-button,
-.conversation-dock__attachment > .icon-button:hover,
-.conversation-dock__attachment > .icon-button:focus-visible { position: absolute; top: 1px; right: 2px; width: 22px; height: 22px; min-height: 22px; padding: 0; border: 0; border-radius: 50%; background: transparent; }
+.conversation-dock__attachment > .icon-button { position: absolute; top: 4px; right: 4px; width: 18px; height: 18px; min-height: 18px; padding: 0; border: 0; border-radius: 50%; color: var(--loop-text); background: var(--loop-raised); }
 .conversation-dock__attachment > .icon-button .ui-icon { width: 12px !important; height: 12px !important; }
 
-.conversation-dock__toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px; }
+.conversation-dock__toolbar { display: flex; align-items: center; justify-content: space-between; gap: 7px; min-width: 0; }
 .conversation-dock__toolbar-leading,
-.conversation-dock__toolbar-actions { display: flex; align-items: center; gap: 4px; }
-.conversation-dock__toolbar-actions .icon-button { width: 30px; height: 30px; min-height: 30px; border-radius: 50%; }
+.conversation-dock__toolbar-actions { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.conversation-dock .conversation-dock__toolbar .icon-button:not(.conversation-dock__send-control) { flex: 0 0 auto; width: 32px; height: 32px; min-height: 32px; padding: 0; border-radius: 18px; color: var(--loop-secondary); }
+.conversation-dock .conversation-dock__toolbar .icon-button:not(.conversation-dock__send-control):hover:not(:disabled) { background: var(--loop-muted); color: var(--loop-text); }
 .conversation-dock__ratio-select.ui-select,
 .conversation-dock__designer-select.ui-select {
-  height: 30px;
+  height: 32px;
 }
 
-.conversation-dock__ratio-select.ui-select { width: 54px; }
-.conversation-dock__designer-select.ui-select { width: 30px; }
+.conversation-dock__ratio-select.ui-select { width: 66px; }
+.conversation-dock__designer-select.ui-select { width: 32px; }
 
 .conversation-dock :is(.conversation-dock__ratio-select, .conversation-dock__designer-select) .ui-select__trigger,
 .conversation-dock :is(.conversation-dock__ratio-select, .conversation-dock__designer-select) .ui-select__trigger:hover,
 .conversation-dock :is(.conversation-dock__ratio-select, .conversation-dock__designer-select).is-open .ui-select__trigger {
-  height: 30px;
-  min-height: 30px;
+  height: 32px;
+  min-height: 32px;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-ui);
-  background: transparent;
+  border-radius: 18px;
+  background: var(--loop-muted);
 }
 .conversation-dock :is(.conversation-dock__ratio-select, .conversation-dock__designer-select) .ui-select__trigger:hover:not(:disabled) {
   border-color: transparent;
   background: color-mix(in srgb, var(--on-surface) 7%, transparent);
 }
 
-.conversation-dock__ratio-select .ui-select__value { left: 4px; right: 16px; font-size: 10px; font-weight: 600; text-align: center; }
+.conversation-dock__ratio-select .ui-select__value { left: 4px; right: 16px; font-size: 12px; font-weight: 500; text-align: center; }
 .conversation-dock__ratio-select > .ui-icon { right: 1px; width: 12px !important; height: 12px !important; }
 .conversation-dock__ratio-menu { width: 86px; }
 .conversation-dock__ratio-menu > button { white-space: nowrap; }
@@ -196,34 +130,23 @@
   transform: translateY(4px) scaleY(0.98);
 }
 
-.conversation-dock__submit { display: inline-grid; place-items: center; width: 36px; height: 36px; min-height: 36px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--primary); }
-.conversation-dock .conversation-dock__send-control,
-.conversation-dock .conversation-dock__send-control:hover:not(:disabled),
-.conversation-dock .conversation-dock__send-control:focus-visible {
-  color: var(--primary);
-}
-.conversation-dock .conversation-dock__send-control:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--primary) 12%, transparent);
-}
+.conversation-dock .conversation-dock__toolbar .conversation-dock__send-control { display: inline-grid; flex: 0 0 auto; place-items: center; width: 32px; height: 32px; min-height: 32px; padding: 0; border: 0; border-radius: 50%; background: var(--primary); color: var(--on-primary); }
+.conversation-dock .conversation-dock__toolbar .conversation-dock__send-control:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 86%, var(--loop-secondary)); color: var(--on-primary); }
+.conversation-dock .conversation-dock__send-control:disabled { cursor: not-allowed; opacity: .46; }
 .conversation-dock__attachment-full { display: block; max-width: min(80vw, 860px); max-height: 72vh; margin: 0 auto; object-fit: contain; }
 
 @media (max-width: 1080px) {
   .conversation-dock--compact { width: min(600px, calc(100% - 32px)); }
 }
 
-@media (max-width: 720px) {
-  .conversation-dock--compact { width: calc(100% - 24px); padding-inline: 11px; border-radius: var(--radius-conversation); }
-  .conversation-dock__attachment { flex-basis: 124px; width: 124px; }
+@media (max-width: 560px) {
+  .conversation-dock { border-radius: 20px; padding: 12px 11px 9px; }
+  .conversation-dock__toolbar, .conversation-dock__toolbar-leading, .conversation-dock__toolbar-actions { gap: 4px; }
 }
-
-@media (prefers-reduced-transparency: reduce) {
-  .conversation-dock {
-    background: var(--conversation-solid);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .conversation-dock--input-focused::before { animation: none; }
-}
+@media (prefers-reduced-motion: reduce) { .conversation-dock { transition: none; } }
+.conversation-dock__count-select { flex: 0 0 52px; width: 52px; }
+.conversation-dock .conversation-dock__count-select .ui-select__trigger { height: 32px; min-height: 32px; padding: 0; border: 0; border-radius: 18px; background: var(--loop-muted); }
+.conversation-dock .conversation-dock__count-select .ui-select__trigger:hover:not(:disabled) { background: color-mix(in srgb, var(--on-surface) 7%, transparent); }
+.conversation-dock__count-select .ui-select__value { left: 4px; right: 16px; font-size: 12px; font-weight: 500; text-align: center; }
+.conversation-dock__count-select > .ui-icon { right: 1px; width: 12px !important; height: 12px !important; }
+.conversation-dock__count-menu { width: 88px; max-height: 280px; overflow-y: auto; }

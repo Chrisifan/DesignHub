@@ -21,7 +21,7 @@ it('starts with the default cover and accepts a valid replacement', async () => 
   const onChange = vi.fn();
   render(<ProjectCoverPicker locale="zh-CN" value={undefined} onChange={onChange} />);
 
-  expect(screen.getByRole('img', { name: '项目封面' })).toHaveAttribute('src', '/project-default-cover.png');
+  expect(screen.getByRole('img', { name: '项目封面' })).toHaveAttribute('src', './project-default-cover.png');
   fireEvent.change(screen.getByLabelText('选择项目封面'), {
     target: { files: [new File([new Uint8Array([1])], 'cover.png', { type: 'image/png' })] },
   });

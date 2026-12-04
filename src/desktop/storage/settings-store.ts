@@ -3,7 +3,7 @@ import { constants, lstatSync as lstat, realpathSync as realpath } from 'node:fs
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
-import { isWorkspaceSettings, type WorkspaceSettings } from '../../features/workspace/settings';
+import { defaultProviderImageCompressionThresholdMb, isWorkspaceSettings, type WorkspaceSettings } from '../../features/workspace/settings';
 import type { ProjectLibraryHandle } from '../../features/project-library/open-project-library';
 import { getWritableProjectLibraryLease } from './project-library-store';
 
@@ -65,14 +65,21 @@ export const loadWorkspaceSettings = async (handle: ProjectLibraryHandle, worksp
   }
 };
 
+export const loadProviderImageCompressionThresholdMb = async (handle: ProjectLibraryHandle): Promise<number> =>
+  (await loadWorkspaceSettings(handle, handle.library.libraryId))?.providerImageCompressionThresholdMb ?? defaultProviderImageCompressionThresholdMb;
+
 export const saveWorkspaceSettings = async (handle: ProjectLibraryHandle, workspaceId: string, settings: WorkspaceSettings): Promise<boolean> => {
   const directory = getInternalDirectory(handle, workspaceId, true);
   if (!isWorkspaceSettings(settings)) throw new Error('INVALID_WORKSPACE_SETTINGS');
   const destination = join(directory, workspaceSettingsFileName);
   assertRegularSettingsFile(destination, true);
+  const previous = settings.providerImageCompressionThresholdMb === undefined ? await loadWorkspaceSettings(handle, workspaceId) : null;
+  const next = previous?.providerImageCompressionThresholdMb !== undefined
+    ? { ...settings, providerImageCompressionThresholdMb: previous.providerImageCompressionThresholdMb }
+    : settings;
   const temporary = join(directory, `.${workspaceSettingsFileName}.tmp-${randomUUID()}`);
   try {
-    await writeFile(temporary, `${JSON.stringify(structuredClone(settings), null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+    await writeFile(temporary, `${JSON.stringify(structuredClone(next), null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
     await rename(temporary, destination);
   } catch (error) {
     await rm(temporary, { force: true });

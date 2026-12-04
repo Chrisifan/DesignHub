@@ -83,7 +83,7 @@ it('retains image-tool project design output metadata for retry after restart', 
     providerId: 'openai-compatible',
     capability: 'image-editing',
     tool: 'remove-background',
-    toolParams: { edgeRefinement: 50 },
+    toolParams: {},
     projectDesignOutput: {
       sourceConversationTaskId: 'conversation-source',
       width: 800,
