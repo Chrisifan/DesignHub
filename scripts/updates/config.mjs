@@ -11,7 +11,8 @@ export const normalizeUpdateConfig = (value, platform = process.platform) => {
   if (!(platform === 'darwin' ? ['arm64', 'x64'] : ['x64']).includes(arch)) throw new Error('不支持此平台架构。');
   const url = new URL(value.baseUrl || (channel === 'test' ? 'http://127.0.0.1:18765/' : ''));
   const localHttp = channel === 'test' && url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
-  if ((url.protocol !== 'https:' && !localHttp) || url.username || url.password || url.search || url.hash) throw new Error('正式通道需要 HTTPS；测试通道额外允许本机 HTTP。');
+  const testHttp = localHttp || channel === 'test' && url.protocol === 'http:' && url.hostname === '118.25.196.78';
+  if ((url.protocol !== 'https:' && !testHttp) || url.username || url.password || url.search || url.hash) throw new Error('正式通道需要 HTTPS；测试通道额外允许本机或 118.25.196.78 实验服务器的 HTTP。');
   if (!url.pathname.endsWith('/')) url.pathname += '/';
   const port = Number(value.port ?? (localHttp ? url.port || 80 : 18765));
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('端口必须在 1–65535 之间。');

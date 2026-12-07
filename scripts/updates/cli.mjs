@@ -95,6 +95,7 @@ const serve = async () => {
   const host = url.hostname === '[::1]' ? '::1' : url.hostname === 'localhost' ? 'localhost' : '127.0.0.1';
   const server = await startUpdateServer({ root: rootDirectory, port: config.port, prefix: url.pathname, host });
   stdout.write(`\n更新文件服务已启动：${server.url}\n文件目录：${rootDirectory}\n保持此窗口运行；Ctrl+C 停止。\n`);
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) stdout.write('配置的是远程更新服务器：此命令只启动本机文件服务；请将 out/updates 的内容上传到服务器对应目录。\n');
   if (url.protocol !== 'http:') stdout.write('配置的是 HTTPS 地址：本机服务仅用于检查文件。线上请上传该目录，或由 HTTPS 反向代理转发。\n');
   const stop = () => { void server.close().then(() => process.exit(0)); };
   process.once('SIGINT', stop); process.once('SIGTERM', stop);

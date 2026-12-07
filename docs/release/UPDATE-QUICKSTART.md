@@ -54,12 +54,16 @@ pnpm updates:signing
 
 测试模式跳过 Apple 公证及正式 Gatekeeper 发布检查，但仍验证包的代码签名、预期签名证书和架构；不允许 ad-hoc 身份 `-`。本机自签名方案仍需在你的系统上验证实际 Squirrel 安装行为，不能据此宣称可对其他 Mac 正常分发。若原生更新器拒绝测试身份，请使用 Developer ID；不要关闭系统安全机制来伪造验收通过。
 
+## 指定 HTTP 服务器的升级实验
+
+当前测试通道允许 `http://118.25.196.78/designhub/`。完整的 0.1.4 → 0.1.5 服务端部署、Windows 操作和排查步骤见 [HTTP 升级实验](HTTP-UPGRADE-EXPERIMENT.md)。旧的 0.1.3 包仍指向 localhost，必须先手动安装新地址的 0.1.4。HTTP 和未签名包仅用于测试，正式分发继续使用 HTTPS 和签名。
+
 ## GitHub Actions 生成 Windows 测试安装包
 
-将代码和 `.github/workflows/windows-test-build.yml` 提交并推送到 GitHub。手动工作流入口需要该文件存在于默认分支。在仓库 **Actions → Windows test installer → Run workflow** 中填写：
+将代码和 `.github/workflows/windows-test-build.yml` 提交并推送到 GitHub。推送 `codex/windows-installer-*` 分支会同时构建 0.1.4 和 0.1.5。手动入口只构建指定版本，且需要该文件存在于默认分支。在仓库 **Actions → Windows test installer → Run workflow** 中填写：
 
 - `version`：第一次 `0.1.0`，第二次 `0.1.1`。
-- `update_base_url`：本机验证保留 `http://127.0.0.1:18765/`；使用自己的服务器则填写直接返回文件的 HTTPS 根地址。两次构建必须一致。
+- `update_base_url`：本机验证保留 `http://127.0.0.1:18765/`；当前默认使用 `http://118.25.196.78/designhub/` 实验服务器；也可填写直接返回文件的 HTTPS 根地址。两次构建必须一致。
 
 无需 GitHub Secrets、签名证书或 `release` Environment。该工作流只生成独立的 DesignHubTest 测试版，不能替代正式签名发布。
 
@@ -85,7 +89,7 @@ test/win32/x64/releases/<版本>/SHA256SUMS
 | Mac Bundle ID | com.chrisifan.designhub.test | com.chrisifan.designhub |
 | Windows Squirrel 包 | designhub_test | designhub |
 | 清单路径 | test/<平台>/<架构>/latest.json | stable/<平台>/<架构>/latest.json |
-| HTTP | 只允许 localhost、127.0.0.1、::1 | 禁止，只接受 HTTPS |
+| HTTP | 允许 localhost、127.0.0.1、::1，以及指定实验 IP 118.25.196.78 | 禁止，只接受 HTTPS |
 | Mac 验证 | 指定证书签名、架构 | Developer ID 团队签名、Gatekeeper、公证流程 |
 | Windows 签名 | 允许未签名，仅内部验证 | 必须通过正式签名校验 |
 

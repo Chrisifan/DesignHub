@@ -28,8 +28,8 @@ export const updateBaseUrl = (value: string | undefined, channel: 'stable' | 'te
   if (!value) return null;
   try {
     const url = new URL(value);
-    const localHttp = channel === 'test' && url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
-    if ((url.protocol !== 'https:' && !localHttp) || url.username || url.password || url.search || url.hash) return null;
+    const testHttp = channel === 'test' && url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]', '118.25.196.78'].includes(url.hostname);
+    if ((url.protocol !== 'https:' && !testHttp) || url.username || url.password || url.search || url.hash) return null;
     if (!url.pathname.endsWith('/')) url.pathname += '/';
     return url.href;
   } catch { return null; }

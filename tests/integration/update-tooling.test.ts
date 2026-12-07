@@ -15,6 +15,16 @@ it('defaults to an isolated local test channel and validates platform and origin
   expect(() => normalizeUpdateConfig({ channel: 'test', baseUrl: 'https://example.com/', arch: 'arm64' }, 'win32')).toThrow();
 });
 
+it('builds test packages with the designated public HTTP origin without enabling it in stable builds', () => {
+  const config = normalizeUpdateConfig({ channel: 'test', arch: 'x64', baseUrl: 'http://118.25.196.78/designhub' }, 'win32');
+  expect(config.baseUrl).toBe('http://118.25.196.78/designhub/');
+  expect(buildEnvironment(config, '0.1.4', {}).DESIGNHUB_UPDATE_BASE_URL).toBe('http://118.25.196.78/designhub/');
+  for (const baseUrl of ['http://118.25.196.78.evil.test/designhub/', 'http://118.25.196.79/', 'http://user:secret@118.25.196.78/', 'http://118.25.196.78/?token=secret']) {
+    expect(() => normalizeUpdateConfig({ channel: 'test', arch: 'x64', baseUrl }, 'win32')).toThrow();
+  }
+  expect(() => normalizeUpdateConfig({ channel: 'stable', arch: 'x64', baseUrl: config.baseUrl }, 'win32')).toThrow();
+});
+
 it('persists only public local configuration and clears inherited production credentials from test builds', async () => {
   const root = await mkdtemp(join(tmpdir(), 'designhub-tooling-'));
   const config = normalizeUpdateConfig({ channel: 'test', arch: 'arm64', baseUrl: 'http://127.0.0.1:18765/', macIdentity: 'Local Test Identity' }, 'darwin');

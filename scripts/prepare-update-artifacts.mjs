@@ -10,8 +10,8 @@ const walk = async (root) => (await Promise.all((await readdir(root, { withFileT
 export const prepareUpdateArtifacts = async ({ input, output, platform, arch, version, baseUrl, notes = '', channel = 'stable', macIdentity, verifySignatures = verifyUpdateSignatures }) => {
   if (!['test', 'stable'].includes(channel)) throw new Error('INVALID_UPDATE_CHANNEL');
   const base = new URL(baseUrl);
-  const localHttp = channel === 'test' && base.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname);
-  if ((base.protocol !== 'https:' && !localHttp) || base.username || base.password || base.search || base.hash) throw new Error('HTTPS_UPDATE_BASE_REQUIRED');
+  const testHttp = channel === 'test' && base.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]', '118.25.196.78'].includes(base.hostname);
+  if ((base.protocol !== 'https:' && !testHttp) || base.username || base.password || base.search || base.hash) throw new Error('HTTPS_UPDATE_BASE_REQUIRED');
   if (!base.pathname.endsWith('/')) base.pathname += '/';
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.test(version) || version.split('.').some((part) => !Number.isSafeInteger(Number(part)))) throw new Error('STABLE_VERSION_REQUIRED');
   if (!((platform === 'darwin' && ['arm64', 'x64'].includes(arch)) || (platform === 'win32' && arch === 'x64'))) throw new Error('UNSUPPORTED_UPDATE_TARGET');

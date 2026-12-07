@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { prepareUpdateArtifacts } from '../../scripts/prepare-update-artifacts.mjs';
 
-it('isolates unsigned Windows test feeds and does not change stable metadata', async () => {
+it.each(['http://127.0.0.1:18765/', 'http://118.25.196.78/designhub/'])('prepares isolated Windows test feeds at %s without changing stable metadata', async (baseUrl) => {
   const root = await mkdtemp(join(tmpdir(), 'designhub-update-test-'));
   const input = join(root, 'input'); const output = join(root, 'output');
   await mkdir(input);
@@ -16,15 +16,16 @@ it('isolates unsigned Windows test feeds and does not change stable metadata', a
   await writeFile(join(input, 'DesignHubTest-0.2.0 Setup.exe'), 'test setup');
   await writeFile(join(input, 'RELEASES'), `${createHash('sha1').update(bytes).digest('hex')} ${packageName} ${bytes.length}`);
   const verifySignatures = vi.fn(async () => undefined);
-  await prepareUpdateArtifacts({ input, output, platform: 'win32', arch: 'x64', channel: 'test', version: '0.2.0', baseUrl: 'http://127.0.0.1:18765/', verifySignatures });
+  await prepareUpdateArtifacts({ input, output, platform: 'win32', arch: 'x64', channel: 'test', version: '0.2.0', baseUrl, verifySignatures });
   expect(JSON.parse(await readFile(join(output, 'test/win32/x64/latest.json'), 'utf8')).version).toBe('0.2.0');
   expect(await readdir(join(output, 'stable')).catch(() => [])).toEqual([]);
   expect(verifySignatures).toHaveBeenCalledWith(expect.objectContaining({ channel: 'test', appName: 'DesignHubTest' }));
 });
 
-it('rejects unsigned-mode flags in stable releases and never allows remote HTTP', async () => {
+it('rejects HTTP in stable releases and unapproved HTTP hosts in test releases', async () => {
   await expect(prepareUpdateArtifacts({ input: '.', output: '.', platform: 'win32', arch: 'x64', channel: 'stable', version: '0.2.0', baseUrl: 'http://127.0.0.1:18765/' })).rejects.toThrow('HTTPS_UPDATE_BASE_REQUIRED');
-  await expect(prepareUpdateArtifacts({ input: '.', output: '.', platform: 'win32', arch: 'x64', channel: 'test', version: '0.2.0', baseUrl: 'http://example.com/' })).rejects.toThrow('HTTPS_UPDATE_BASE_REQUIRED');
+  for (const baseUrl of ['http://example.com/', 'http://118.25.196.78.evil.test/']) await expect(prepareUpdateArtifacts({ input: '.', output: '.', platform: 'win32', arch: 'x64', channel: 'test', version: '0.2.0', baseUrl })).rejects.toThrow('HTTPS_UPDATE_BASE_REQUIRED');
+  await expect(prepareUpdateArtifacts({ input: '.', output: '.', platform: 'win32', arch: 'x64', channel: 'stable', version: '0.2.0', baseUrl: 'http://118.25.196.78/designhub/' })).rejects.toThrow('HTTPS_UPDATE_BASE_REQUIRED');
 });
 
 it('creates an immutable macOS feed and discovery pointer only after signature verification', async () => {

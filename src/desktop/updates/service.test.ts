@@ -16,13 +16,34 @@ const setup = (overrides: Partial<Parameters<typeof createUpdateService>[0]> = {
 };
 
 describe('client update service', () => {
-  it('uses a separate test feed and permits loopback HTTP only in explicitly compiled test mode', async () => {
+  it('uses a separate test feed and permits loopback HTTP in explicitly compiled test mode', async () => {
     const fetchText = vi.fn(async () => JSON.stringify(release));
     const { service } = setup({ channel: 'test', baseUrl: 'http://127.0.0.1:18765/', fetchText });
     expect((await service.check()).state).toBe('available');
     expect(fetchText).toHaveBeenCalledWith('http://127.0.0.1:18765/test/darwin/arm64/latest.json');
     const invalid = setup({ channel: 'test', baseUrl: 'http://example.com/' });
     expect((await invalid.service.check()).state).toBe('unconfigured');
+  });
+  it('discovers and downloads Windows test updates from the designated HTTP experiment server', async () => {
+    const root = 'http://118.25.196.78/designhub/';
+    const windowsFeed = `${'a'.repeat(40)} designhub_test-0.2.0-full.nupkg 1234`;
+    const fetchText = vi.fn(async (url: string) => url.endsWith('latest.json') ? JSON.stringify(release) : windowsFeed);
+    const { service, native } = setup({ channel: 'test', baseUrl: root, platform: 'win32', arch: 'x64', fetchText });
+    expect((await service.check()).state).toBe('available');
+    expect(fetchText).toHaveBeenCalledWith('http://118.25.196.78/designhub/test/win32/x64/latest.json');
+    expect((await service.download()).state).toBe('downloading');
+    expect(native.setFeedURL).toHaveBeenCalledWith({ url: 'http://118.25.196.78/designhub/test/win32/x64/releases/0.2.0/' });
+    service.dispose();
+  });
+  it.each(['http://118.25.196.78/', 'http://118.25.196.78.evil.test/', 'http://118.25.196.79/'])('keeps stable HTTP disabled and restricts the test exception for %s', async (url) => {
+    const stable = setup({ baseUrl: url });
+    expect((await stable.service.check()).state).toBe('unconfigured');
+    expect(stable.fetchText).not.toHaveBeenCalled();
+    if (url !== 'http://118.25.196.78/') {
+      const test = setup({ channel: 'test', baseUrl: url });
+      expect((await test.service.check()).state).toBe('unconfigured');
+      expect(test.fetchText).not.toHaveBeenCalled();
+    }
   });
   it.each([undefined, '', 'http://example.com/', 'https://user:secret@example.com/', 'https://example.com/?token=secret'])('disables unsafe or missing update origin %s', async (baseUrl) => {
     const { service, fetchText } = setup({ baseUrl });
