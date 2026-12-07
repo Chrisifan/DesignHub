@@ -1,5 +1,45 @@
 import { expect, test } from 'playwright/test';
+import sharp from 'sharp';
 import { gotoTestWorkspace } from './test-workspace';
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`collapsed macOS surfaces join cleanly in ${theme} theme`, async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Macintosh DesignHub UI test', configurable: true }));
+    await gotoTestWorkspace(page);
+    await page.getByRole('button', { name: '打开项目 春间市集', exact: true }).click();
+    await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+    const sidebar = page.getByRole('navigation', { name: '项目导航' });
+    await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(56);
+    for (const layout of ['对话与画布', '仅对话', '仅画布']) {
+      await page.getByRole('button', { name: layout, exact: true }).click();
+      await page.mouse.move(900, 600);
+      const pane = page.locator('.workspace-pane:visible').first();
+      const bounds = (await pane.boundingBox())!;
+      const screenshot = await page.screenshot({ animations: 'disabled', path: `/tmp/designhub-sidebar-${theme}-${layout}.png` });
+      const { data, info } = await sharp(screenshot).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+      const pixel = (x: number, y: number) => [...data.subarray((Math.floor(y) * info.width + Math.floor(x)) * info.channels, (Math.floor(y) * info.width + Math.floor(x)) * info.channels + 3)];
+      // Sample actual rendered pixels: the traffic-light strip must match the titlebar.
+      expect(pixel(28, 5)).toEqual(pixel(80, 5));
+      // A pane flush with the rail must not expose wedges of the titlebar underlay.
+      expect(pixel(bounds.x + 1, bounds.y + 1)).toEqual(pixel(bounds.x + 16, bounds.y + 1));
+      const corner = pixel(bounds.x + 1, bounds.y + bounds.height - 2);
+      const edge = pixel(bounds.x + 16, bounds.y + bounds.height - 2);
+      // The light composer casts a soft shadow near the bottom of the pane.
+      expect(Math.max(...corner.map((channel, index) => Math.abs(channel - edge[index])))).toBeLessThanOrEqual(3);
+      await expect(pane).toHaveCSS('border-bottom-left-radius', '0px');
+    }
+    await page.getByRole('button', { name: '展开侧栏', exact: true }).click();
+    await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(232);
+    await expect(page.locator('.workspace-pane:visible').first()).toHaveCSS('border-top-left-radius', '12px');
+    await sidebar.getByRole('group', { name: '主导航' }).getByRole('button', { name: '首页', exact: true }).click();
+    await page.getByRole('button', { name: '收起侧栏', exact: true }).click();
+    await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(56);
+    await expect(page.locator('.studio-body')).toHaveCSS('border-top-left-radius', '0px');
+    const home = await sharp(await page.screenshot({ animations: 'disabled', path: `/tmp/designhub-sidebar-${theme}-home.png` })).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    expect([...home.data.subarray((5 * home.info.width + 28) * home.info.channels, (5 * home.info.width + 28) * home.info.channels + 3)])
+      .toEqual([...home.data.subarray((5 * home.info.width + 80) * home.info.channels, (5 * home.info.width + 80) * home.info.channels + 3)]);
+  });
+}
 
 test('sidebar follows the reference groups, compact project rows and navigation controls', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -148,4 +188,32 @@ test('history restores the project context of an earlier asset-library visit', a
   await page.getByRole('button', { name: '后退', exact: true }).click();
   await expect(page.locator('body')).toHaveAttribute('data-asset-project', 'project-e2e');
   await expect(page.locator('.toolbar-page-title')).toHaveText('素材库');
+});
+
+test('collapsed macOS project header keeps history and sidebar controls outside window drag regions', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Macintosh DesignHub UI test', configurable: true }));
+  await gotoTestWorkspace(page);
+  await page.getByRole('button', { name: '打开项目 春间市集', exact: true }).click();
+  const navigation = page.getByRole('navigation', { name: '项目导航' });
+  await expect(navigation).toHaveAttribute('data-collapsed', 'true');
+  const toolbar = page.locator('.project-canvas-toolbar--top');
+  // Native Electron hit testing considers drag regions even behind a floating control.
+  await expect.poll(() => toolbar.evaluate((element) => getComputedStyle(element).getPropertyValue('-webkit-app-region'))).toBe('no-drag');
+  await expect.poll(() => page.locator('.project-canvas-toolbar__title').evaluate((element) => getComputedStyle(element).getPropertyValue('-webkit-app-region'))).toBe('drag');
+  const expand = page.getByRole('button', { name: '展开侧栏', exact: true });
+  const box = (await expand.boundingBox())!;
+  expect(await expand.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return Boolean(hit && element.contains(hit));
+  })).toBe(true);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(navigation).toHaveAttribute('data-collapsed', 'false');
+  await page.getByRole('button', { name: '收起侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '后退', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: '设计需求' })).toBeVisible();
+  await page.getByRole('button', { name: '收起侧栏', exact: true }).click();
+  await page.getByRole('button', { name: '前进', exact: true }).click();
+  await expect(page.getByRole('region', { name: '设计画布', exact: true })).toBeVisible();
+  await expect(navigation).toHaveAttribute('data-collapsed', 'true');
 });

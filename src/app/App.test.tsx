@@ -241,15 +241,18 @@ it('reports progress from completed startup checks while the conversation test i
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
 });
 
-it('requires profile fields and advances to the optional model step', async () => {
+it('completes first-launch onboarding without an uploaded avatar and uses the nickname initial', async () => {
   vi.useFakeTimers();
   const chooseProjectLibrary = vi.fn(async () => library);
-  const saveProfile = vi.fn(async () => ({ ...completedProfile, onboarding: { profileCompleted: true, modelStepCompleted: false } }));
+  const saveProfile = vi.fn()
+    .mockResolvedValueOnce({ ...completedProfile, avatarDataUrl: null, onboarding: { profileCompleted: true, modelStepCompleted: false } })
+    .mockResolvedValue({ ...completedProfile, avatarDataUrl: null });
   window.designhub = {
     loadProfile: async () => null,
     getProjectLibraryStatus: async () => ({ state: 'unselected' }),
     chooseProjectLibrary,
     saveProfile,
+    listActiveProjects: async () => [],
   } as never;
   render(<App />);
   await revealSplash();
@@ -257,15 +260,16 @@ it('requires profile fields and advances to the optional model step', async () =
   const continueButton = screen.getByRole('button', { name: '继续' });
   expect(continueButton).toBeDisabled();
   fireEvent.change(screen.getByRole('textbox', { name: '昵称' }), { target: { value: 'Sifan' } });
-  fireEvent.change(screen.getByLabelText('上传头像'), {
-    target: { files: [new File(['avatar'], 'avatar.png', { type: 'image/png' })] },
-  });
   fireEvent.click(screen.getByRole('button', { name: '选择存储文件夹' }));
   await waitFor(() => expect(continueButton).toBeEnabled());
   fireEvent.click(continueButton);
 
   await screen.findByRole('heading', { name: '配置模型连接' });
-  expect(saveProfile).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'Sifan', onboarding: { profileCompleted: true } }));
+  expect(saveProfile).toHaveBeenCalledWith({ displayName: 'Sifan', onboarding: { profileCompleted: true } });
+  fireEvent.click(screen.getByRole('button', { name: '跳过，稍后设置' }));
+  expect(await screen.findByRole('textbox', { name: '设计需求' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '打开用户菜单' }).querySelector('.operator-avatar')).toHaveTextContent('S');
+  expect(screen.queryByRole('img', { name: '用户头像' })).toBeNull();
 });
 
 it('skipping model setup enters the project library home', async () => {

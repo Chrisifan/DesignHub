@@ -1,4 +1,6 @@
 import { createAgentCheckpointStore } from '../storage/agent-checkpoints';
+import { createAgentRunStore } from '../storage/agent-runs';
+import { reconcileAgentRecovery } from '../storage/agent-recovery';
 import { randomUUID } from 'node:crypto';
 
 import type { GeneratedImage, ImageResponseLog, ProviderRequestLog, VisionRequest } from '../../features/providers/adapter';
@@ -266,6 +268,7 @@ const createLibraryService = async ({
   onProviderRequest,
 }: TaskServiceFactoryDependencies): Promise<AgentTaskService> => {
   const initialTasks = await loadTaskState(workspace, workspace.library.libraryId);
+  await reconcileAgentRecovery(workspace, initialTasks, await createAgentRunStore(workspace).load());
   const runtime: TaskRuntime = createTaskRuntime({
     initialTasks,
     persist: workspace.library.openMode === 'writable' ? async (tasks) => {

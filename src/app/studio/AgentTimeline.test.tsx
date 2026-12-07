@@ -1,9 +1,72 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { AgentTimeline } from './AgentTimeline';
+import { defaultAgentBudgetLimits, type AgentRun } from '../../features/agent/run-model';
 import type { TaskRecord } from '../../features/tasks/state';
 const task: TaskRecord = { id: 'turn', requestId: 'request', agentTurn: true, state: 'running', cancelRequested: false, attempt: 1, capability: 'design-generation', source: { kind: 'project', id: 'project' }, requestText: '生成海报', agentEvents: [{ kind: 'planning', at: '2026-12-03T00:00:00Z', detail: '正在明确三张海报的主体' }] };
 const props = { locale: 'zh-CN' as const, tasks: [task], designs: [], projectId: 'project', selectedDesignIds: [], readOnly: false, onFocusDesign: vi.fn(), onCancel: vi.fn(), onRetry: vi.fn() };
+it('localizes manual tool requests and links the exact source design even when assets are shared', () => {
+  const source = { id: 'source', assetId: 'shared', sourceTaskId: 'old', title: '夏日海报', width: 800, height: 600, createdAt: '' };
+  const duplicate = { ...source, id: 'duplicate', title: '另一张海报' };
+  const edit: TaskRecord = { ...task, agentTurn: false, capability: 'image-editing', tool: 'remove-background', sourceAssetId: 'shared', sourceDesignId: 'source', requestText: 'Remove the background and preserve the subject with clean edges', state: 'completed', agentEvents: [] };
+  const onFocusDesign = vi.fn();
+  const view = render(<AgentTimeline {...props} tasks={[edit]} designs={[duplicate, source]} onFocusDesign={onFocusDesign} />);
+  expect(screen.queryByText(edit.requestText!)).toBeNull();
+  expect(screen.getByText('去除背景')).toBeVisible();
+  const target = screen.getByRole('button', { name: '在画布中查看原图 夏日海报' });
+  expect(within(target).getByRole('img', { name: '夏日海报' })).toBeVisible();
+  fireEvent.click(target);
+  expect(onFocusDesign).toHaveBeenCalledWith(source);
+  view.rerender(<AgentTimeline {...props} locale="en" tasks={[edit]} designs={[duplicate, source]} />);
+  expect(screen.getByText('Remove background')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'View source image 夏日海报 on canvas' })).toBeVisible();
+});
+it('keeps custom editing instructions and shows a missing source without linking a different design', () => {
+  const edit: TaskRecord = { ...task, agentTurn: false, capability: 'image-editing', tool: 'inpaint', sourceDesignId: 'deleted', sourceAssetId: 'asset', requestText: '把花朵换成蓝色', agentEvents: [] };
+  const unrelated = { id: 'other', assetId: 'asset', sourceTaskId: 'old', title: '同素材的另一张图', width: 100, height: 100, createdAt: '' };
+  render(<AgentTimeline {...props} tasks={[edit]} designs={[unrelated]} />);
+  expect(screen.getByText('局部重绘')).toBeVisible();
+  expect(screen.getByText('把花朵换成蓝色')).toBeVisible();
+  expect(screen.getByText('原图已不在画布中')).toBeVisible();
+  expect(screen.getByRole('img', { name: '原图' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: /查看原图/ })).toBeNull();
+});
+it('resolves legacy source assets and deduplicates the source thumbnail from attachments', () => {
+  const source = { id: 'source', assetId: 'asset', sourceTaskId: 'old', title: '原始海报', width: 100, height: 100, createdAt: '' };
+  const edit: TaskRecord = { ...task, agentTurn: false, capability: 'local-transform', tool: 'resize', sourceAssetId: 'asset', contextAssetIds: ['asset'], requestText: 'Resize the image', agentEvents: [] };
+  const { container } = render(<AgentTimeline {...props} tasks={[edit]} designs={[source]} />);
+  expect(screen.getByText('调整尺寸')).toBeVisible();
+  expect(screen.getByRole('button', { name: '在画布中查看原图 原始海报' })).toBeVisible();
+  expect(container.querySelectorAll('.project-chat-user img')).toHaveLength(1);
+});
+it('retains the user-supplied background description without showing the internal instruction', () => {
+  const edit: TaskRecord = { ...task, agentTurn: false, capability: 'image-editing', tool: 'replace-background', requestText: 'Replace the background while preserving the original subject', toolParams: { source: 'description', prompt: '清晨的海边' }, agentEvents: [] };
+  render(<AgentTimeline {...props} tasks={[edit]} />);
+  expect(screen.getByText('替换背景')).toBeVisible();
+  expect(screen.getByText('清晨的海边')).toBeVisible();
+  expect(screen.queryByText(edit.requestText!)).toBeNull();
+});
+it.each([
+  ['replace-background', 'Replace the background while preserving the original subject', '替换背景', 'Replace background'],
+  ['expand', 'Expand the image edges while preserving the primary composition', '扩展图片', 'Expand image'],
+  ['smart-crop', 'Smart crop while preserving the primary subject', '智能裁切', 'Smart crop'],
+  ['upscale', 'Upscale the image while preserving important details', '放大图像', 'Upscale image'],
+  ['remove-watermark', 'Remove a watermark only from an explicitly selected region', '移除水印', 'Remove watermark'],
+] as const)('localizes the built-in %s instruction and explains missing source metadata', (tool, requestText, zh, en) => {
+  const edit: TaskRecord = { ...task, agentTurn: false, capability: 'image-editing', tool, requestText, agentEvents: [] };
+  const view = render(<AgentTimeline {...props} tasks={[edit]} />);
+  expect(screen.getByText(zh)).toBeVisible();
+  expect(screen.queryByText(requestText)).toBeNull();
+  expect(screen.getByText('未记录原图信息')).toBeVisible();
+  view.rerender(<AgentTimeline {...props} locale="en" tasks={[edit]} />);
+  expect(screen.getByText(en)).toBeVisible();
+  expect(screen.getByText('Source image was not recorded')).toBeVisible();
+});
+it('keeps run-owned image steps in their parent run rather than duplicate conversation turns', () => {
+  const child: TaskRecord = { ...task, id: 'agent-child-image', requestId: 'agent-child-image', agentTurn: false, capability: 'image-editing', requestText: 'INTERNAL CHILD PROMPT' };
+  render(<AgentTimeline {...props} tasks={[child]} />);
+  expect(screen.queryByText('INTERNAL CHILD PROMPT')).toBeNull();
+});
 it('shows stopping until execution acknowledges cancellation and prevents duplicate stop requests', () => {
   const { rerender } = render(<AgentTimeline {...props} tasks={[{ ...task, cancelRequested: true }]} />);
   expect(screen.getByRole('button', { name: '正在停止…' })).toBeDisabled();
@@ -69,4 +132,25 @@ it('places each review beside its thumbnail and shows review details in a toolti
   fireEvent.click(within(first).getByRole('button', { name: '在画布中查看 图片 1' }));
   expect(props.onFocusDesign).toHaveBeenCalledWith(designs[0]);
   expect(container.querySelector('.agent-process-spinner')).toBeNull();
+});
+
+it('merges durable conversational messages with old task history in one log', () => {
+  const run: AgentRun = { version: 1, id: 'new-run', libraryId: 'library', projectId: 'project', goal: 'Create poster\nMake it blue', messages: [{ id: 'initial', role: 'user', text: 'Create poster', createdAt: '2026-12-04T00:00:00Z' }, { id: 'guidance', role: 'user', text: 'Make it blue', createdAt: '2026-12-04T00:01:00Z' }], pendingGuidance: true, state: 'running', planningComplete: false, revision: 0, steps: [], artifacts: [], approvals: [], acceptance: { status: 'unverified', checks: [] }, budget: { limits: { ...defaultAgentBudgetLimits }, used: { toolExecutions: 0, imageCalls: 0, reasoningCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null }, createdAt: '2026-12-04T00:00:00Z', updatedAt: '2026-12-04T00:01:00Z' };
+  const { container } = render(<AgentTimeline {...props} runs={[run]} notify={vi.fn()} />);
+  expect(screen.getAllByRole('log')).toHaveLength(1);
+  expect([...container.querySelectorAll('.project-chat-user')].map((entry) => entry.textContent)).toEqual(['生成海报', 'Create poster', 'Make it blue']);
+  expect(screen.getByText('已收到补充要求，当前操作完成后采用新方向。')).toBeVisible();
+  expect(screen.queryByText('设计 Agent')).toBeNull();
+});
+
+it('keeps earlier assistant replies with their original user message after guidance', async () => {
+  const run: AgentRun = { version: 1, id: 'history', libraryId: 'library', projectId: 'project', goal: 'First\nSecond', messages: [{ id: 'first-message', role: 'user', text: 'First', createdAt: '2026-12-04T00:00:00Z' }, { id: 'second-message', role: 'user', text: 'Second', createdAt: '2026-12-04T00:01:00Z' }], state: 'completed', planningComplete: true, revision: 1, steps: [{ id: 'first-reply', tool: 'discuss', messageId: 'first-message', params: {}, dependsOn: [], state: 'completed', attempt: 1, summary: 'First answer' }, { id: 'second-reply', tool: 'discuss', messageId: 'second-message', params: {}, dependsOn: [], state: 'completed', attempt: 1, summary: 'Second answer' }], artifacts: [], approvals: [], acceptance: { status: 'passed', checks: [] }, budget: { limits: { ...defaultAgentBudgetLimits }, used: { toolExecutions: 2, imageCalls: 0, reasoningCalls: 2, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null }, createdAt: '2026-12-04T00:00:00Z', updatedAt: '2026-12-04T00:01:00Z' };
+  render(<AgentTimeline {...props} tasks={[]} runs={[run]} />);
+  const first = screen.getByText('First', { exact: true }).closest('article')!;
+  const second = screen.getByText('Second', { exact: true }).closest('article')!;
+  expect(within(first).getByText('First answer')).toBeVisible();
+  expect(within(first).queryByText('Second answer')).toBeNull();
+  expect(within(second).getByText('Second answer')).toBeVisible();
+  expect(within(second).queryByText('First answer')).toBeNull();
+  await waitFor(() => expect(screen.queryByText('正在读取记住的要求…')).toBeNull());
 });

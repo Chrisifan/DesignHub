@@ -87,7 +87,8 @@ export type ExportProjectDesignInput = {
   archiveCopy?: boolean;
 };
 
-export type DesktopApi = {
+export type DesktopApi = import('./agent-contracts').AgentDesktopApi & {
+  inspectEnvironment?: import('../features/health/model').HealthApi;
   [key: string]: unknown;
   getAppUpdateStatus?: () => Promise<import('../features/updates/model').UpdateStatus | null>;
   checkAppUpdate?: () => Promise<import('../features/updates/model').UpdateStatus | null>;

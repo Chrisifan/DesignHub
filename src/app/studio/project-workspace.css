@@ -1,6 +1,6 @@
 /* OhMyGame-style docked conversation and canvas, adapted to DesignHub. */
 .project-canvas-surface { display: flex; flex-direction: column; gap: 0; background: var(--workbench-app); }
-.project-canvas-toolbar--top { position: relative; inset: auto; flex: 0 0 42px; height: 42px; width: 100%; padding: 0 8px 0 4px; justify-content: space-between; pointer-events: auto; }
+.project-canvas-toolbar--top { position: relative; inset: auto; flex: 0 0 var(--studio-titlebar-height, 42px); height: var(--studio-titlebar-height, 42px); width: 100%; padding: 0 8px 0 4px; justify-content: space-between; pointer-events: auto; }
 .project-canvas-toolbar__title { max-width: min(40vw, 420px); font-size: 13px; font-weight: 500; }
 .project-canvas-toolbar .project-canvas-menu { border: 0; background: transparent; box-shadow: none; backdrop-filter: none; padding: 0; }
 .workspace-layout-switch { display: flex; align-items: center; gap: 2px; }
@@ -20,7 +20,7 @@
 .project-image-pane__stage { position: relative; flex: 1; min-height: 0; overflow: hidden; background-color: var(--workbench-stage); background-image: radial-gradient(circle, var(--workbench-line) .8px, transparent 1px); background-size: 20px 20px; }
 .project-image-pane .project-canvas-stage { inset: 0; }
 .project-chat-resizer { left: clamp(300px, var(--chat-width, 380px), 48%); top: 0; bottom: 0; }
-.project-chat-timeline { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 18px 20px 24px; scroll-behavior: smooth; }
+.project-chat-timeline { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 18px 20px 24px; scroll-behavior: auto; }
 .project-chat-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 22vh 4px 24px; color: var(--workbench-muted); }
 .project-chat-empty h2 { color: var(--workbench-ink); font-size: 16px; font-weight: 500; margin: 0; }
 .project-chat-empty p { max-width: 30ch; font-size: 13px; line-height: 1.8; margin: 0; }
@@ -66,6 +66,14 @@
 .agent-turn-results { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 .agent-turn-inputs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .agent-turn-inputs img { width: 56px; height: 56px; border-radius: 6px; object-fit: cover; }
+.agent-tool-request-detail { margin-top: 6px; font-size: 12px; color: var(--workbench-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-tool-source { display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0; margin-top: 10px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; }
+button.agent-tool-source { cursor: pointer; }
+button.agent-tool-source:focus-visible { outline: 2px solid var(--workbench-ink); outline-offset: 4px; border-radius: 6px; }
+.agent-tool-source img { flex: 0 0 40px; width: 40px; height: 40px; border-radius: 6px; object-fit: cover; }
+.agent-tool-source > span { display: flex; flex: 1; flex-direction: column; min-width: 0; font-size: 12px; }
+.agent-tool-source > span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-tool-source small { color: var(--workbench-secondary); font-size: 10px; }
 .agent-output-preview { display: flex; flex-direction: column; width: 100%; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: var(--workbench-raised); color: var(--workbench-secondary); text-align: left; cursor: pointer; }
 .agent-output-preview[aria-pressed='true'] { outline: 2px solid var(--workbench-ink); outline-offset: 2px; }
 .agent-turn-results img { width: 100%; height: 140px; object-fit: contain; }

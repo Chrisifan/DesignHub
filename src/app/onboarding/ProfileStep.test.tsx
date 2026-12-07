@@ -10,7 +10,33 @@ const library = {
   openMode: 'writable' as const,
 };
 
-it('keeps continue disabled until nickname, avatar, and folder are present', async () => {
+it('allows continuing with a nickname and folder without uploading an avatar', async () => {
+  const onSubmit = vi.fn(async () => undefined);
+  render(
+    <ProfileStep
+      locale="zh-CN"
+      initialProfile={null}
+      onChooseProjectLibrary={async () => library}
+      onSubmit={onSubmit}
+    />,
+  );
+
+  const next = screen.getByRole('button', { name: '继续' });
+  expect(next).toBeDisabled();
+  fireEvent.change(screen.getByRole('textbox', { name: '昵称' }), { target: { value: ' Sifan ' } });
+  expect(next).toBeDisabled();
+  expect(screen.getByText('S', { selector: '.onboarding-avatar-placeholder' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '选择存储文件夹' }));
+  await waitFor(() => expect(next).toBeEnabled());
+
+  fireEvent.change(screen.getByRole('textbox', { name: '昵称' }), { target: { value: '   ' } });
+  expect(next).toBeDisabled();
+  fireEvent.change(screen.getByRole('textbox', { name: '昵称' }), { target: { value: ' Sifan ' } });
+  fireEvent.click(next);
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ displayName: 'Sifan', library }));
+});
+
+it('submits the uploaded avatar when one is selected', async () => {
   const onSubmit = vi.fn(async () => undefined);
   render(
     <ProfileStep

@@ -1,0 +1,684 @@
+import { expect, it, vi } from 'vitest';
+import { createAgentRunRuntime } from './run-runtime';
+import { isAgentRun, type AgentRun, type AgentRunTool } from './run-model';
+
+const input = { libraryId: 'library', projectId: 'project', goal: 'make a product poster' };
+const fixture = (tools: AgentRunTool[], extra: Partial<Parameters<typeof createAgentRunRuntime>[0]> = {}) => {
+  const saved: AgentRun[] = [];
+  const runtime = createAgentRunRuntime({ tools, persist: async (run) => { saved.push(structuredClone(run)); }, ...extra });
+  return { runtime, saved };
+};
+const resize: AgentRunTool = { name: 'resize', validate: () => true, execute: async ({ run, step }) => ({ artifacts: [{ id: `artifact-${step.id}`, projectId: run.projectId, kind: 'image', assetId: 'asset', title: 'resized' }], acceptance: { status: 'passed', checks: [] } }) };
+
+it('does not interrupt ordinary work after twelve tool operations', async () => {
+  const f = fixture([resize]);
+  const run = await f.runtime.submit({ ...input, steps: Array.from({ length: 18 }, (_, index) => ({ id: `step-${index}`, tool: 'resize', params: {} })) });
+  await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', budget: { used: { toolExecutions: 18 } }, approvals: [] });
+});
+
+it('keeps cumulative usage while giving each new user request its own automatic model and image allowance', async () => {
+  let sequence = 0;
+  const f = fixture([{ ...resize, budget: { imageCalls: 1 } }], { planner: async (run) => {
+    const id = run.messages!.at(-1)!.id;
+    return run.steps.some((step) => step.messageId === id) ? [] : [{ id: `image-${sequence++}`, tool: 'resize', params: {} }];
+  } });
+  const run = await f.runtime.submit({ ...input, budget: { imageCalls: 1, reasoningCalls: 2 } });
+  await f.runtime.flush();
+  for (let index = 0; index < 15; index++) { await f.runtime.sendMessage(run.id, `Another image ${index}`); await f.runtime.flush(); }
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', budget: { used: { toolExecutions: 16, imageCalls: 16, reasoningCalls: 32 } }, approvals: [] });
+  const snapshot = f.runtime.get(run.id)!;
+  const restored = fixture([{ ...resize, budget: { imageCalls: 1 } }], { initialRuns: [snapshot] });
+  expect(restored.runtime.get(run.id)?.budget).toEqual(snapshot.budget);
+  expect(isAgentRun(snapshot)).toBe(true);
+});
+
+it('expires legacy tool-count-only approval without silently starting paid work', async () => {
+  const f = fixture([resize]);
+  const run = await f.runtime.submit({ ...input, steps: [] }); await f.runtime.flush();
+  const legacy: AgentRun = { ...f.runtime.get(run.id)!, state: 'waiting-approval', pauseReason: 'AGENT_BUDGET_EXCEEDED', approvals: [{ id: 'old-limit', kind: 'budget', stepId: 'inspect', fingerprint: 'old', reason: 'AGENT_BUDGET_EXCEEDED', requestedLimits: { toolExecutions: 13 }, state: 'pending', createdAt: run.createdAt }], steps: [{ id: 'inspect', tool: 'resize', params: {}, dependsOn: [], state: 'pending', attempt: 0 }] };
+  const execute = vi.fn(resize.execute);
+  const next = fixture([{ ...resize, execute }], { initialRuns: [legacy] });
+  await next.runtime.flush();
+  expect(next.runtime.get(run.id)).toMatchObject({ state: 'paused', approvals: [{ state: 'expired' }] });
+  expect(execute).not.toHaveBeenCalled();
+  await next.runtime.sendMessage(run.id, 'Continue checking'); await next.runtime.flush();
+  expect(next.runtime.get(run.id)?.state).toBe('completed');
+});
+
+it('does not reset the current request allowance on reload or approval and requests relative usage', async () => {
+  let sequence = 0;
+  const tools = [{ ...resize, budget: { imageCalls: 1 } }];
+  const planner = async (run: AgentRun) => {
+    const current = run.steps.filter((step) => step.messageId === run.messages!.at(-1)!.id);
+    const count = run.messages!.length > 1 ? 2 : 1;
+    return current.length >= count ? [] : [{ id: `image-${sequence++}`, tool: 'resize', params: {} }];
+  };
+  const f = fixture(tools, { planner });
+  const run = await f.runtime.submit({ ...input, budget: { imageCalls: 1 } }); await f.runtime.flush();
+  await f.runtime.sendMessage(run.id, 'Make two more images'); await f.runtime.flush();
+  const before = f.runtime.get(run.id)!;
+  expect(before).toMatchObject({ state: 'waiting-approval', budget: { used: { imageCalls: 2 }, requestStart: { imageCalls: 1 } }, approvals: [{ requestedLimits: { imageCalls: 2 }, state: 'pending' }] });
+  const next = fixture(tools, { initialRuns: [before], planner });
+  await next.runtime.flush();
+  expect(next.runtime.get(run.id)?.budget).toEqual(before.budget);
+  const approval = next.runtime.get(run.id)!.approvals[0]!;
+  await next.runtime.approve(run.id, approval.id); await next.runtime.flush();
+  expect(next.runtime.get(run.id)).toMatchObject({ state: 'completed', budget: { used: { imageCalls: 3 }, requestStart: { imageCalls: 1 }, limits: { imageCalls: 2 } } });
+  expect(isAgentRun({ ...before, budget: { ...before.budget, requestStart: { ...before.budget.used, imageCalls: 99 } } })).toBe(false);
+});
+
+it('keeps unrelated budget and rights approvals when removing a legacy tool count', async () => {
+  const f = fixture([resize]);
+  const run = await f.runtime.submit({ ...input, steps: [] }); await f.runtime.flush();
+  const snapshot = f.runtime.get(run.id)!;
+  const next = fixture([resize], { initialRuns: [{ ...snapshot, state: 'waiting-approval', approvals: [
+    { id: 'mixed', stepId: 'inspect', kind: 'budget', fingerprint: 'mixed', state: 'pending', reason: 'AGENT_BUDGET_EXCEEDED', requestedLimits: { toolExecutions: 13, imageCalls: 9 }, createdAt: run.createdAt },
+    { id: 'rights', stepId: 'edit', kind: 'tool', fingerprint: 'rights', state: 'pending', reason: 'AGENT_WATERMARK_RIGHTS_REQUIRED', createdAt: run.createdAt },
+  ] }] });
+  await next.runtime.flush();
+  expect(next.runtime.get(run.id)).toMatchObject({ state: 'waiting-approval', approvals: [{ state: 'pending', requestedLimits: { imageCalls: 9 } }, { state: 'pending', reason: 'AGENT_WATERMARK_RIGHTS_REQUIRED' }] });
+  expect(next.runtime.get(run.id)?.approvals[0]?.requestedLimits?.toolExecutions).toBeUndefined();
+});
+
+it('finishes after the explicit final reply without another planner call repeating the conclusion', async () => {
+  const planner = vi.fn(async () => [{ id: 'answer', tool: 'discuss', params: { purpose: 'reply', message: 'Your poster is ready.' } }]);
+  const f = fixture([{ name: 'discuss', validate: () => true, execute: async ({ step }) => ({ summary: String(step.params.message), acceptance: { status: 'passed', checks: [] } }) }], { planner });
+  await f.runtime.submit(input); await f.runtime.flush();
+  expect(planner).toHaveBeenCalledTimes(1);
+  expect(f.runtime.list()[0]?.state).toBe('completed');
+});
+
+it('persists public planning progress before the plan finishes and ignores stale updates after guidance', async () => {
+  let publishOld!: (progress: string | Omit<import('./run-model').AgentRunProgress, 'messageId'>) => Promise<void>;
+  let finish!: () => void;
+  let calls = 0;
+  const f = fixture([], { planner: async (_run, _signal, publish) => {
+    if (calls++ === 0) {
+      publishOld = publish;
+      await publish('I will preserve the title and adjust the palette.');
+      await new Promise<void>((resolve) => { finish = resolve; });
+    } else await publish('I will use the new blue direction.');
+    return [];
+  } });
+  const run = await f.runtime.submit(input);
+  await vi.waitFor(() => expect(f.runtime.get(run.id)?.progress?.text).toContain('preserve the title'));
+  expect(f.runtime.get(run.id)?.state).toBe('running');
+  expect(f.saved.at(-1)?.progress?.messageId).toBe(run.messages?.[0]?.id);
+  await f.runtime.sendMessage(run.id, 'Change the direction to blue');
+  await vi.waitFor(() => expect(calls).toBe(2));
+  await publishOld('OBSOLETE PRIVATE TEXT');
+  finish();
+  await f.runtime.flush();
+  expect(f.runtime.get(run.id)?.progress?.text).toBe('I will use the new blue direction.');
+  expect(f.saved.some((saved) => saved.progress?.text.includes('OBSOLETE'))).toBe(false);
+  expect(isAgentRun(f.runtime.get(run.id))).toBe(true);
+  await f.runtime.shutdown();
+});
+
+it('saves reserved budget and stable call identity before executing each dependency', async () => {
+  const events: string[] = [];
+  const f = fixture([{ ...resize, execute: async ({ run, step }) => { events.push(`execute:${step.id}`); expect(run.budget.used.toolExecutions).toBeGreaterThan(0); expect(f.saved.at(-1)?.steps.find((entry) => entry.id === step.id)?.state).toBe('running'); return resize.execute({ run, step, signal: new AbortController().signal }); } }]);
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'first', tool: 'resize', params: {} }, { id: 'second', tool: 'resize', params: {}, dependsOn: ['first'] }] });
+  await f.runtime.flush();
+  const final = f.runtime.get(run.id)!;
+  expect(events).toEqual(['execute:first', 'execute:second']);
+  expect(final).toMatchObject({ state: 'completed', budget: { used: { toolExecutions: 2 } }, acceptance: { status: 'passed' } });
+  expect(final.artifacts).toHaveLength(2);
+  expect(new Set(final.steps.map((step) => step.callId)).size).toBe(2);
+});
+
+it('does not dispatch a paid step until the scoped budget increase is approved', async () => {
+  const execute = vi.fn(async () => ({}));
+  const f = fixture([{ name: 'draw', paid: true, budget: { imageCalls: 1 }, validate: () => true, execute }]);
+  const run = await f.runtime.submit({ ...input, budget: { imageCalls: 1 }, steps: [{ id: 'one', tool: 'draw', params: {} }, { id: 'two', tool: 'draw', params: {} }] });
+  await f.runtime.flush();
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(f.runtime.get(run.id)?.state).toBe('waiting-approval');
+  const approval = f.runtime.get(run.id)!.approvals.find((entry) => entry.state === 'pending')!;
+  await f.runtime.approve(run.id, approval.id);
+  await f.runtime.flush();
+  expect(execute).toHaveBeenCalledTimes(2);
+  expect(f.runtime.get(run.id)?.budget.used.imageCalls).toBe(2);
+  await expect(f.runtime.approve(run.id, approval.id)).rejects.toThrow('APPROVAL_NOT_PENDING');
+});
+
+it('continues independent steps but blocks dependants of an unaccepted artifact', async () => {
+  const f = fixture([{ ...resize, name: 'bad', execute: async () => ({ acceptance: { status: 'failed', checks: [{ id: 'text', status: 'failed', description: 'missing text' }] } }) }, resize]);
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'bad', tool: 'bad', params: {} }, { id: 'dependent', tool: 'resize', params: {}, dependsOn: ['bad'] }, { id: 'independent', tool: 'resize', params: {} }] });
+  await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'partial', steps: [{ state: 'completed' }, { state: 'blocked' }, { state: 'completed' }] });
+});
+
+it('recovers interrupted paid work as paused and requires explicit retry authorization', async () => {
+  const f = fixture([resize]);
+  const original = await f.runtime.submit({ ...input, steps: [] });
+  await f.runtime.flush();
+  const interrupted: AgentRun = { ...f.runtime.get(original.id)!, state: 'running', steps: [{ id: 'draw', tool: 'draw', params: {}, dependsOn: [], state: 'running', callId: 'original-call', attempt: 1, paid: true }] };
+  const execute = vi.fn(async () => ({}));
+  const recovered = fixture([{ name: 'draw', paid: true, validate: () => true, execute }], { initialRuns: [interrupted] });
+  await recovered.runtime.flush();
+  expect(recovered.runtime.get(original.id)).toMatchObject({ state: 'paused', steps: [{ state: 'unknown', callId: 'original-call' }] });
+  await recovered.runtime.resume(original.id);
+  await recovered.runtime.flush();
+  expect(execute).not.toHaveBeenCalled();
+  const approval = recovered.runtime.get(original.id)!.approvals.find((entry) => entry.kind === 'retry-unknown')!;
+  await recovered.runtime.approve(original.id, approval.id);
+  await recovered.runtime.flush();
+  expect(execute).toHaveBeenCalledOnce();
+  expect(recovered.runtime.get(original.id)?.steps[0]?.callId).not.toBe('original-call');
+});
+
+it('rejects malformed plans, duplicate steps, cross-project artifacts and concurrent goals', async () => {
+  let release!: () => void;
+  const f = fixture([{ ...resize, execute: async () => { await new Promise<void>((resolve) => { release = resolve; }); return { artifacts: [{ id: 'other', projectId: 'other', kind: 'image', title: 'bad' }] }; } }]);
+  await expect(f.runtime.submit({ ...input, steps: [{ id: 'a', tool: 'unknown', params: {} }] })).rejects.toThrow('AGENT_TOOL_UNAVAILABLE');
+  await expect(f.runtime.submit({ ...input, steps: [{ id: 'a', tool: 'resize', params: {} }, { id: 'a', tool: 'resize', params: {} }] })).rejects.toThrow('AGENT_PLAN_INVALID');
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'a', tool: 'resize', params: {} }] });
+  await vi.waitFor(() => expect(release).toBeDefined());
+  await expect(f.runtime.submit({ ...input, steps: [] })).rejects.toThrow('AGENT_PROJECT_BUSY');
+  release();
+  await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'failed', steps: [{ errorCode: 'AGENT_ARTIFACT_SCOPE_INVALID' }] });
+});
+
+it('pauses and drains before shutdown, ignores late results and refuses new submissions', async () => {
+  let release!: () => void;
+  const f = fixture([{ ...resize, execute: async () => { await new Promise<void>((resolve) => { release = resolve; }); return { summary: 'late' }; } }]);
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'a', tool: 'resize', params: {} }] });
+  await vi.waitFor(() => expect(release).toBeDefined());
+  const closing = f.runtime.shutdown();
+  release();
+  await closing;
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'paused', steps: [{ state: 'pending' }] });
+  expect(f.runtime.get(run.id)?.steps[0]?.summary).toBeUndefined();
+  await expect(f.runtime.submit({ ...input, steps: [] })).rejects.toThrow('AGENT_RUNTIME_CLOSED');
+});
+
+it('bounds repeated planning and counts reasoning requests before invoking the planner', async () => {
+  let count = 0;
+  const f = fixture([resize], { planner: async (run) => { expect(run.budget.used.reasoningCalls).toBeGreaterThan(0); count++; return [{ id: `step-${count}`, tool: 'resize', params: {} }]; } });
+  const run = await f.runtime.submit({ ...input, budget: { reasoningCalls: 2 } });
+  await f.runtime.flush();
+  expect(count).toBe(2);
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'waiting-approval', budget: { used: { reasoningCalls: 2, toolExecutions: 2 } } });
+});
+
+it('does not dispatch when reservation persistence fails and resumes only the unstarted operation', async () => {
+  const execute = vi.fn(async () => ({ acceptance: { status: 'passed' as const, checks: [] } }));
+  let rejected = false;
+  const f = fixture([{ name: 'draw', paid: true, budget: { imageCalls: 1 }, validate: () => true, execute }], { persist: async (run) => { if (!rejected && run.steps[0]?.state === 'running') { rejected = true; throw new Error('DISK_FULL'); } } });
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'draw', tool: 'draw', params: {} }] });
+  await f.runtime.flush();
+  expect(execute).not.toHaveBeenCalled();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'paused', steps: [{ state: 'pending' }], budget: { used: { imageCalls: 0, toolExecutions: 0 } } });
+  await f.runtime.resume(run.id);
+  await f.runtime.flush();
+  expect(execute).toHaveBeenCalledOnce();
+  expect(f.runtime.get(run.id)?.state).toBe('completed');
+});
+
+it('retries a known failed step explicitly without repeating completed steps', async () => {
+  let fail = true;
+  const f = fixture([{ ...resize, name: 'flaky', execute: async (context) => { if (fail) { fail = false; throw new Error('LOCAL_FAILED'); } return resize.execute(context); } }, resize]);
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'done', tool: 'resize', params: {} }, { id: 'failed', tool: 'flaky', params: {}, dependsOn: ['done'] }, { id: 'after', tool: 'resize', params: {}, dependsOn: ['failed'] }] });
+  await f.runtime.flush();
+  expect(f.runtime.get(run.id)?.state).toBe('partial');
+  await f.runtime.resume(run.id);
+  await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', steps: [{ attempt: 1 }, { attempt: 2 }, { attempt: 1 }] });
+});
+
+it('drains an uncooperative tool on pause and never accepts its late artifact', async () => {
+  let release!: () => void;
+  const f = fixture([{ ...resize, execute: async (context) => { await new Promise<void>((resolve) => { release = resolve; }); return resize.execute(context); } }]);
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'first', tool: 'resize', params: {} }] });
+  await vi.waitFor(() => expect(release).toBeDefined());
+  await f.runtime.pause(run.id);
+  release();
+  await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'paused', artifacts: [], steps: [{ state: 'pending' }] });
+});
+
+it('does not treat an ambiguous paid handler failure as a safely repeatable request', async () => {
+  const execute = vi.fn(async () => { throw new Error('NETWORK_LOST'); });
+  const f = fixture([{ name: 'draw', paid: true, validate: () => true, execute }]);
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'draw', tool: 'draw', params: {} }] });
+  await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'waiting-approval', steps: [{ state: 'unknown' }] });
+  await f.runtime.resume(run.id);
+  await f.runtime.flush();
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it('allows explicit inspection of unaccepted output while blocking its export', async () => {
+  const f = fixture([{ ...resize, name: 'produce', execute: async () => ({ acceptance: { status: 'unverified', checks: [] } }) }, { ...resize, name: 'inspect', requiresAcceptedDependencies: false }, { ...resize, name: 'export' }]);
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'produce', tool: 'produce', params: {} }, { id: 'inspect', tool: 'inspect', params: {}, dependsOn: ['produce'] }, { id: 'export', tool: 'export', params: {}, dependsOn: ['produce'] }] });
+  await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'partial', steps: [{ state: 'completed' }, { state: 'completed' }, { state: 'blocked' }] });
+});
+
+it('persists immutable child-task links before the handler waits for the result', async () => {
+  let linked = false;
+  const f = fixture([{ ...resize, execute: async ({ run, step, updateStep }) => {
+    await updateStep!({ taskIds: ['task-child'], summary: 'child started' });
+    linked = f.saved.some((entry) => entry.steps.find((item) => item.id === step.id)?.taskIds?.[0] === 'task-child');
+    await expect(updateStep!({ taskIds: ['different-task'] })).rejects.toThrow('AGENT_TASK_LINK_IMMUTABLE');
+    return resize.execute({ run, step, signal: new AbortController().signal });
+  } }]);
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'child', tool: 'resize', params: {} }] });
+  await f.runtime.flush();
+  expect(linked).toBe(true);
+  expect(f.runtime.get(run.id)?.steps[0]).toMatchObject({ taskIds: ['task-child'], summary: 'child started' });
+});
+
+it('accepts reviewed input only for the waiting step and revalidates its parameters', async () => {
+  const f = fixture([{ name: 'mask', validate: (params) => params.mask === undefined || params.mask === 'valid-mask', execute: async ({ step }) => step.params.mask ? { acceptance: { status: 'passed', checks: [] } } : { waitingInput: 'Select a mask' } }]);
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'mask', tool: 'mask', params: {} }] });
+  await f.runtime.flush();
+  expect(f.runtime.get(run.id)?.state).toBe('waiting-input');
+  await expect(f.runtime.provideInput(run.id, 'mask', { mask: 'invalid-mask' })).rejects.toThrow('AGENT_TOOL_PARAMS_INVALID');
+  await f.runtime.provideInput(run.id, 'mask', { mask: 'valid-mask' });
+  await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', revision: 1, steps: [{ params: { mask: 'valid-mask' }, attempt: 2 }] });
+  await expect(f.runtime.provideInput(run.id, 'mask', {})).rejects.toThrow('AGENT_STEP_INPUT_NOT_ALLOWED');
+});
+
+it('allows the planner to recover a failed batch within the reasoning budget', async () => {
+  let plans = 0;
+  const f = fixture([{ name: 'fail', validate: () => true, execute: async () => { throw new Error('LOCAL_FAILED'); } }, resize], { planner: async () => { plans++; return plans === 1 ? [{ id: 'failed', tool: 'fail', params: {} }] : plans === 2 ? [{ id: 'replacement', tool: 'resize', params: {} }] : []; } });
+  const run = await f.runtime.submit(input);
+  await f.runtime.flush();
+  expect(plans).toBe(3);
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'partial', steps: [{ state: 'failed' }, { state: 'completed' }], budget: { used: { reasoningCalls: 3 } } });
+});
+
+it('rejects cyclic persisted plans and duplicate approval records', async () => {
+  const f = fixture([]);
+  const run = await f.runtime.submit({ ...input, steps: [] });
+  await f.runtime.flush();
+  const completed = f.runtime.get(run.id)!;
+  expect(isAgentRun({ ...completed, steps: [{ id: 'one', tool: 'resize', params: {}, dependsOn: ['two'], state: 'pending', attempt: 0 }, { id: 'two', tool: 'resize', params: {}, dependsOn: ['one'], state: 'pending', attempt: 0 }] })).toBe(false);
+  const approval = { id: 'same', kind: 'tool', stepId: 'one', fingerprint: '{}', reason: 'confirm', state: 'pending', createdAt: completed.createdAt };
+  expect(isAgentRun({ ...completed, approvals: [approval, approval] })).toBe(false);
+});
+
+it('reports an unresolved final persistence failure from flush', async () => {
+  let fail = false;
+  const f = fixture([{ ...resize, execute: async (context) => { fail = true; return resize.execute(context); } }], { persist: async () => { if (fail) throw new Error('DISK_FULL'); } });
+  await f.runtime.submit({ ...input, steps: [{ id: 'save', tool: 'resize', params: {} }] });
+  await expect(f.runtime.flush()).rejects.toThrow('DISK_FULL');
+});
+
+it('reserves nested model work durably and pauses before an over-budget nested request', async () => {
+  let calls = 0;
+  const f = fixture([{ name: 'inspect', validate: () => true, execute: async ({ run, reserve, updateStep, step }) => {
+    if (!step.taskIds?.length) {
+      await reserve!({ reasoningCalls: 1 });
+      expect(f.saved.at(-1)?.budget.used.reasoningCalls).toBe(1);
+      calls++;
+      await updateStep!({ taskIds: ['first-check'] });
+    }
+    await reserve!({ reasoningCalls: 1 }); calls++;
+    return { acceptance: { status: 'passed', checks: [] }, summary: run.goal };
+  } }]);
+  const run = await f.runtime.submit({ ...input, budget: { reasoningCalls: 1 }, steps: [{ id: 'inspect', tool: 'inspect', params: {} }] });
+  await f.runtime.flush();
+  expect(calls).toBe(1);
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'waiting-approval', steps: [{ state: 'pending', taskIds: ['first-check'] }] });
+  await f.runtime.approve(run.id, f.runtime.get(run.id)!.approvals[0]!.id);
+  await f.runtime.flush();
+  expect(calls).toBe(2);
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', budget: { used: { reasoningCalls: 2 } } });
+});
+
+it('enforces the per-image correction cap across newly planned correction steps', async () => {
+  const f = fixture([resize]);
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'correction-one', tool: 'resize', params: {}, correctionOf: 'original-image' }, { id: 'correction-two', tool: 'resize', params: {}, correctionOf: 'original-image' }] });
+  await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'waiting-approval', corrections: { 'original-image': 1 }, steps: [{ state: 'completed' }, { state: 'pending' }] });
+  const approval = f.runtime.get(run.id)!.approvals[0]!;
+  expect(approval.requestedLimits).toEqual({ correctionsPerImage: 2 });
+  await f.runtime.approve(run.id, approval.id);
+  await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', corrections: { 'original-image': 2 } });
+});
+
+it('resumes a known recoverable paid child without requesting permission to resend', async () => {
+  const f = fixture([]);
+  const run = await f.runtime.submit({ ...input, steps: [] }); await f.runtime.flush();
+  const stored = { ...f.runtime.get(run.id)!, state: 'running' as const, steps: [{ id: 'child', tool: 'draw', params: {}, dependsOn: [], state: 'running' as const, attempt: 1, paid: true, taskIds: ['saved-child'] }] };
+  const next = fixture([{ name: 'draw', paid: true, validate: () => true, execute: async () => ({ acceptance: { status: 'passed', checks: [] } }) }], { initialRuns: [stored], canRecoverPaidStep: (step) => step.taskIds?.[0] === 'saved-child' });
+  await next.runtime.resume(run.id); await next.runtime.flush();
+  expect(next.runtime.get(run.id)).toMatchObject({ state: 'completed', approvals: [] });
+});
+
+it('records explicit acceptance of an imperfect inspection and unblocks its export', async () => {
+  const f = fixture([{ name: 'inspect-image', validate: () => true, execute: async () => ({ acceptance: { status: 'failed', checks: [{ id: 'color', description: 'wrong color', status: 'failed' }] } }) }, resize]);
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'check', tool: 'inspect-image', params: {} }, { id: 'export', tool: 'resize', params: {}, dependsOn: ['check'] }] });
+  await f.runtime.flush();
+  await f.runtime.acceptStep(run.id, 'check');
+  await f.runtime.resume(run.id); await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', steps: [{ acceptance: { checks: [{ method: 'user-acceptance', status: 'passed', description: expect.stringContaining('wrong color') }] } }, { state: 'completed' }] });
+  await expect(f.runtime.acceptStep(run.id, 'export')).rejects.toThrow('AGENT_ACCEPTANCE_NOT_ALLOWED');
+});
+
+it('expires pending approvals when stopped and refuses to restart from an old approval', async () => {
+  const execute = vi.fn(async () => ({ acceptance: { status: 'passed' as const, checks: [] } }));
+  const f = fixture([{ name: 'paid', paid: true, approval: 'RIGHTS_REQUIRED', validate: () => true, execute }]);
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'paid', tool: 'paid', params: {} }] });
+  await f.runtime.flush();
+  const approval = f.runtime.get(run.id)!.approvals[0]!;
+  await f.runtime.stop(run.id);
+  await expect(f.runtime.approve(run.id, approval.id)).rejects.toThrow('APPROVAL_NOT_PENDING');
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'stopped', approvals: [{ state: 'expired' }] });
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it('views interrupted runs in a read-only library without persistence during restore or shutdown', async () => {
+  const f = fixture([]); const run = await f.runtime.submit({ ...input, steps: [] }); await f.runtime.flush();
+  const persist = vi.fn(async () => { throw new Error('WORKSPACE_NOT_WRITABLE'); });
+  const readonly = createAgentRunRuntime({ initialRuns: [{ ...f.runtime.get(run.id)!, state: 'running' }], tools: [], persist, readOnly: true });
+  expect(readonly.get(run.id)?.state).toBe('paused');
+  await expect(readonly.resume(run.id)).rejects.toThrow('WORKSPACE_NOT_WRITABLE');
+  await readonly.shutdown();
+  expect(persist).not.toHaveBeenCalled();
+});
+
+it('keeps pending approvals actionable after normal shutdown and reopen', async () => {
+  const tool = { name: 'approve', approval: 'RIGHTS_REQUIRED', validate: () => true, execute: async () => ({ acceptance: { status: 'passed' as const, checks: [] } }) };
+  const f = fixture([tool]); const run = await f.runtime.submit({ ...input, steps: [{ id: 'rights', tool: 'approve', params: {} }] });
+  await f.runtime.flush(); await f.runtime.shutdown();
+  const restored = fixture([tool], { initialRuns: f.runtime.list() });
+  const saved = restored.runtime.get(run.id)!;
+  expect(saved.state).toBe('waiting-approval');
+  await restored.runtime.approve(run.id, saved.approvals[0]!.id); await restored.runtime.flush();
+  expect(restored.runtime.get(run.id)?.state).toBe('completed');
+});
+
+it.each(['stop', 'pause'] as const)('preserves a user %s while the planner is waiting', async (action) => {
+  const planner = vi.fn(async () => new Promise<never>(() => {}));
+  const f = fixture([], { planner });
+  const run = await f.runtime.submit(input);
+  await vi.waitFor(() => expect(planner).toHaveBeenCalledOnce());
+  await f.runtime[action](run.id);
+  const state = action === 'stop' ? 'stopped' : 'paused';
+  expect(f.saved.at(-1)).toMatchObject({ state, pauseReason: action === 'stop' ? 'AGENT_STOPPED' : 'AGENT_PAUSED' });
+  if (action === 'stop') await expect(f.runtime.submit({ ...input, steps: [] })).resolves.toBeDefined();
+  await f.runtime.shutdown();
+});
+
+it('can approve after a crash at the first durable nested budget request', async () => {
+  const charged = vi.fn();
+  const tool: AgentRunTool = { name: 'draw', paid: true, validate: () => true, execute: async ({ reserve }) => {
+    await reserve!({ imageCalls: 1 });
+    charged();
+    return { acceptance: { status: 'passed', checks: [] } };
+  } };
+  const f = fixture([tool]);
+  const run = await f.runtime.submit({ ...input, budget: { imageCalls: 0 }, steps: [{ id: 'image', tool: 'draw', params: {} }] });
+  await f.runtime.flush();
+  const boundary = f.saved.find((snapshot) => snapshot.state === 'waiting-approval')!;
+  expect(boundary.steps[0]?.state).toBe('pending');
+  // Older libraries could persist the same pre-dispatch approval while the step still said running.
+  for (const state of ['pending', 'running'] as const) {
+    const recovery = fixture([tool], { initialRuns: [{ ...boundary, steps: boundary.steps.map((step) => ({ ...step, state })) }] });
+    await recovery.runtime.approve(run.id, boundary.approvals[0]!.id);
+    await recovery.runtime.flush();
+    expect(recovery.runtime.get(run.id)).toMatchObject({ state: 'completed', budget: { used: { imageCalls: 1 } } });
+  }
+  expect(charged).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the independent tool approval actionable after accepting an inspection', async () => {
+  const tools: AgentRunTool[] = [
+    { name: 'inspect-image', validate: () => true, execute: async () => ({ acceptance: { status: 'failed', checks: [] } }) },
+    { ...resize, approval: 'RIGHTS_REQUIRED' },
+  ];
+  const f = fixture(tools);
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'check', tool: 'inspect-image', params: {} }, { id: 'draw', tool: 'resize', params: {} }] });
+  await f.runtime.flush();
+  const approval = f.runtime.get(run.id)!.approvals[0]!;
+  await f.runtime.acceptStep(run.id, 'check');
+  expect(f.saved.filter((snapshot) => snapshot.approvals.some((entry) => entry.state === 'pending')).every((snapshot) => snapshot.state === 'waiting-approval')).toBe(true);
+  const reopened = fixture(tools, { initialRuns: f.runtime.list() });
+  await reopened.runtime.approve(run.id, approval.id);
+  await reopened.runtime.flush();
+  expect(reopened.runtime.get(run.id)?.state).toBe('completed');
+});
+
+it('protects the active project owner from controls targeting a previous run', async () => {
+  const f = fixture([{ ...resize, name: 'inspect-image', execute: async () => ({ acceptance: { status: 'unverified', checks: [] } }) }, { ...resize, approval: 'RIGHTS_REQUIRED' }]);
+  const older = await f.runtime.submit({ ...input, steps: [{ id: 'check', tool: 'inspect-image', params: {} }] });
+  await f.runtime.flush();
+  const active = await f.runtime.submit({ ...input, steps: [{ id: 'draw', tool: 'resize', params: {} }] });
+  await f.runtime.flush();
+  for (const act of [
+    () => f.runtime.updateGoal(older.id, 'new goal'),
+    () => f.runtime.resume(older.id),
+    () => f.runtime.provideInput(older.id, 'check', {}),
+    () => f.runtime.acceptStep(older.id, 'check'),
+  ]) await expect(act()).rejects.toThrow('AGENT_PROJECT_BUSY');
+  expect(f.runtime.get(older.id)).toMatchObject({ state: 'partial', goal: input.goal });
+  expect(f.runtime.get(active.id)?.state).toBe('waiting-approval');
+});
+
+// Conversation runtime acceptance: durable bounded history; steering interrupts planning only;
+// dispatched paid work settles once before replanning; restart/unknown approval fences survive.
+it('records initial conversation and validates optional backward-compatible history', async () => {
+  const f = fixture([]);
+  const run = await f.runtime.submit({ ...input, steps: [], contextAssetIds: ['reference'] });
+  await f.runtime.flush();
+  expect(run.messages).toEqual([{ id: expect.any(String), role: 'user', text: input.goal, createdAt: run.createdAt, assetIds: ['reference'] }]);
+  expect(run.contextAssetIds).toEqual(['reference']);
+  expect(isAgentRun(run)).toBe(true);
+  expect(isAgentRun({ ...run, messages: undefined, pendingGuidance: undefined, contextAssetIds: undefined })).toBe(true);
+  expect(isAgentRun({ ...run, messages: [{ ...run.messages![0], role: 'assistant' }] })).toBe(false);
+  expect(isAgentRun({ ...run, messages: [run.messages![0], run.messages![0]] })).toBe(false);
+  expect(isAgentRun({ ...run, pendingGuidance: 'yes' })).toBe(false);
+  expect(isAgentRun({ ...run, contextAssetIds: ['../other'] })).toBe(false);
+});
+
+it('retains a dispatched paid result once and replans before any old unfinished step', async () => {
+  let release!: () => void;
+  let toolSignal!: AbortSignal;
+  const executed: string[] = [];
+  const f = fixture([{ ...resize, paid: true, budget: { imageCalls: 1 }, execute: async (context) => {
+    executed.push(context.step.id); toolSignal = context.signal;
+    if (context.step.id === 'paid') await new Promise<void>((resolve) => { release = resolve; });
+    return resize.execute(context);
+  } }], { planner: async (run) => run.steps.some((step) => step.id === 'replacement') ? [] : [{ id: 'replacement', tool: 'resize', params: {} }] });
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'paid', tool: 'resize', params: {} }, { id: 'stale', tool: 'resize', params: {} }] });
+  await vi.waitFor(() => expect(release).toBeDefined());
+  const steered = await f.runtime.sendMessage(run.id, 'Use a blue background', ['reference']);
+  expect(steered.pendingGuidance).toBe(true);
+  expect(f.saved.at(-1)?.pendingGuidance).toBe(true);
+  expect(toolSignal.aborted).toBe(false);
+  release(); await f.runtime.flush();
+  expect(executed).toEqual(['paid', 'replacement']);
+  expect(f.runtime.get(run.id)).toMatchObject({ revision: 1, pendingGuidance: false, contextAssetIds: ['reference'], budget: { used: { imageCalls: 2 } }, steps: [{ id: 'paid', state: 'completed', attempt: 1 }, { id: 'replacement', state: 'completed' }] });
+  expect(f.runtime.get(run.id)?.artifacts).toHaveLength(2);
+});
+
+it('interrupts an uncooperative planner and discards its late plan after multiple messages', async () => {
+  let release!: (plan: Array<{ id: string; tool: string; params: Record<string, unknown> }>) => void;
+  let originalSignal!: AbortSignal;
+  let plans = 0;
+  const executed: string[] = [];
+  const f = fixture([{ ...resize, execute: async (context) => { executed.push(context.step.id); return resize.execute(context); } }], { planner: async (run, signal) => {
+    plans++;
+    if (plans === 1) { originalSignal = signal; return new Promise((resolve) => { release = resolve; }); }
+    if (!run.steps.length) return [{ id: 'current', tool: 'resize', params: {} }];
+    return [];
+  } });
+  const run = await f.runtime.submit(input);
+  await vi.waitFor(() => expect(release).toBeDefined());
+  await Promise.all([f.runtime.sendMessage(run.id, 'Blue background', ['blue']), f.runtime.sendMessage(run.id, 'Large title', ['blue', 'title'])]);
+  await f.runtime.flush();
+  expect(originalSignal.aborted).toBe(true);
+  release([{ id: 'stale', tool: 'resize', params: {} }]);
+  await Promise.resolve();
+  expect(executed).toEqual(['current']);
+  const final = f.runtime.get(run.id)!;
+  expect(final.messages?.map((message) => message.text)).toEqual([input.goal, 'Blue background', 'Large title']);
+  expect(final.goal).toContain('Blue background'); expect(final.goal).toContain('Large title');
+  expect(final.contextAssetIds).toEqual(['blue', 'title']);
+  const reopened = fixture([resize], { initialRuns: f.runtime.list() });
+  expect(reopened.runtime.get(run.id)?.messages).toEqual(final.messages);
+});
+
+it('retains pending guidance and paid reservation across restart until explicit resume and unknown retry', async () => {
+  const f = fixture([]); const run = await f.runtime.submit({ ...input, steps: [] }); await f.runtime.flush();
+  const stored: AgentRun = { ...f.runtime.get(run.id)!, state: 'running', pendingGuidance: true, goal: `${input.goal}\n\nUse blue`, messages: [...run.messages!, { id: 'guidance', role: 'user', text: 'Use blue', createdAt: run.createdAt }], budget: { ...run.budget, used: { ...run.budget.used, imageCalls: 1, toolExecutions: 1 } }, steps: [{ id: 'paid', tool: 'resize', params: {}, dependsOn: [], paid: true, state: 'running', attempt: 1, callId: 'reserved-call' }, { id: 'stale', tool: 'resize', params: {}, dependsOn: [], state: 'pending', attempt: 0 }] };
+  const next = fixture([resize], { initialRuns: [stored], planner: async () => [] });
+  await next.runtime.flush();
+  expect(next.runtime.get(run.id)).toMatchObject({ state: 'paused', pendingGuidance: true, budget: { used: { imageCalls: 1 } } });
+  await next.runtime.resume(run.id); await next.runtime.flush();
+  const resumed = next.runtime.get(run.id)!;
+  expect(resumed).toMatchObject({ state: 'waiting-approval', revision: 1, pendingGuidance: false, steps: [{ id: 'paid', state: 'unknown', callId: 'reserved-call' }], budget: { used: { imageCalls: 1 } } });
+  expect(resumed.approvals.at(-1)).toMatchObject({ kind: 'retry-unknown', state: 'pending' });
+});
+
+it('continues a completed conversation and expires stale approval when guidance replaces waiting work', async () => {
+  const f = fixture([{ ...resize, approval: 'RIGHTS_REQUIRED' }], { planner: async () => [] });
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'old', tool: 'resize', params: {} }] }); await f.runtime.flush();
+  const approval = f.runtime.get(run.id)!.approvals[0]!;
+  await f.runtime.sendMessage(run.id, 'Use a different direction'); await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', revision: 1, steps: [], approvals: [{ state: 'expired' }] });
+  await expect(f.runtime.approve(run.id, approval.id)).rejects.toThrow('APPROVAL_NOT_PENDING');
+  await f.runtime.sendMessage(run.id, 'One more change'); await f.runtime.flush();
+  expect(f.runtime.get(run.id)?.messages).toHaveLength(3);
+});
+
+it('rejects stopped, read-only, busy, malformed and oversized messages without appending history', async () => {
+  const f = fixture([]);
+  const old = await f.runtime.submit({ ...input, steps: [] }); await f.runtime.flush();
+  const active = await f.runtime.submit({ ...input, projectId: 'other', steps: [] }); await f.runtime.flush();
+  await expect(f.runtime.sendMessage(old.id, '')).rejects.toThrow('AGENT_RUN_INPUT_INVALID');
+  await expect(f.runtime.sendMessage(old.id, 'x'.repeat(12_000))).rejects.toThrow('AGENT_RUN_INPUT_INVALID');
+  await expect(f.runtime.sendMessage(old.id, 'change', ['../asset'])).rejects.toThrow('AGENT_RUN_INPUT_INVALID');
+  const readonly = fixture([], { readOnly: true, initialRuns: f.runtime.list() });
+  await expect(readonly.runtime.sendMessage(old.id, 'change')).rejects.toThrow('WORKSPACE_NOT_WRITABLE');
+  const stopped = fixture([], { initialRuns: [{ ...f.runtime.get(active.id)!, state: 'stopped' }] });
+  await expect(stopped.runtime.sendMessage(active.id, 'change')).rejects.toThrow('AGENT_RUN_NOT_RESUMABLE');
+  const busy = fixture([], { initialRuns: [f.runtime.get(old.id)!, { ...f.runtime.get(active.id)!, projectId: input.projectId, state: 'paused' }] });
+  await expect(busy.runtime.sendMessage(old.id, 'change')).rejects.toThrow('AGENT_PROJECT_BUSY');
+  expect(f.runtime.get(old.id)?.messages).toHaveLength(1);
+});
+
+it('replaces an unstarted old tool when guidance arrives during its reservation save', async () => {
+  let release!: () => void;
+  let reserved = false;
+  const executed: string[] = [];
+  const f = fixture([{ ...resize, paid: true, budget: { imageCalls: 1 }, execute: async (context) => { executed.push(context.step.id); return resize.execute(context); } }], {
+    persist: async (run) => {
+      if (!reserved && run.steps[0]?.state === 'running') { reserved = true; await new Promise<void>((resolve) => { release = resolve; }); }
+    },
+    planner: async () => [],
+  });
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'stale', tool: 'resize', params: {} }] });
+  await vi.waitFor(() => expect(release).toBeDefined());
+  const sending = f.runtime.sendMessage(run.id, 'New direction');
+  await vi.waitFor(() => expect(f.runtime.get(run.id)?.pendingGuidance).toBe(true));
+  release(); await sending; await f.runtime.flush();
+  expect(executed).toEqual([]);
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', steps: [], budget: { used: { imageCalls: 0, toolExecutions: 0 } } });
+});
+
+it('persists continuation as recoverable work before a terminal run starts again', async () => {
+  const snapshots: AgentRun[] = [];
+  const f = fixture([], { persist: async (run) => { snapshots.push(run); }, planner: async () => [] });
+  const run = await f.runtime.submit({ ...input, steps: [] }); await f.runtime.flush();
+  await f.runtime.sendMessage(run.id, 'Continue'); await f.runtime.flush();
+  const boundary = snapshots.find((snapshot) => snapshot.pendingGuidance)!;
+  expect(boundary.state).toBe('running');
+  const reopened = fixture([], { initialRuns: [boundary], planner: async () => [] });
+  await reopened.runtime.flush();
+  expect(reopened.runtime.get(run.id)).toMatchObject({ state: 'paused', pendingGuidance: true });
+  await reopened.runtime.resume(run.id); await reopened.runtime.flush();
+  expect(reopened.runtime.get(run.id)?.state).toBe('completed');
+});
+
+it('persists generation preferences and merges later explicit defaults for planning', async () => {
+  const f = fixture([], { planner: async () => [] });
+  const run = await f.runtime.submit({ ...input, preferences: { imageCount: 2, generationRatio: '1:1' } }); await f.runtime.flush();
+  await f.runtime.sendMessage(run.id, 'Landscape version', undefined, { generationRatio: '16:9' }); await f.runtime.flush();
+  expect(f.runtime.get(run.id)?.preferences).toEqual({ imageCount: 2, generationRatio: '16:9' });
+  expect(isAgentRun({ ...f.runtime.get(run.id), preferences: { imageCount: -1 } })).toBe(false);
+});
+
+it('preserves stop while an accepted conversation message is being saved', async () => {
+  const snapshots: AgentRun[] = [];
+  let release!: () => void;
+  let blocked = false;
+  const f = fixture([], { planner: async () => [], persist: async (snapshot) => {
+    snapshots.push(snapshot);
+    if (snapshot.pendingGuidance && !blocked) { blocked = true; await new Promise<void>((resolve) => { release = resolve; }); }
+  } });
+  const run = await f.runtime.submit({ ...input, steps: [] }); await f.runtime.flush();
+  const sending = f.runtime.sendMessage(run.id, 'New direction');
+  await vi.waitFor(() => expect(release).toBeDefined());
+  const stopping = f.runtime.stop(run.id);
+  release(); await Promise.all([sending, stopping]); await f.runtime.flush();
+  expect(f.runtime.get(run.id)?.state).toBe('stopped');
+  expect(snapshots.at(-1)?.state).toBe('stopped');
+});
+
+it('does not roll back a paid result completed while guidance persistence fails', async () => {
+  let releaseTool!: () => void;
+  let rejectWrite!: () => void;
+  let fail = true;
+  const f = fixture([{ ...resize, paid: true, execute: async (context) => { await new Promise<void>((resolve) => { releaseTool = resolve; }); return resize.execute(context); } }], { persist: async (snapshot) => {
+    if (snapshot.pendingGuidance && fail) { fail = false; await new Promise<void>((_resolve, reject) => { const failWrite = () => reject(new Error('DISK_FULL')); rejectWrite = failWrite; }); }
+  } });
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'paid', tool: 'resize', params: {} }] });
+  await vi.waitFor(() => expect(releaseTool).toBeDefined());
+  const sending = f.runtime.sendMessage(run.id, 'New direction');
+  const rejected = expect(sending).rejects.toThrow('DISK_FULL');
+  await vi.waitFor(() => expect(rejectWrite).toBeDefined());
+  releaseTool();
+  await vi.waitFor(() => expect(f.runtime.get(run.id)?.steps[0]?.state).toBe('completed'));
+  rejectWrite(); await rejected; await f.runtime.flush();
+  expect(f.runtime.get(run.id)?.steps[0]).toMatchObject({ state: 'completed', attempt: 1 });
+  expect(f.runtime.get(run.id)?.artifacts).toHaveLength(1);
+});
+
+it('applies queued guidance after a dispatched tool reaches a nested budget wait', async () => {
+  let release!: () => void;
+  const f = fixture([{ name: 'inspect', paid: true, validate: () => true, execute: async ({ reserve }) => {
+    await new Promise<void>((resolve) => { release = resolve; });
+    await reserve!({ reasoningCalls: 1 });
+    return {};
+  } }], { planner: async () => [] });
+  const run = await f.runtime.submit({ ...input, budget: { reasoningCalls: 0 }, steps: [{ id: 'inspect', tool: 'inspect', params: {} }] });
+  await vi.waitFor(() => expect(release).toBeDefined());
+  await f.runtime.sendMessage(run.id, 'Change direction');
+  release(); await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ pendingGuidance: false, revision: 1, steps: [] });
+  expect(f.runtime.get(run.id)?.approvals[0]).toMatchObject({ kind: 'budget', state: 'expired' });
+  expect(f.runtime.get(run.id)?.approvals.at(-1)).toMatchObject({ stepId: 'planner', kind: 'budget', state: 'pending' });
+});
+
+it('keeps an authorized but undispatched unknown retry as unknown when guidance changes', async () => {
+  const f = fixture([]); const run = await f.runtime.submit({ ...input, steps: [] }); await f.runtime.flush();
+  const stored: AgentRun = { ...f.runtime.get(run.id)!, state: 'paused', steps: [{ id: 'paid', tool: 'resize', params: {}, dependsOn: [], state: 'pending', attempt: 1, paid: true, unknownRetryAuthorized: true, callId: 'original-call' }], budget: { ...run.budget, used: { ...run.budget.used, imageCalls: 1 } } };
+  const next = fixture([resize], { initialRuns: [stored], planner: async () => [] });
+  await next.runtime.sendMessage(run.id, 'New direction'); await next.runtime.flush();
+  expect(next.runtime.get(run.id)).toMatchObject({ state: 'waiting-approval', steps: [{ id: 'paid', state: 'unknown', unknownRetryAuthorized: false, callId: 'original-call' }], budget: { used: { imageCalls: 1 } } });
+});
+
+it('keeps completed steps associated with their original messages across conversation turns', async () => {
+  let plans = 0;
+  const f = fixture([resize], { planner: async (run) => {
+    if (run.steps.length > plans) { plans++; return []; }
+    return [{ id: `image-${plans}`, tool: 'resize', params: {} }];
+  } });
+  const run = await f.runtime.submit(input); await f.runtime.flush();
+  const first = f.runtime.get(run.id)!;
+  expect(first.steps[0]?.messageId).toBe(first.messages![0]!.id);
+  await f.runtime.sendMessage(run.id, 'Create another image'); await f.runtime.flush();
+  const final = f.runtime.get(run.id)!;
+  expect(final.steps.map((step) => step.messageId)).toEqual(final.messages!.map((message) => message.id));
+  expect(isAgentRun(final)).toBe(true);
+  expect(isAgentRun({ ...final, steps: final.steps.map((step) => ({ ...step, messageId: '../invalid' })) })).toBe(false);
+});

@@ -1,7 +1,10 @@
+import { environmentHealthChannel } from './ipc/environment-health';
 import { contextBridge, ipcRenderer } from 'electron';
+import { designAgentChannels } from './ipc/design-agent-channels';
 import { providerStatusLoadChannel, providerStatusSaveChannel } from './ipc/providers';
 
 import type { DesktopApi } from '../platform/contracts';
+import type { AgentRun } from '../features/agent/run-model';
 import { credentialDeleteChannel, credentialStatusChannel, credentialStoreChannel } from './ipc/credentials';
 import { designerArtworkReadChannel, designerLoadChannel, designerSaveChannel } from './ipc/designers';
 import { assetImportChannel, assetListChannel, assetReadChannel } from './ipc/assets';
@@ -22,6 +25,23 @@ import { profileLoadChannel, profileSaveChannel } from './ipc/profile';
 import { imageToolCancelChannel, imageToolCancelItemChannel, imageToolChooseInputChannel, imageToolChooseOutputChannel, imageToolCreateChannel, imageToolGetChannel, imageToolImportResultChannel, imageToolListChannel, imageToolOpenOutputChannel, imageToolOpenResultChannel, imageToolPauseChannel, imageToolQueryChannel, imageToolReadResultChannel, imageToolResumeChannel, imageToolRetryChannel, imageToolRevealResultChannel, imageToolScanChannel } from './ipc/image-tools-channels';
 
 const api: DesktopApi = {
+  onAgentRunChanged: (listener) => {
+    const receive = (_event: Electron.IpcRendererEvent, run: AgentRun) => listener(run);
+    ipcRenderer.on(designAgentChannels.changed, receive);
+    const unsubscribe = () => { ipcRenderer.removeListener(designAgentChannels.changed, receive); };
+    return unsubscribe;
+  },
+  listAgentRuns: (input) => ipcRenderer.invoke(designAgentChannels.list, input),
+  submitAgentRun: (input) => ipcRenderer.invoke(designAgentChannels.submit, input),
+  sendAgentMessage: (input) => ipcRenderer.invoke(designAgentChannels.message, input),
+  controlAgentRun: (input) => ipcRenderer.invoke(designAgentChannels.control, input),
+  listAgentMemory: (input) => ipcRenderer.invoke(designAgentChannels.memoryList, input),
+  updateAgentMemory: (input) => ipcRenderer.invoke(designAgentChannels.memoryUpdate, input),
+  listAgentEvidence: (input) => ipcRenderer.invoke(designAgentChannels.evidence, input),
+  openAgentEvidence: (input) => ipcRenderer.invoke(designAgentChannels.evidenceOpen, input),
+  loadAgentSettings: () => ipcRenderer.invoke(designAgentChannels.settingsLoad),
+  saveAgentSettings: (input) => ipcRenderer.invoke(designAgentChannels.settingsSave, input),
+  chooseAgentExportDirectory: (input) => ipcRenderer.invoke(designAgentChannels.chooseExport, input),
   getAppUpdateStatus: () => ipcRenderer.invoke('app-update:status'),
   checkAppUpdate: () => ipcRenderer.invoke('app-update:check'),
   downloadAppUpdate: () => ipcRenderer.invoke('app-update:download'),
@@ -78,6 +98,7 @@ const api: DesktopApi = {
   loadProviderConnectionStatuses: () => ipcRenderer.invoke(providerStatusLoadChannel),
   saveProviderConnectionStatuses: (statuses) => ipcRenderer.invoke(providerStatusSaveChannel, statuses),
   listTasks: (libraryId) => ipcRenderer.invoke(taskListChannel, libraryId),
+  inspectEnvironment: (input) => ipcRenderer.invoke(environmentHealthChannel, input),
   repairTasks: (libraryId, repairTaskIds, action) => ipcRenderer.invoke(repairTasksChannel, { libraryId, repairTaskIds, action }),
   submitConversation: (input) => ipcRenderer.invoke(conversationSubmitChannel, input),
   submitDesignGeneration: (input) => ipcRenderer.invoke(designGenerationSubmitChannel, input),

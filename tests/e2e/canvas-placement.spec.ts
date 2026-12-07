@@ -13,10 +13,16 @@ test('new generation avoids dragged artwork, keeps gaps, and preserves placement
     const originalList = window.designhub!.listActiveProjects!;
     window.designhub!.listActiveProjects = async (input) => (await originalList(input))!.map((project) => ({ ...project, designs, canvasLayout: JSON.parse(localStorage.getItem('designhub.e2e.canvas-layout.project-e2e') ?? JSON.stringify({ viewport: { zoom: .2, offsetX: 50, offsetY: 80 }, nodes: { 'old-0': { x: 0, y: 0 }, 'old-1': { x: 1167, y: 0 }, 'old-2': { x: 2334, y: 0 } }, selectedDesignIds: [] })) }));
     // Match IPC snapshots: fixture mutations must not change React state between polls.
-    window.designhub!.listProjectDesigns = async () => structuredClone(designs);
+    const assetReads: string[] = [];
+    let canvasPolls = 0;
+    Object.assign(window, { canvasRefreshStats: () => ({ assetReads: [...assetReads], canvasPolls }) });
+    window.designhub!.listProjectDesigns = async () => { canvasPolls += 1; return structuredClone(designs); };
     window.designhub!.listTasks = async () => structuredClone(tasks);
     window.designhub!.loadProjectCanvasLayout = async () => JSON.parse(localStorage.getItem('designhub.e2e.canvas-layout.project-e2e') ?? JSON.stringify({ viewport: { zoom: .2, offsetX: 50, offsetY: 80 }, nodes: { 'old-0': { x: 0, y: 0 }, 'old-1': { x: 1167, y: 0 }, 'old-2': { x: 2334, y: 0 } }, selectedDesignIds: [] }));
-    window.designhub!.readAsset = async () => Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+Xw2X7wAAAABJRU5ErkJggg=='), (char) => char.charCodeAt(0));
+    window.designhub!.readAsset = async ({ assetId }) => {
+      assetReads.push(assetId);
+      return Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+Xw2X7wAAAABJRU5ErkJggg=='), (char) => char.charCodeAt(0));
+    };
     Object.assign(window, { beginPlacementBatch: () => {
       tasks.push({ id: 'next', requestId: 'next-request', state: 'running', agentTurn: true, cancelRequested: false, attempt: 1, source: { kind: 'project', id: 'project-e2e' }, capability: 'design-generation', requestText: '新生成两张海报', analysisThreadId: 'thread', createdAt: '2026-12-03T00:01:00Z', count: 2, agentEvents: [{ kind: 'generation', at: '2026-12-03T00:01:00Z' }], generationSlots: (['primary', 'composition'] as const).map((id) => ({ id, direction: id, state: 'running', attempt: 1 })), designContext: { version: 1, libraryId: 'library-e2e', projectId: 'project-e2e', brief: '', userMessage: '', baseRevisionId: null, attachmentAssetIds: [], canvas: { width: 1080, height: 1440, currentImageAssetIds: designs.map((design) => design.assetId) } } }); persist();
     }, finishPlacementSlot: (index: number) => {
@@ -31,6 +37,11 @@ test('new generation avoids dragged artwork, keeps gaps, and preserves placement
   await page.reload();
   await page.getByRole('button', { name: '打开项目 春间市集', exact: true }).click();
   const stage = page.getByTestId('project-canvas-stage');
+  const readStats = () => page.evaluate(() => (window as unknown as { canvasRefreshStats: () => { assetReads: string[]; canvasPolls: number } }).canvasRefreshStats());
+  await expect.poll(async () => (await readStats()).assetReads).toEqual(expect.arrayContaining(['asset-0', 'asset-1', 'asset-2']));
+  const idle = await readStats();
+  await expect.poll(async () => (await readStats()).canvasPolls).toBeGreaterThanOrEqual(idle.canvasPolls + 3);
+  expect((await readStats()).assetReads).toEqual(idle.assetReads);
   const readLayout = () => page.evaluate(() => JSON.parse(localStorage.getItem('designhub.e2e.canvas-layout.project-e2e') ?? 'null') as { viewport: { zoom: number; offsetX: number; offsetY: number }; nodes: Record<string, { x: number; y: number }> } | null);
   // Restored viewport is .2: drag the first real image 450px right and 1000px down in canvas coordinates.
   const frame = (await stage.boundingBox())!;
@@ -42,6 +53,9 @@ test('new generation avoids dragged artwork, keeps gaps, and preserves placement
   const moved = (await readLayout())!.nodes;
   await page.evaluate(() => (window as unknown as { beginPlacementBatch: () => void }).beginPlacementBatch());
   await expect(stage).toHaveAttribute('data-pending-design-count', '2');
+  const generating = await readStats();
+  await expect.poll(async () => (await readStats()).canvasPolls).toBeGreaterThanOrEqual(generating.canvasPolls + 3);
+  expect((await readStats()).assetReads).toEqual(generating.assetReads);
   await page.screenshot({ path: '/tmp/designhub-placement-pending.png', animations: 'disabled' });
   await page.evaluate(() => (window as unknown as { finishPlacementSlot: (index: number) => void }).finishPlacementSlot(1));
   await expect(stage).toHaveAttribute('data-pending-design-count', '1');
@@ -49,6 +63,7 @@ test('new generation avoids dragged artwork, keeps gaps, and preserves placement
   const partial = (await readLayout())!.nodes['new-1'];
   await page.evaluate(() => (window as unknown as { finishPlacementSlot: (index: number) => void }).finishPlacementSlot(0));
   await expect(stage).toHaveAttribute('data-pending-design-count', '0');
+  await expect.poll(async () => (await readStats()).assetReads).toEqual(expect.arrayContaining(['new-asset-0', 'new-asset-1']));
   await expect.poll(async () => (await readLayout())?.nodes['new-0']).toBeTruthy();
   const layout = (await readLayout())!;
   for (const id of ['old-0', 'old-1', 'old-2']) expect(layout.nodes[id]).toEqual(moved[id]);

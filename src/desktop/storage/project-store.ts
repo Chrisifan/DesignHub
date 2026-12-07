@@ -1194,3 +1194,119 @@ export const createProjectStore = (handle: ProjectLibraryHandle, options: Projec
   restoreProjectFromTrash: async (input): Promise<RestoreProjectResult> => restoreProjectFromTrash(handle, options, input),
   purgeProjectFromTrash: async (input): Promise<void> => purgeProjectFromTrash(handle, options, input),
 });
+
+/** Independent read-only checks: never opens the writable reconciliation path. */
+export const inspectProjectStorage = (handle: ProjectLibraryHandle): {
+  findings: import('../../features/health/model').HealthFinding[];
+  projects: Array<{ manifest: ProjectManifest; directory: string }>;
+} => {
+  const findings: import('../../features/health/model').HealthFinding[] = [];
+  const projects: Array<{ manifest: ProjectManifest; directory: string }> = [];
+  const add = (code: string, status: 'ok' | 'error' | 'warning', subject?: string, repair?: import('../../features/health/model').HealthFinding['repair']) => {
+    findings.push({ id: `projects:${code}:${subject ?? ''}`, group: 'projects', code, status, ...(subject ? { subject } : {}), ...(repair ? { repair } : {}) });
+  };
+  let paths: ReturnType<typeof validateWorkspace>;
+  try { paths = validateWorkspace(handle.library, handle.library.libraryId, false); }
+  catch { add('PROJECT_LIBRARY_STRUCTURE_INVALID', 'error'); return { findings, projects }; }
+  const identities = new Set<string>();
+  const seenOperations = new Set<string>();
+  const active = new Map<string, string>();
+  const publishedOperations: Array<{ id: string; projectId: string }> = [];
+  const trashed: TrashMetadata[] = [];
+  for (const root of [paths.projectsDirectory, paths.trashDirectory]) {
+    let entries: string[];
+    try { entries = readdirSync(root); } catch { add('PROJECT_DIRECTORY_UNREADABLE', 'error'); continue; }
+    for (const name of entries) {
+      if (name.startsWith('.') || root === paths.trashDirectory && !uuidPattern.test(name)) continue;
+      const subject = uuidPattern.test(name) || /^[0-9a-f-]+-restored-[0-9a-f-]+$/iu.test(name) ? name : undefined;
+      try {
+        const directory = getManagedProjectDirectory(root, name);
+        const manifest = readValidPublishedProject(directory);
+        if (!manifest) { add('PROJECT_CONTAINER_INVALID', 'error', subject); continue; }
+        if (!isProjectDirectoryName(name, manifest.projectId)) { add('PROJECT_DIRECTORY_IDENTITY_INVALID', 'error', subject); continue; }
+        if (identities.has(manifest.projectId)) add('DUPLICATE_PROJECT_IDENTITY', 'error', manifest.projectId);
+        identities.add(manifest.projectId);
+        if (root === paths.trashDirectory) {
+          const metadata = readTrashMetadata(directory);
+          if (!metadata || metadata.projectId !== manifest.projectId) add('INVALID_TRASH_PROJECT_METADATA', 'error', name, 'isolate-trash');
+          else trashed.push(metadata);
+        } else {
+          if (seenOperations.has(manifest.operationId)) add('INDEX_MANIFEST_CONFLICT', 'error', manifest.projectId);
+          seenOperations.add(manifest.operationId);
+          active.set(manifest.projectId, name);
+          publishedOperations.push({ id: manifest.operationId, projectId: manifest.projectId });
+          // Validate embedded metadata using the same contract as project opening.
+          readProjectMetadata(manifest, handle.library.libraryId);
+          projects.push({ manifest, directory });
+        }
+      } catch (error) {
+        const code = errorCode(error);
+        add(code?.startsWith('SQLITE_BUSY') ? 'PROJECT_DATABASE_LOCKED' : 'PROJECT_CONTAINER_UNREADABLE', 'error', subject);
+      }
+    }
+  }
+  const indexPath = join(paths.indexDirectory, workspaceProjectIndexName);
+  let database: Database.Database | undefined;
+  try {
+    if (!existsSync(indexPath)) add('PROJECT_INDEX_MISSING', 'warning', undefined, 'rebuild-index');
+    else {
+      if (!isRegularLocalFile(indexPath)) throw new Error('UNSAFE_INDEX_PATH');
+      database = new Database(indexPath, { readonly: true, fileMustExist: true, timeout: 0 });
+      if (database.pragma('quick_check', { simple: true }) !== 'ok') throw Object.assign(new Error('corrupt'), { code: 'SQLITE_CORRUPT' });
+      const rows = database.prepare('SELECT project_id as id, directory_name as directory FROM projects').all() as Array<{ id: string; directory: string }>;
+      const operations = database.prepare('SELECT operation_id as id, project_id as projectId, directory_name as directory, state FROM project_operations').all() as Array<{ id: string; projectId: string; directory: string; state: string }>;
+      const indexedTrash = database.prepare('SELECT project_id as id, original_relative_path as original, deleted_at as deleted, state FROM trash_entries').all() as Array<{ id: string; original: string; deleted: string; state: string }>;
+      const operationMismatch = publishedOperations.some((project) => !operations.some((operation) => operation.id === project.id && operation.projectId === project.projectId && operation.directory === project.projectId && operation.state === 'published'));
+      const trashMismatch = indexedTrash.length !== trashed.length || trashed.some((entry) => !indexedTrash.some((row) => row.id === entry.projectId && row.original === entry.originalRelativePath && row.deleted === entry.deletedAt && row.state === 'trashed'));
+      const mismatch = rows.length !== active.size || rows.some((row) => active.get(row.id) !== row.directory) || operationMismatch || trashMismatch;
+      add(mismatch ? 'PROJECT_INDEX_STALE' : 'PROJECT_INDEX_OK', mismatch ? 'warning' : 'ok', undefined, mismatch ? 'rebuild-index' : undefined);
+    }
+  } catch (error) {
+    if (isIndexCorruption(error) || errorCode(error) === 'SQLITE_ERROR') add('PROJECT_INDEX_CORRUPT', 'error', undefined, 'rebuild-index');
+    else add('PROJECT_INDEX_UNAVAILABLE', 'error');
+  } finally { database?.close(); }
+  if (!findings.some((finding) => finding.status === 'error' && finding.code !== 'PROJECT_INDEX_CORRUPT')) add('PROJECT_CONTAINERS_OK', 'ok');
+  // Never rebuild from an incomplete or ambiguous source catalog.
+  if (findings.some((finding) => finding.status === 'error' && !['PROJECT_INDEX_CORRUPT', 'INVALID_TRASH_PROJECT_METADATA'].includes(finding.code))) {
+    for (const finding of findings) if (finding.repair === 'rebuild-index') delete finding.repair;
+  }
+  return { findings, projects };
+};
+
+/** Stage and validate the replacement before publishing; preserve original bytes. */
+export const rebuildProjectIndex = (handle: ProjectLibraryHandle): string | null => {
+  const library = getWritableProjectLibraryLease(handle);
+  if (!library) throw new Error('WORKSPACE_NOT_WRITABLE');
+  const paths = validateWorkspace(library, library.libraryId);
+  const check = inspectProjectStorage(handle);
+  if (check.findings.some((finding) => finding.status === 'error' && finding.code !== 'PROJECT_INDEX_CORRUPT')) throw new Error('PROJECT_REPAIR_SOURCE_INVALID');
+  const indexPath = join(paths.indexDirectory, workspaceProjectIndexName);
+  const staged = `${indexPath}.repair-${randomUUID()}`;
+  const backup = `${indexPath}.backup-${randomUUID()}`;
+  let database: Database.Database | undefined;
+  let moved = false;
+  try {
+    database = new Database(staged);
+    configureIndex(database);
+    reconcileIndex(database, paths.projectsDirectory, paths.trashDirectory);
+    database.close(); database = undefined;
+    if (existsSync(indexPath)) {
+      if (!isRegularLocalFile(indexPath)) throw new Error('INVALID_PROJECT_INDEX');
+      // Acquire an exclusive read-write lock before moving an existing valid DB.
+      let lock: Database.Database | undefined;
+      try {
+        lock = new Database(indexPath, { fileMustExist: true, timeout: 0 });
+        lock.exec('BEGIN EXCLUSIVE');
+        lock.exec('ROLLBACK');
+      } catch (error) { if (!isIndexCorruption(error)) throw error; }
+      finally { lock?.close(); }
+      renameSync(indexPath, backup); moved = true;
+    }
+    renameSync(staged, indexPath);
+    return moved ? backup : null;
+  } catch (error) {
+    database?.close();
+    if (moved && !existsSync(indexPath)) renameSync(backup, indexPath);
+    throw error;
+  } finally { if (existsSync(staged)) rmSync(staged); }
+};

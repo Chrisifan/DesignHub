@@ -35,7 +35,15 @@ export const exportSceneToFile = async (input: { scene: DesignScene; format: Exp
     imageAssets.set(assetId, asset);
   }
   const codec = createSharpCodec();
-  const rendered = new Uint8Array(await sharp(Buffer.from(renderSceneSvg(input.scene, imageAssets))).png().toBuffer());
+  const visible = input.scene.layers.filter((layer) => layer.visible && !(layer.type === 'image' && layer.role === 'reference'));
+  const layer = visible.length === 1 ? visible[0] : undefined;
+  const directImage = layer?.type === 'image' && layer.x === 0 && layer.y === 0
+    && layer.width === input.scene.width && layer.height === input.scene.height
+    && layer.rotation === 0 && layer.opacity === 1 ? imageAssets.get(layer.assetId) : undefined;
+  // Full-canvas images need no SVG wrapper: base64 data URLs can exceed libxml's text limit.
+  const rendered = new Uint8Array(await (directImage
+    ? sharp(Buffer.from(directImage.bytes)).resize(input.scene.width, input.scene.height, { fit: 'fill' })
+    : sharp(Buffer.from(renderSceneSvg(input.scene, imageAssets)))).png().toBuffer());
   return exportProjectDesign({
     revisionId: input.scene.id,
     format: input.format,

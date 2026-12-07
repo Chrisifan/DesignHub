@@ -1,0 +1,91 @@
+import type { AcceptanceReport, AgentArtifact, AgentRun, AgentStep } from '../../features/agent/run-model';
+import { isAllowedAgentTool, type AgentTool } from '../../features/agent/tool-contracts';
+import type { Locale } from '../i18n';
+import { t } from './ui';
+
+const interruptionCopy: Record<string, [zh: string, en: string]> = {
+  AGENT_STOPPED: ['已按你的操作停止本轮处理。你可以发送新的要求。', 'This request was stopped as requested. You can send a new request.'],
+  AGENT_PAUSED: ['本轮处理已暂停。发送“继续”可接着处理，也可以补充或调整要求。', 'This request is paused. Send “continue” to proceed, or add or change your requirements.'],
+  AGENT_RESTART_PAUSED: ['上次处理在应用退出或中断后暂停。发送“继续”可接着处理。', 'The previous request was paused after the app closed or was interrupted. Send “continue” to proceed.'],
+  PROVIDER_STAGE_TIMEOUT: ['模型响应超时，本轮处理已暂停。请稍后发送“继续”重试。', 'The model response timed out and this request is paused. Send “continue” to retry later.'],
+  AGENT_PLAN_INVALID: ['模型返回的执行方案无法使用，本轮处理已暂停。发送“继续”可重新规划。', 'The model returned an unusable plan and this request is paused. Send “continue” to plan again.'],
+  PROVIDER_TOOL_RESPONSE_INVALID: ['模型返回的执行方案无法使用，本轮处理已暂停。发送“继续”可重新规划。', 'The model returned an unusable plan and this request is paused. Send “continue” to plan again.'],
+  AGENT_TOOL_PARAMS_INVALID: ['模型提供的操作参数无法使用，本轮处理已暂停。发送“继续”可重新规划。', 'The model supplied unusable operation parameters and this request is paused. Send “continue” to plan again.'],
+  AGENT_TOOL_UNAVAILABLE: ['本轮需要的工具当前不可用，处理已暂停。你可以调整要求后继续。', 'A tool needed for this request is unavailable and processing is paused. Change your requirements to proceed.'],
+  AGENT_APPROVAL_REJECTED: ['你已拒绝本次确认，后续处理已暂停。可以发送新的要求或调整处理方式。', 'You declined the confirmation, so further processing is paused. Send a new request or change the approach.'],
+  AGENT_BUDGET_POLICY_UPDATED: ['执行额度规则已更新，旧任务已暂停。发送“继续”可按当前规则接着处理。', 'Execution limits have changed and the previous request is paused. Send “continue” to proceed under the current rules.'],
+  CONTEXT_REQUIRED_TOO_LARGE: ['本轮要求和必要上下文超出模型容量，处理已暂停。请精简要求，或在连接设置中调整上下文额度后继续。', 'The request and required context exceed the model capacity, so processing is paused. Shorten the request or adjust context limits in connection settings before continuing.'],
+  AGENT_USER_ACCEPTED: ['已接受当前结果，后续处理已暂停。你可以继续说明下一步要求。', 'The current result was accepted and further processing is paused. Tell me what to do next.'],
+};
+
+export const agentRunInterruptionCopy = (locale: Locale, run: AgentRun): string => {
+  if (run.pauseReason === 'PROVIDER_RESULT_UNKNOWN' || run.steps.some((step) => step.state === 'unknown' && step.paid)) return t(locale, '本轮处理已中断，但有图片请求的结果尚未确认。请先核对已有结果；再次提交图片请求可能产生额外费用。', 'This request was interrupted, but an image request still has an unconfirmed result. Check the available results first; submitting another image request may incur an additional charge.');
+  const copy = run.pauseReason && Object.hasOwn(interruptionCopy, run.pauseReason) ? interruptionCopy[run.pauseReason] : undefined;
+  if (copy) return t(locale, ...copy);
+  if (run.state === 'stopped') return t(locale, '本轮处理已停止。你可以发送新的要求。', 'This request has stopped. You can send a new request.');
+  if (run.state === 'partial') return t(locale, '本轮仅完成了部分处理。你可以查看已有结果，继续说明需要调整的地方。', 'Only part of this request was completed. Review the available results and tell me what to adjust.');
+  if (run.state === 'failed') return t(locale, '本轮处理未能完成。你可以发送“继续”重试，或调整要求。', 'This request could not be completed. Send “continue” to retry, or change your requirements.');
+  return t(locale, '本轮处理遇到问题，已暂停。你可以发送“继续”重试，或补充要求。', 'This request encountered a problem and is paused. Send “continue” to retry, or add requirements.');
+};
+
+const operationLabels: Record<AgentTool, [zh: string, en: string]> = {
+  'read-project': ['读取项目', 'Read project'],
+  'generate-image': ['生成图片', 'Generate image'],
+  'edit-image': ['编辑图片', 'Edit image'],
+  'remove-background': ['移除背景', 'Remove background'],
+  'replace-background': ['替换背景', 'Replace background'],
+  inpaint: ['局部重绘', 'Inpaint'],
+  expand: ['扩展画面', 'Expand image'],
+  'smart-crop': ['智能裁剪', 'Smart crop'],
+  upscale: ['放大图片', 'Upscale image'],
+  resize: ['调整尺寸', 'Resize image'],
+  'remove-watermark': ['移除水印', 'Remove watermark'],
+  'inspect-image': ['检查图片', 'Inspect image'],
+  'export-image': ['导出图片', 'Export image'],
+  'remember-requirement': ['保存项目要求', 'Save project requirement'],
+  discuss: ['回复', 'Respond'],
+  'search-web': ['查找来源', 'Find sources'],
+  'read-web': ['读取来源', 'Read sources'],
+};
+
+const checkCopy = new Map<string, [zh: string, en: string]>([
+  ['Image can be decoded', ['图片可解码', 'Image can be decoded']],
+  ['Required pixel dimensions', ['核对像素尺寸', 'Check required pixel dimensions']],
+  ['Contains transparent pixels', ['包含透明像素', 'Contains transparent pixels']],
+  ['Contains no transparent pixels', ['不含透明像素', 'Contains no transparent pixels']],
+  ['Required exact text', ['核对指定文字', 'Check exact text']],
+  ['Visual inspection unavailable', ['无法进行视觉检查', 'Visual inspection unavailable']],
+  ['Image saved for inspection', ['图片已保存，等待检查', 'Image saved for inspection']],
+  ['Intermediate image saved and used in the workflow', ['中间图片已用于后续步骤', 'Intermediate image used in a later step']],
+  ['Image requirement resolved by a later inspection', ['后续检查已通过', 'Resolved by later inspection']],
+  ['Current project context loaded', ['已读取项目信息', 'Project context loaded']],
+  ['Checked image exported', ['已导出通过检查的图片', 'Checked image exported']],
+  ['Memory recorded with source provenance', ['已保存项目记忆和出处', 'Project memory and its source saved']],
+  ['Response provided', ['已回复', 'Response provided']],
+  ['Public evidence retrieved; claims require source verification', ['已获取公开来源，相关事实待核实', 'Public sources retrieved and claims await verification']],
+]);
+
+export const agentRunStepLabel = (locale: Locale, step: AgentStep): string => {
+  if (step.tool === 'discuss' && step.summary) return step.summary;
+  if (step.tool === 'edit-image' && step.correctionOf) return t(locale, '修正图片', 'Correct image');
+  return isAllowedAgentTool(step.tool) ? t(locale, ...operationLabels[step.tool]) : t(locale, '任务步骤', 'Task step');
+};
+
+export const agentRunCheckLabel = (locale: Locale, check: AcceptanceReport['checks'][number]): string => {
+  const historical = check.method === 'user-acceptance' ? /^User accepted \((passed|failed|unverified)\): ([\s\S]+)$/u.exec(check.description) : undefined;
+  const description = historical?.[2] ?? check.description;
+  const pair = check.method === 'source-evidence' ? undefined : checkCopy.get(description);
+  const label = pair ? t(locale, ...pair) : description;
+  if (!historical) return label;
+  const status = historical[1] === 'failed' ? t(locale, '失败', 'failed') : historical[1] === 'unverified' ? t(locale, '未验证', 'unverified') : t(locale, '通过', 'passed');
+  return t(locale, `已手动接受（原状态：${status}）${label}`, `Accepted manually (${status}) · ${label}`);
+};
+
+export const agentRunArtifactTitle = (locale: Locale, artifact: AgentArtifact, source: AgentStep | undefined): string => {
+  if (artifact.kind === 'export' && artifact.title === 'Exported image') return t(locale, '图片', 'Image');
+  if (artifact.kind !== 'image') return artifact.title;
+  if (artifact.title === 'Inspected image') return t(locale, '已检查的图片', 'Inspected image');
+  if (artifact.title === 'Edited image') return t(locale, '已编辑的图片', 'Edited image');
+  if (source && artifact.title === source.tool) return agentRunStepLabel(locale, source);
+  return artifact.title;
+};

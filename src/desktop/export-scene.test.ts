@@ -117,3 +117,46 @@ it('preserves transparent pixels when exporting a PNG scene', async () => {
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('exports a full-canvas image whose embedded base64 exceeds the SVG parser buffer', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'designhub-export-large-test-'));
+  const width = 1700;
+  const height = 1600;
+  const pixels = new Uint8Array(width * height * 4);
+  // Reproducible noise creates a valid image over the parser threshold without a fixture file.
+  let random = 123456789;
+  for (let index = 0; index < pixels.length; index += 1) {
+    random ^= random << 13; random ^= random >>> 17; random ^= random << 5;
+    pixels[index] = random & 255;
+  }
+  const source = await sharp(pixels, { raw: { width, height, channels: 4 } }).png().toBuffer();
+  expect(source.length).toBeGreaterThan(7_500_000);
+  const scene = createScene({ id: 'large-image', width, height, layers: [
+    { id: 'content', type: 'image', assetId: 'asset-large', x: 0, y: 0, width, height, rotation: 0, opacity: 1, visible: true, locked: false },
+    { id: 'reference', type: 'image', assetId: 'asset-reference', role: 'reference', x: 0, y: 0, width, height, rotation: 0, opacity: 1, visible: true, locked: true },
+  ] });
+  try {
+    const targetPath = join(directory, 'large.png');
+    await exportSceneToFile({ scene, format: 'png', targetPath, resolveImageAsset: async (id) => id === 'asset-large' ? { bytes: source, mimeType: 'image/png' } : null });
+    const output = await sharp(targetPath).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    expect(output.info).toMatchObject({ width, height, channels: 4 });
+    expect(output.data.equals(Buffer.from(pixels))).toBe(true);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+it('keeps layer position and opacity when the source does not fill the canvas', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'designhub-export-transform-test-'));
+  const source = await sharp({ create: { width: 2, height: 2, channels: 4, background: '#ff0000' } }).png().toBuffer();
+  const scene = createScene({ id: 'positioned-image', width: 6, height: 6, layers: [
+    { id: 'content', type: 'image', assetId: 'asset-small', x: 2, y: 2, width: 2, height: 2, rotation: 0, opacity: .5, visible: true, locked: false },
+  ] });
+  try {
+    const targetPath = join(directory, 'positioned.png');
+    await exportSceneToFile({ scene, format: 'png', targetPath, resolveImageAsset: async () => ({ bytes: source, mimeType: 'image/png' }) });
+    const output = await sharp(targetPath).ensureAlpha().raw().toBuffer();
+    expect(output[3]).toBe(0);
+    expect(output[(2 * 6 + 2) * 4]).toBe(255);
+    expect(output[(2 * 6 + 2) * 4 + 3]).toBeGreaterThanOrEqual(127);
+    expect(output[(2 * 6 + 2) * 4 + 3]).toBeLessThanOrEqual(128);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

@@ -1,0 +1,37 @@
+import sharp from 'sharp';
+import type { DrawingReview } from '../../features/agent/drawing-quality';
+
+export type ImageAcceptanceCheck = { id: string; status: 'passed' | 'failed' | 'unverified'; description: string; method: 'metadata' | 'ocr' | 'vision'; evidence?: string };
+export type ImageAcceptance = { status: 'passed' | 'failed' | 'unverified'; checks: ImageAcceptanceCheck[] };
+export type AgentImageRequirements = { width?: number; height?: number; transparency?: boolean; text?: string[] };
+export const inspectAgentImage = async (input: {
+  bytes: Uint8Array;
+  expected?: AgentImageRequirements;
+  recognize?: (bytes: Uint8Array) => Promise<{ text: string; confidence: number }>;
+  visual?: () => Promise<DrawingReview>;
+}): Promise<ImageAcceptance> => {
+  const checks: ImageAcceptanceCheck[] = [];
+  const metadata = await sharp(Buffer.from(input.bytes), { animated: false }).metadata();
+  const expected = input.expected ?? {};
+  checks.push({ id: 'readable', status: metadata.width && metadata.height ? 'passed' : 'failed', description: 'Image can be decoded', method: 'metadata' });
+  if (expected.width !== undefined || expected.height !== undefined) checks.push({ id: 'dimensions', status: (expected.width === undefined || metadata.width === expected.width) && (expected.height === undefined || metadata.height === expected.height) ? 'passed' : 'failed', description: 'Required pixel dimensions', method: 'metadata', evidence: `${metadata.width}x${metadata.height}` });
+  if (expected.transparency !== undefined) {
+    const statistics = metadata.hasAlpha ? await sharp(Buffer.from(input.bytes)).ensureAlpha().stats() : undefined;
+    const transparent = Boolean(statistics?.channels[3] && statistics.channels[3].min < 255);
+    checks.push({ id: 'transparency', status: transparent === expected.transparency ? 'passed' : 'failed', description: expected.transparency ? 'Contains transparent pixels' : 'Contains no transparent pixels', method: 'metadata' });
+  }
+  if (expected.text?.length) {
+    try {
+      const recognized = await input.recognize?.(input.bytes);
+      const compact = (text: string) => text.normalize('NFC').replace(/\s/gu, '');
+      checks.push({ id: 'text', status: !recognized || recognized.confidence < 80 ? 'unverified' : expected.text.every((text) => compact(recognized.text).includes(compact(text))) ? 'passed' : 'failed', description: 'Required exact text', method: 'ocr', evidence: recognized ? recognized.text.slice(0, 4000) : 'OCR_UNAVAILABLE' });
+    } catch { checks.push({ id: 'text', status: 'unverified', description: 'Required exact text', method: 'ocr', evidence: 'OCR_UNAVAILABLE' }); }
+  }
+  if (input.visual) {
+    try {
+      const review = await input.visual();
+      checks.push({ id: 'visual', status: review.verdict === 'passed' ? 'passed' : review.verdict === 'needs-review' ? 'failed' : 'unverified', description: review.summary, method: 'vision', evidence: review.issues.join('; ') });
+    } catch { checks.push({ id: 'visual', status: 'unverified', description: 'Visual inspection unavailable', method: 'vision' }); }
+  }
+  return { status: checks.some((check) => check.status === 'failed') ? 'failed' : checks.some((check) => check.status === 'unverified') ? 'unverified' : 'passed', checks };
+};

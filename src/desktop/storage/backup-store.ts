@@ -238,6 +238,10 @@ const getManagedInternalEntryPolicy = (
   kind: ManagedInternalEntryKind,
 ): ManagedInternalEntryPolicy => {
   if (kind === 'directory' && relativePath === internalDirectoryName) return 'domain';
+  const agentDirectories = ['agent-runs', 'agent-memory', 'agent-checkpoints'];
+  if (kind === 'directory' && agentDirectories.some((name) => relativePath === `${internalDirectoryName}/${name}`)) return 'domain';
+  if (kind === 'file' && new RegExp(`^${internalDirectoryName.replace('.', '\\.')}\\/(?:agent-runs|agent-memory|agent-checkpoints)\\/[A-Za-z0-9._-]+\\.json(?:\\.corrupt-[A-Za-z0-9-]+)?$`, 'u').test(relativePath)) return 'domain';
+  if (kind === 'file' && relativePath === `${internalDirectoryName}/tasks.json`) return 'domain';
   if (kind !== 'file') return 'unmanaged';
   if (relativePath === projectIndexPath || relativePath === workspaceSettingsPath || relativePath === searchIndexPath) return 'domain';
   if (relativePath === writerLockPrefix

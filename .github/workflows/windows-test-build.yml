@@ -1,0 +1,63 @@
+name: Windows test installer
+
+on:
+  push:
+    branches:
+      - 'codex/windows-installer-*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号，例如先构建 0.1.0，再构建 0.1.1'
+        required: true
+        default: '0.1.3'
+        type: string
+      update_base_url:
+        description: '更新根地址；本机验证保留默认值，服务器验证填写 HTTPS 地址'
+        required: true
+        default: 'http://127.0.0.1:18765/'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      DESIGNHUB_UPDATE_CHANNEL: test
+      DESIGNHUB_BUILD_VERSION: ${{ inputs.version || '0.1.3' }}
+      DESIGNHUB_UPDATE_BASE_URL: ${{ inputs.update_base_url || 'http://127.0.0.1:18765/' }}
+      DESIGNHUB_RELEASE_ARCH: x64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.23.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          architecture: x64
+          cache: pnpm
+      - name: Validate build inputs
+        shell: pwsh
+        run: |
+          node --input-type=module -e 'import { normalizeUpdateConfig, isVersion } from "./scripts/updates/config.mjs"; if (!isVersion(process.env.DESIGNHUB_BUILD_VERSION)) throw new Error("Version must be major.minor.patch"); normalizeUpdateConfig({channel: "test", arch: "x64", baseUrl: process.env.DESIGNHUB_UPDATE_BASE_URL}, "win32");'
+      - run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Make unsigned test installer
+        run: pnpm make --arch=x64 --targets @electron-forge/maker-squirrel
+      - name: Verify packaged native storage
+        env:
+          DESIGNHUB_PACKAGED_APP_PATH: out/DesignHubTest-win32-x64/DesignHubTest.exe
+        run: pnpm exec playwright test --config playwright.native.config.ts tests/native/electron-storage.spec.ts --grep "from a packaged"
+      - name: Prepare test update feed
+        run: pnpm updates:prepare
+      - name: Upload installer and update directory
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesignHubTest-windows-x64-${{ env.DESIGNHUB_BUILD_VERSION }}
+          path: out/updates/**
+          if-no-files-found: error
+          retention-days: 14

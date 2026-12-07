@@ -9,10 +9,11 @@ import { PageToolbarHost, PageToolbarProvider } from './PageToolbar';
 import { ProjectCanvas } from './ProjectCanvas';
 import { StudioHome } from './StudioHome';
 import { StudioSidebar } from './StudioSidebar';
+import { useProjectActivity } from './use-project-activity';
 import { ProjectDirectory } from './ProjectDirectory';
 import { readPaneWidth, savePaneWidth } from './use-pane-resize';
 import { StudioUserMenu } from './StudioUserMenu';
-import { TaskRepairDialog } from './TaskRepairDialog';
+import { EnvironmentRepairDialog } from './EnvironmentRepairDialog';
 import { buildAssetCanvasAction, type AssetCanvasActionMode } from './asset-canvas-action';
 import { createAutomaticProjectName } from './auto-project-name';
 import { localize, type PersonaProfile } from './personas';
@@ -138,6 +139,7 @@ export const Studio = ({
   const [surface, setSurface] = useState<StudioSurface>('projects');
   const [transitionDirection, setTransitionDirection] = useState<'forward' | 'backward'>('forward');
   const [projects, setProjects] = useState<Project[]>(initialProjects);
+  const projectActivity = useProjectActivity(workspace?.libraryId, projects.map((project) => project.id));
   const [projectsLoadFailed, setProjectsLoadFailed] = useState(false);
   const [projectsReloadKey, setProjectsReloadKey] = useState(0);
   const [, setHomeCreationBusy] = useState(false);
@@ -462,7 +464,7 @@ export const Studio = ({
   };
   const createProjectFromHome = async (request: HomeConversationRequest, submitConversation = true): Promise<boolean> => {
     if (!workspace || workspace.openMode !== 'writable') return false;
-    if (submitConversation && !imageConnectionId) {
+    if (submitConversation && !getDesktopApi().sendAgentMessage && !imageConnectionId) {
       notify(t(locale, '请先配置生图模型连接。', 'Configure an image model connection first.'));
       return false;
     }
@@ -647,6 +649,17 @@ export const Studio = ({
       notify(t(locale, '请先打开可写工作区。', 'Open a writable workspace first.'));
       return null;
     }
+    if (getDesktopApi().sendAgentMessage) {
+      try {
+        const fresh = attachments.length ? await getDesktopApi().importAssets?.({ libraryId: workspace.libraryId, projectId: project.id, items: attachments.map(({ name, mimeType, bytes }) => ({ name, mimeType, data: bytes })) }) : [];
+        if (!fresh || fresh.length !== attachments.length || fresh.some((item) => item.status !== 'success')) throw new Error('CONVERSATION_ATTACHMENT_FAILED');
+        if (activeWorkspaceRef.current?.libraryId !== workspace.libraryId) return null;
+        const result = await getDesktopApi().sendAgentMessage!({ libraryId: workspace.libraryId, projectId: project.id, message, assetIds: [...new Set([...(context.referencedAssetIds ?? []), ...fresh.flatMap((item) => item.status === 'success' ? [item.asset.id] : [])])], preferences: { imageCount: context.defaultImageCount ?? defaultImageCount, generationRatio: project.generationRatio ?? 'original' } });
+        if (!result) throw new Error('CONVERSATION_SEND_FAILED');
+      } catch (error) { notify(taskSubmissionErrorMessage(locale, error)); }
+      finally { setHomeCreationBusy(false); }
+      return null;
+    }
     if (!imageConnectionId) {
       notify(t(locale, '请先配置生图模型连接。', 'Configure an image model connection first.'));
       return null;
@@ -790,6 +803,7 @@ export const Studio = ({
     <>
       <div className={`studio studio-frame${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}${selected ? ' is-project-open' : ''}`} data-native-controls={nativeControlSide} style={{ '--sidebar-width': `${sidebarWidth}px` } as import('react').CSSProperties}>
         <StudioSidebar
+          activities={projectActivity.activities}
           locale={locale} projects={projects} selected={selected} view={view}
           directoryOpen={directoryOpen} mac={nativeControlSide === 'left'}
           canGoBack={navigationHistory.index > 0} canGoForward={navigationHistory.index < navigationHistory.entries.length - 1}
@@ -848,6 +862,9 @@ export const Studio = ({
           />}
           {surface === 'projects' && view === 'projects' && !selected && !directoryOpen && (
             <StudioHome
+              projectActivity={projectActivity}
+              projects={projects}
+              onOpenProject={openProject}
               defaultImageCount={defaultImageCount}
               onDefaultImageCountChange={changeDefaultImageCount}
               libraryId={workspace?.libraryId}
@@ -974,12 +991,15 @@ export const Studio = ({
           />
         </div>
       )}
-      {taskRepairOpen && <TaskRepairDialog
+      {taskRepairOpen && <EnvironmentRepairDialog
         key={workspace?.libraryId ?? 'no-library'}
         locale={locale}
         libraryId={workspace?.libraryId}
         readOnly={workspace?.openMode !== 'writable'}
+        inspectEnvironment={getDesktopApi().inspectEnvironment}
         repairTasks={getDesktopApi().repairTasks}
+        onRepaired={() => { setProjectsReloadKey((key) => key + 1); setProviderRefreshKey((key) => key + 1); }}
+        onOpenConnections={() => { setTaskRepairOpen(false); setConnectionsDialogOpen(true); }}
         onClose={() => setTaskRepairOpen(false)}
         onViewTasks={() => { setTaskRepairOpen(false); navigate('tasks'); }}
       />}

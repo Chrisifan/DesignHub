@@ -1,3 +1,8 @@
+import { createHealthMaintenanceGate } from './services/health-maintenance';
+import { createEnvironmentHealthService } from './services/environment-health';
+import { inspectHealthDependencies } from './services/health-dependencies';
+import { registerEnvironmentHealthHandlers } from './ipc/environment-health';
+import { publishAgentRunChanged } from './ipc/agent-run-events';
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -62,6 +67,12 @@ import { createImageToolService } from './services/image-tool-service';
 import { createProjectPackageService } from './services/project-package-service';
 import { importProjectPackageArchive } from './storage/project-package-import';
 import { providerCredentialAccount, providerProfiles } from '../features/providers/config';
+import { createDesignAgentService } from './services/design-agent-service';
+import { createAgentSettingsStore } from './storage/agent-settings';
+import { createAgentCheckpointStore } from './storage/agent-checkpoints';
+import { createAgentExportService } from './services/agent-export';
+import { recognizeAgentText } from './services/agent-ocr';
+import { registerDesignAgentHandlers } from './ipc/register-design-agent';
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -84,8 +95,11 @@ if (squirrelStartup) {
 }
 const ownsSingleInstanceLock = !squirrelStartup && app.requestSingleInstanceLock();
 const updateWorkGate = createUpdateWorkGate();
+const healthMaintenance = createHealthMaintenanceGate();
 const guardedIpc = {
-  handle: (channel: string, listener: (...args: unknown[]) => unknown) => ipcMain.handle(channel, (event, ...args) => updateWorkGate.run(channel, () => listener(event, ...args), args[0])),
+  handle: (channel: string, listener: (...args: unknown[]) => unknown) => ipcMain.handle(channel, (event, ...args) => {
+    return updateWorkGate.run(channel, () => healthMaintenance.run(channel, () => listener(event, ...args)), args[0]);
+  }),
 };
 
 let activeWindow: BrowserWindow | null = null;
@@ -93,6 +107,10 @@ let activeTrustedUrl: string | null = null;
 let activeProjectLibraryHandle: ProjectLibraryHandle | null = null;
 let taskServicePromise: Promise<AgentTaskService> | null = null;
 const createdTaskServices = new Set<AgentTaskService>();
+type DesignAgentService = Awaited<ReturnType<typeof createDesignAgentService>>;
+let designAgentPromise: Promise<DesignAgentService> | null = null;
+let agentExportService: ReturnType<typeof createAgentExportService> | null = null;
+const createdDesignAgents = new Set<DesignAgentService>();
 let credentialStore: SystemCredentialStore = createUnavailableCredentialStore();
 let credentialBoundary: CredentialBoundary = createCredentialBoundary(credentialStore);
 const portfolioSourceInspector = createPortfolioSourceInspector();
@@ -119,17 +137,27 @@ let libraryClosing: Promise<void> = Promise.resolve();
 const closeActiveProjectLibrary = (): Promise<void> => {
   const handle = activeProjectLibraryHandle;
   const service = taskServicePromise;
+  const designAgent = designAgentPromise;
+  const exports = agentExportService;
   activeProjectLibraryHandle = null;
   taskServicePromise = null;
+  designAgentPromise = null;
+  agentExportService = null;
   if (!handle) return libraryClosing;
   const closing = libraryClosing.then(async () => {
+    let failure: unknown;
     try {
+      if (designAgent) {
+        try { const agent = await designAgent; try { await agent.runtime.shutdown(); } finally { createdDesignAgents.delete(agent); } }
+        catch (error) { failure = error; }
+      }
       if (service) {
         const owner = await service;
         await owner.shutdown();
         createdTaskServices.delete(owner);
       }
-    } finally { handle.close(); }
+    } finally { exports?.clear(); handle.close(); }
+    if (failure) throw failure;
   });
   libraryClosing = closing.catch(() => undefined);
   return closing;
@@ -211,6 +239,7 @@ const createWindow = (): { window: BrowserWindow; trustedUrl: string } => {
 };
 
 const getAgentTaskService = (): Promise<AgentTaskService> => {
+  if (healthMaintenance.isActive()) return Promise.reject(new Error('HEALTH_REPAIR_IN_PROGRESS'));
   if (!activeProjectLibraryHandle) return Promise.reject(new Error('PROJECT_LIBRARY_NOT_OPEN'));
   if (taskServicePromise) return taskServicePromise;
   const handle = activeProjectLibraryHandle;
@@ -227,6 +256,38 @@ const getAgentTaskService = (): Promise<AgentTaskService> => {
   });
   taskServicePromise = pending;
   return taskServicePromise;
+};
+
+const getDesignAgentService = async (workspace: ProjectLibraryHandle): Promise<DesignAgentService> => {
+  if (healthMaintenance.isActive()) throw new Error('HEALTH_REPAIR_IN_PROGRESS');
+  if (workspace !== activeProjectLibraryHandle) throw new Error('PROJECT_LIBRARY_NOT_OPEN');
+  if (designAgentPromise) return designAgentPromise;
+  const settings = createAgentSettingsStore(app.getPath('userData'));
+  const checkpoints = createAgentCheckpointStore(workspace);
+  const exports = createAgentExportService({
+    loadImage: (projectId, assetId) => createAssetStore(workspace).readAsset({ libraryId: workspace.library.libraryId, projectId, assetId }),
+    saveReceipt: checkpoints.save, loadReceipt: checkpoints.load,
+    encodePsd: (psd, signal) => encodePsdInWorker(psd, signal, join(__dirname, 'psd-writer.cjs')),
+  });
+  agentExportService = exports;
+  const pending = getAgentTaskService().then((taskService) => createDesignAgentService({
+    workspace, taskService, loadSettings: settings.load,
+    onChanged: (run) => { if (workspace === activeProjectLibraryHandle) publishAgentRunChanged(activeWindow, activeTrustedUrl, workspace.library.libraryId, run); },
+    getCredential: async (account) => credentialStore.getCredential?.(account) ?? null,
+    recognize: recognizeAgentText,
+    resolveAdapter: async () => createProviderAdapterResolver({
+      connectionId: 'openai-compatible', config: (await loadProviderConfigs(providerConfigPath()))['openai-compatible'],
+      environment: { baseUrl: process.env.DESIGNHUB_PROVIDER_BASE_URL, apiKey: process.env.DESIGNHUB_PROVIDER_API_KEY },
+      getCredential: async (account) => credentialStore.getCredential?.(account) ?? null,
+      onImageResponse: logImageResponse, onProviderRequest: logProviderRequest,
+    })(),
+    exportImage: ({ run, step, assetId, format, signal }) => exports.export({ projectId: run.projectId, runId: run.id, stepId: step.id, assetId, format, signal }),
+  })).then((agent) => { createdDesignAgents.add(agent); return agent; }).catch((error: unknown) => {
+    if (designAgentPromise === pending) designAgentPromise = null;
+    throw error;
+  });
+  designAgentPromise = pending;
+  return pending;
 };
 
 if (!ownsSingleInstanceLock && !squirrelStartup) app.quit();
@@ -270,13 +331,34 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
   const updates = initializeAppUpdates({
     version: app.getVersion(), packaged: app.isPackaged, gate: updateWorkGate,
     getWindow: () => activeWindow, getTrustedUrl: () => activeTrustedUrl,
-    hasBackgroundWork: async () => imageToolHandlers.hasActiveWork() || [...createdTaskServices].some((service) => service.hasActiveWork()),
+    hasBackgroundWork: async () => imageToolHandlers.hasActiveWork() || [...createdTaskServices].some((service) => service.hasActiveWork()) || [...createdDesignAgents].some((agent) => agent.runtime.hasActiveWork()),
     flush: async () => {
+      await Promise.all([...createdDesignAgents].map((agent) => agent.runtime.flush()));
       await Promise.all([...createdTaskServices].map((service) => service.flush()));
       await imageToolHandlers.flush();
     },
   });
   app.once('will-quit', updates.dispose);
+  const agentSettings = createAgentSettingsStore(app.getPath('userData'));
+  registerDesignAgentHandlers({
+    ipc: guardedIpc, getWindow: () => activeWindow, getTrustedUrl: () => activeTrustedUrl,
+    getLibrary: () => activeProjectLibraryHandle,
+    projectExists: async (workspace, projectId) => Boolean(await createProjectStore(workspace).getProjectMetadata(projectId)),
+    validateAssets: async (workspace, scope, assetIds) => {
+      const assets = createAssetStore(workspace);
+      return (await Promise.all(assetIds.map(async (assetId) => Boolean(await assets.readAsset({ ...scope, assetId, includeContextAssets: true }))))).every(Boolean);
+    },
+    resolveService: getDesignAgentService, loadSettings: agentSettings.load, saveSettings: agentSettings.save,
+    openExternal: (url) => shell.openExternal(url),
+    chooseExport: async (workspace, projectId) => {
+      await getDesignAgentService(workspace);
+      const exports = agentExportService;
+      if (!activeWindow || !exports || activeProjectLibraryHandle !== workspace) return null;
+      const chosen = await dialog.showOpenDialog(activeWindow, { properties: ['openDirectory', 'createDirectory'] });
+      if (chosen.canceled || !chosen.filePaths[0] || activeProjectLibraryHandle !== workspace) return null;
+      return exports.selectDirectory(projectId, chosen.filePaths[0]);
+    },
+  });
   const createProjectLibraryHandlers = () => createProjectLibraryLifecycleHandlers({
     window: activeWindow!,
     trustedUrl: activeTrustedUrl!,
@@ -362,6 +444,32 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     },
     loadProviderStatuses: () => loadProviderConnectionStatuses(join(app.getPath('userData'), 'provider-status.json')),
     saveProviderStatuses: (statuses) => saveProviderConnectionStatuses(join(app.getPath('userData'), 'provider-status.json'), statuses),
+  });
+  const environmentHealth = createEnvironmentHealthService({
+    userData: app.getPath('userData'),
+    getLibrary: () => activeProjectLibraryHandle,
+    hasActiveWork: () => imageToolHandlers.hasActiveWork() || [...createdTaskServices].some((service) => service.hasActiveWork()) || [...createdDesignAgents].some((agent) => agent.runtime.hasActiveWork()),
+    hasCredential: async (account) => Boolean(await credentialStore.getCredential?.(account)),
+    checkDependencies: () => inspectHealthDependencies(join(__dirname, 'psd-writer.cjs')),
+    prepareRepair: async () => {
+      healthMaintenance.acquire();
+      try {
+        // Await existing service initialization, but never initialize a runtime just to inspect it.
+        const agent = await designAgentPromise?.catch(() => undefined);
+        const tasks = await taskServicePromise?.catch(() => undefined);
+        if (imageToolHandlers.hasActiveWork() || agent?.runtime.hasActiveWork() || tasks?.hasActiveWork()) throw new Error('HEALTH_ACTIVE_WORK');
+        if (agent) { await agent.runtime.shutdown(); createdDesignAgents.delete(agent); }
+        if (tasks) { await tasks.shutdown(); createdTaskServices.delete(tasks); }
+        designAgentPromise = null; taskServicePromise = null;
+        agentExportService?.clear(); agentExportService = null;
+      } catch (error) { healthMaintenance.release(); throw error; }
+    },
+    finishRepair: healthMaintenance.release,
+  });
+  registerEnvironmentHealthHandlers({
+    ipc: guardedIpc, getWindow: () => activeWindow, getTrustedUrl: () => activeTrustedUrl,
+    getLibrary: () => activeProjectLibraryHandle,
+    run: (input) => input.repairIds ? environmentHealth.repair(input.libraryId, input.repairIds) : environmentHealth.scan(input.libraryId),
   });
   registerTaskHandlers({
     ipc: guardedIpc,

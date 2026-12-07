@@ -4,19 +4,27 @@ body, .app-shell { background: transparent; }
 .app-shell::before, .app-shell::after { display: none; }
 .app-shell > .window-bar { background: var(--workbench-app); }
 .studio.studio-frame {
+  --studio-titlebar-height: 48px;
   display: grid;
   height: 100dvh;
   grid-template-columns: var(--sidebar-width, 232px) minmax(0, 1fr);
   background: transparent;
   transition: grid-template-columns 200ms cubic-bezier(.4, 0, .2, 1);
 }
-.studio.studio-frame.is-sidebar-collapsed { grid-template-columns: 56px minmax(0, 1fr); }
+.studio.studio-frame.is-project-open { --studio-titlebar-height: 42px; }
+.studio.studio-frame.is-sidebar-collapsed { grid-template-columns: 56px minmax(0, 1fr); background: linear-gradient(to bottom, var(--workbench-app) 0 var(--studio-titlebar-height), transparent var(--studio-titlebar-height)); }
 .studio-frame .studio-main { background: var(--workbench-app); padding: 0 6px 6px 0; }
 .studio-frame:not(.is-project-open) .studio-body { border-radius: 12px; background: var(--workbench-surface); }
 /* OhMyGame navigation geometry, with the existing OneLoop material. */
 .studio-sidebar { z-index: 10; position: relative; display: flex; flex-direction: column; gap: 16px; min-width: 0; min-height: 0; padding: 0 8px 12px; color: var(--workbench-ink); background: transparent; user-select: none; }
 /* Keep the material off the container: its filter would trap the fixed titlebar. */
 .studio-sidebar::before { content: ''; position: absolute; z-index: -1; inset: 0; pointer-events: none; background: linear-gradient(to bottom, var(--sidebar-wash), transparent 35%, transparent 68%, var(--sidebar-bottom-wash)), var(--sidebar-material); -webkit-backdrop-filter: blur(30px) saturate(150%); backdrop-filter: blur(30px) saturate(150%); }
+/* Windows/Linux have a solid native window ground. A translucent sidebar would
+ * blend the light theme with that dark ground and soften its text contrast. */
+.studio-frame[data-native-controls='right'] .studio-sidebar::before { background: var(--sidebar-fallback); -webkit-backdrop-filter: none; backdrop-filter: none; }
+/* Flush edges meet the compact rail directly; rounding here exposes dark wedges. */
+.studio-frame.is-sidebar-collapsed:not(.is-project-open) .studio-body,
+.studio-frame.is-sidebar-collapsed .workspace-pane:nth-child(1 of .workspace-pane:not([hidden])) { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .studio-sidebar__head { display: flex; align-items: center; flex: none; gap: 8px; height: 48px; padding-left: 8px; }
 .studio-sidebar__brand { display: flex; align-items: center; flex: 1; min-width: 0; gap: 8px; padding: 0; border: 0; background: none; color: inherit; font-size: 15px; font-weight: 600; white-space: nowrap; }
 .studio-sidebar__brand img { flex: none; width: 22px; height: 22px; object-fit: contain; }
@@ -25,8 +33,14 @@ body, .app-shell { background: transparent; }
 .studio-sidebar__history .icon-button, .studio-sidebar__titlebar > .icon-button { width: 26px; height: 26px; min-height: 26px; }
 .studio-sidebar__head > .icon-button { width: 26px; height: 26px; }
 .studio-sidebar__titlebar { display: flex; align-items: center; justify-content: flex-end; align-self: stretch; flex: none; height: 48px; margin-bottom: -16px; padding-left: 92px; -webkit-app-region: drag; }
-.studio-sidebar__titlebar > *, .studio-sidebar__head button { -webkit-app-region: no-drag; }
-.studio-sidebar__head, .project-canvas-toolbar--top, .studio-toolbar { -webkit-app-region: drag; }
+.studio-sidebar__titlebar > *, .studio-sidebar__history .icon-button, .studio-sidebar__head button { -webkit-app-region: no-drag; }
+.studio-sidebar__head, .studio-toolbar { -webkit-app-region: drag; }
+/* Electron combines native drag rectangles across overlapping elements. Keep the
+ * floating collapsed-sidebar controls out of the underlying toolbar drag region. */
+.project-canvas-toolbar--top { -webkit-app-region: no-drag; }
+.project-canvas-toolbar--top::after { content: ''; order: 1; flex: 1; align-self: stretch; -webkit-app-region: drag; }
+.project-canvas-toolbar__title { -webkit-app-region: drag; }
+.project-canvas-toolbar--top .workspace-layout-switch { order: 2; }
 .project-canvas-toolbar--top button, .studio-toolbar :is(button, input, select) { -webkit-app-region: no-drag; }
 .studio-sidebar__group { display: flex; flex: none; flex-direction: column; gap: 2px; }
 .studio-sidebar__item { display: flex; align-items: center; flex: none; gap: 8px; width: 100%; min-width: 0; height: 34px; padding: 0 8px; border: 0; border-radius: 6px; background: none; color: var(--workbench-secondary); text-align: left; font: inherit; font-size: 14px; white-space: nowrap; }
@@ -76,6 +90,9 @@ body, .app-shell { background: transparent; }
 .studio-frame.is-sidebar-collapsed .studio-sidebar__titlebar { position: fixed; z-index: 20; top: 0; left: 0; right: 0; justify-content: flex-start; margin: 0; gap: 6px; }
 .studio-frame[data-native-controls='left'].is-sidebar-collapsed.is-project-open { padding-top: 0; }
 .studio-frame[data-native-controls='left'].is-sidebar-collapsed.is-project-open .studio-sidebar { padding-top: 48px; }
+/* The native window controls share the opaque 42px project titlebar. Keep the
+ * sidebar material below it without introducing an overlay over the controls. */
+.studio-frame[data-native-controls='left'].is-sidebar-collapsed.is-project-open .studio-sidebar::before { top: var(--studio-titlebar-height); }
 .studio-frame[data-native-controls='left'].is-sidebar-collapsed.is-project-open .studio-sidebar__titlebar { right: auto; width: 182px; }
 .studio-frame[data-native-controls='left'].is-sidebar-collapsed.is-project-open .project-canvas-toolbar__group { padding-left: 132px; }
 .studio-frame[data-native-controls='right'].is-sidebar-collapsed .studio-sidebar__titlebar { left: 56px; padding-left: 6px; width: 64px; }

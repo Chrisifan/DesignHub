@@ -5,6 +5,9 @@ import type { ConversationImageAttachment } from '../../features/agent/task-serv
 import type { Locale } from '../i18n';
 import { HomeConversationComposer } from './HomeConversationComposer';
 import { HomeDesignerRail } from './HomeDesignerRail';
+import { HomeProjectActivity } from './ProjectActivity';
+import type { ProjectActivities } from './use-project-activity';
+import type { Project } from './types';
 import { Drawer } from './Drawer';
 import { PersonaInspector } from './PersonaInspector';
 import type { PersonaProfile } from './personas';
@@ -13,6 +16,9 @@ import { t } from './ui';
 import './studio-home.css';
 
 type StudioHomeProps = {
+  projects?: Project[];
+  projectActivity?: { activities: ProjectActivities; loadFailed: boolean };
+  onOpenProject?: (project: Project) => void;
   defaultImageCount?: DrawingImageCount;
   onDefaultImageCountChange?: (count: DrawingImageCount) => void;
   libraryId?: string;
@@ -28,6 +34,9 @@ type StudioHomeProps = {
 };
 
 export const StudioHome = ({
+  projects = [],
+  projectActivity,
+  onOpenProject,
   libraryId,
   defaultImageCount = 1,
   onDefaultImageCountChange,
@@ -99,6 +108,7 @@ export const StudioHome = ({
           />
         ) : null}
       </section>
+      {projectActivity && onOpenProject && <HomeProjectActivity locale={locale} projects={projects} activities={projectActivity.activities} loadFailed={projectActivity.loadFailed} onOpenProject={onOpenProject} />}
       <Drawer
         open={Boolean(inspectedDesigner)}
         title={t(locale, '设计师信息', 'Designer profile')}

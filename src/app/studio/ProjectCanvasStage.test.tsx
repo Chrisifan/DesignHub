@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useImperativeHandle, useRef, type ReactNode, type Ref } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProjectCanvasStage, centerNodeInViewport, generationPlaceholderViewport, layoutAnchoredCanvasNodes, layoutProjectDesigns, panViewport, persistedCanvasNodes, zoomAroundPointer } from './ProjectCanvasStage';
 
 type KonvaMockProps = {
@@ -40,7 +40,7 @@ vi.mock('react-konva', () => ({
   Layer: ({ children }: KonvaMockProps) => <div data-testid="konva-layer">{children}</div>,
   Rect: ({ x, y, id, width, height }: KonvaMockProps) => <div data-testid="pending-rect" data-id={id} data-x={x} data-y={y} data-width={width} data-height={height} />,
   Text: ({ x, y, fontSize, fontStyle }: KonvaMockProps) => <div data-testid="settled-label" data-x={x} data-y={y} data-font-size={fontSize} data-font-style={fontStyle} />,
-  Image: ({ onClick, onDblClick, stroke, id, x, y, width, height, opacity }: KonvaMockProps) => (
+  Image: ({ onClick, onDblClick, stroke, id, x, y, width, height, opacity, image }: KonvaMockProps) => (
     <button
       type="button"
       data-testid="design-image"
@@ -51,6 +51,7 @@ vi.mock('react-konva', () => ({
       data-height={height}
       data-opacity={opacity ?? 1}
       data-stroke={stroke}
+      data-image={(image as HTMLImageElement | undefined)?.src}
       onClick={() => onClick?.({ cancelBubble: false })}
       onDoubleClick={() => onDblClick?.({ cancelBubble: false })}
     />
@@ -62,6 +63,115 @@ const designs = [
   { id: 'b', width: 400, height: 300 },
   { id: 'c', width: 400, height: 300 },
 ];
+
+describe('canvas asset lifetime across polling snapshots', () => {
+  const originalApi = window.designhub;
+  afterEach(() => { window.designhub = originalApi; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  const setup = () => {
+    vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Chrome');
+    const images: HTMLImageElement[] = [];
+    vi.stubGlobal('Image', new Proxy(window.Image, {
+      construct: () => {
+        const image = document.createElement('img');
+        images.push(image);
+        return image;
+      },
+    }));
+    const createObjectURL = vi.fn(() => `blob:canvas-${images.length}`);
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
+    const readAsset = vi.fn(async () => new Uint8Array([1]));
+    window.designhub = { readAsset };
+    const design = { id: 'a', assetId: 'asset-a', sourceTaskId: 'task', width: 400, height: 300, title: 'Poster', createdAt: '2026-12-06T00:00:00Z' };
+    const props = { libraryId: 'library', projectId: 'project', designs: [design], onSelect: vi.fn() };
+    return { images, readAsset, createObjectURL, revokeObjectURL, design, props };
+  };
+
+  it('retains decoded artwork across identical snapshots, metadata changes and incremental outputs', async () => {
+    const { images, readAsset, revokeObjectURL, design, props } = setup();
+    const view = render(<ProjectCanvasStage {...props} />);
+    await act(async () => { await Promise.resolve(); images[0]!.onload?.(new Event('load')); });
+    const imageUrl = screen.getByTestId('design-image').dataset.image;
+    expect(imageUrl).toBe('blob:canvas-0');
+    await act(async () => view.rerender(<ProjectCanvasStage {...props} designs={[{ ...design, title: 'Renamed' }]} initialNodes={{ a: { x: 300, y: 100 } }} />));
+    expect(readAsset).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    expect(screen.getByTestId('design-image')).toHaveAttribute('data-image', imageUrl);
+
+    const added = { ...design, id: 'b', assetId: 'asset-b' };
+    await act(async () => view.rerender(<ProjectCanvasStage {...props} designs={[{ ...design }, added]} />));
+    expect(readAsset).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByTestId('design-image')[0]).toHaveAttribute('data-image', imageUrl);
+    await act(async () => images[1]!.onload?.(new Event('load')));
+    await act(async () => view.rerender(<ProjectCanvasStage {...props} designs={[added]} />));
+    expect(revokeObjectURL).toHaveBeenCalledWith(imageUrl);
+    expect(readAsset).toHaveBeenCalledTimes(2);
+    view.unmount();
+    expect(revokeObjectURL).toHaveBeenCalledTimes(2);
+  });
+
+  it('finishes a slow decode despite repeated polling and reloads only a replaced asset', async () => {
+    const { images, readAsset, design, props } = setup();
+    const view = render(<ProjectCanvasStage {...props} />);
+    await act(async () => { await Promise.resolve(); });
+    for (let index = 0; index < 3; index += 1) {
+      await act(async () => view.rerender(<ProjectCanvasStage {...props} designs={[{ ...design }]} />));
+    }
+    await act(async () => images[0]!.onload?.(new Event('load')));
+    expect(screen.getByTestId('design-image')).toHaveAttribute('data-image', 'blob:canvas-0');
+    expect(readAsset).toHaveBeenCalledTimes(1);
+    await act(async () => view.rerender(<ProjectCanvasStage {...props} designs={[{ ...design, assetId: 'replacement' }]} />));
+    await act(async () => images[1]!.onload?.(new Event('load')));
+    expect(screen.getByTestId('design-image')).toHaveAttribute('data-image', 'blob:canvas-1');
+    expect(readAsset).toHaveBeenLastCalledWith({ libraryId: 'library', projectId: 'project', assetId: 'replacement' });
+    view.unmount();
+  });
+
+  it('isolates late reads and decodes when switching library or project', async () => {
+    const { images, readAsset, revokeObjectURL, props } = setup();
+    const view = render(<ProjectCanvasStage {...props} />);
+    await act(async () => { await Promise.resolve(); });
+    const staleLoad = images[0]!.onload!;
+    await act(async () => view.rerender(<ProjectCanvasStage {...props} libraryId="other-library" projectId="other-project" />));
+    await act(async () => staleLoad.call(images[0]!, new Event('load')));
+    expect(screen.getByTestId('design-image')).not.toHaveAttribute('data-image');
+    await act(async () => images[1]!.onload?.(new Event('load')));
+    expect(screen.getByTestId('design-image')).toHaveAttribute('data-image', 'blob:canvas-1');
+    expect(readAsset).toHaveBeenLastCalledWith({ libraryId: 'other-library', projectId: 'other-project', assetId: 'asset-a' });
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:canvas-0');
+    view.unmount();
+  });
+
+  it('ignores a pending read after leaving its project without allocating a stale URL', async () => {
+    const { images, readAsset, createObjectURL, props } = setup();
+    let finishRead!: (bytes: Uint8Array<ArrayBuffer>) => void;
+    readAsset.mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }));
+    const view = render(<ProjectCanvasStage {...props} />);
+    await act(async () => view.rerender(<ProjectCanvasStage {...props} projectId="next-project" />));
+    await act(async () => images[0]!.onload?.(new Event('load')));
+    await act(async () => finishRead(new Uint8Array([2])));
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('design-image')).toHaveAttribute('data-image', 'blob:canvas-0');
+    view.unmount();
+  });
+
+  it('retries a failed read on a new snapshot without reloading successful artwork', async () => {
+    const { images, readAsset, design, props } = setup();
+    const failed = { ...design, id: 'b', assetId: 'asset-b' };
+    readAsset.mockResolvedValueOnce(new Uint8Array([1])).mockRejectedValueOnce(new Error('Temporary read failure'));
+    const view = render(<ProjectCanvasStage {...props} designs={[design, failed]} />);
+    await act(async () => { await Promise.resolve(); images[0]!.onload?.(new Event('load')); });
+    expect(screen.getAllByTestId('design-image')[0]).toHaveAttribute('data-image', 'blob:canvas-0');
+    await act(async () => view.rerender(<ProjectCanvasStage {...props} designs={[{ ...design }, { ...failed }]} />));
+    await act(async () => images[1]!.onload?.(new Event('load')));
+    expect(readAsset).toHaveBeenCalledTimes(3);
+    expect(readAsset).toHaveBeenLastCalledWith({ libraryId: 'library', projectId: 'project', assetId: 'asset-b' });
+    expect(screen.getAllByTestId('design-image')[0]).toHaveAttribute('data-image', 'blob:canvas-0');
+    expect(screen.getAllByTestId('design-image')[1]).toHaveAttribute('data-image', 'blob:canvas-1');
+    view.unmount();
+  });
+});
 
 describe('project canvas math', () => {
   it('lays designs left to right and wraps at the maximum width', () => {

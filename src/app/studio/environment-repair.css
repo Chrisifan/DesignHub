@@ -1,0 +1,16 @@
+.environment-health { color: var(--on-surface); font: 13px/1.6 var(--font-ui); }
+.environment-health > p { margin: 0 0 14px; }
+.environment-health__links { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.environment-health__toggle { display: flex; align-items: center; gap: 8px; margin-block: 16px; }
+.environment-health h3 { margin: 20px 0 10px; font-size: 14px; font-weight: 600; }
+.environment-checks { list-style: none; margin: 0; padding: 0; }
+.environment-check { padding: 14px 0; border-bottom: 1px solid var(--border-subtle); }
+.environment-check__heading { display: flex; align-items: center; gap: 8px; }
+.environment-check__heading strong { flex: 1; font-weight: 500; }
+.environment-check__heading > span:last-child { color: var(--on-surface-variant); font-size: 12px; }
+.environment-check[data-status='error'] .environment-check__heading > span:last-child { color: var(--error); }
+.environment-check p { margin: 6px 0; color: var(--on-surface-variant); }
+.environment-check small, .environment-check code { display: block; color: var(--on-surface-variant); font-size: 11px; overflow-wrap: anywhere; }
+.environment-actions { flex-wrap: wrap; }
+.environment-preview { padding: 14px; background: var(--surface-container-low); border-radius: 8px; }
+.environment-preview ul { padding-left: 20px; }

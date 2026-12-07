@@ -1,8 +1,12 @@
 # DesignHub 产品资料入口
 
-更新：2026-10-14。当前唯一 V1 基线是[项目级图片画布发布规格](superpowers/specs/2026-10-14-designhub-v1-release-baseline-design.md)与[整体完成计划](superpowers/plans/2026-10-14-designhub-v1-completion.md)。旧多文档、修订、品牌包与 Workbench 资料仅保留为 superseded 历史记录。[当前验证状态](verification/CURRENT-STATUS-2026-10-14.md)是 M01–M08 状态入口。
+更新：2026-12-05。当前唯一 V1 基线是[项目级图片画布发布规格](superpowers/specs/2026-10-14-designhub-v1-release-baseline-design.md)与[整体完成计划](superpowers/plans/2026-10-14-designhub-v1-completion.md)。旧多文档、修订、品牌包与 Workbench 资料仅保留为 superseded 历史记录。[当前验证状态](verification/CURRENT-STATUS-2026-10-14.md)是 M01–M08 状态入口。
 
 历史进展与证据继续保留在[旧完成度基线](verification/CURRENT-STATUS-2026-09-24.md)、[实机功能检查](verification/UI-PROGRESS-2026-09-15.md)和[发布验证](verification/RELEASE.md)，但不替代当前门禁。Windows、签名/公证、真实提供方与系统钥匙串、性能和人工视觉质量仍待验证。[Tauri 历史探针](research/M01-runtime-results.md)不计入 Electron 证据。
+
+设计工作统一从现有对话框发起和引导；不再提供独立 Agent 模式或任务面板。见[对话流程变更](adr/0032-conversation-is-the-design-entry.md)和[当前验收记录](verification/2026-12-05-conversation-design-workflow.md)。
+
+设计执行增量见[实施记录](superpowers/plans/2026-12-04-design-agent-upgrade.md)、[使用与验证](verification/2026-12-04-design-agent-upgrade.md)及 [ADR 0031](adr/0031-project-design-agent.md)。它扩展项目画布的执行能力，保留现有图片数据边界。
 
 ## 给 UI 设计师
 

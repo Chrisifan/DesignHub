@@ -39,3 +39,26 @@ it('does not let another project clear a failed project save', async () => {
   await gate.run('project:save-canvas-layout', async () => ({}), { libraryId: 'library-a', projectId: 'project-a' });
   expect(gate.acquire()).toBe(true);
 });
+
+it('keeps failed Agent settings and project memory writes fenced until successful', async () => {
+  const gate = createUpdateWorkGate();
+  await gate.run('design-agent:settings-save', async () => false);
+  expect(gate.acquire()).toBe(false);
+  await gate.run('design-agent:settings-save', async () => true);
+  await gate.run('design-agent:memory-update', async () => null, { libraryId: 'library', projectId: 'a' });
+  await gate.run('design-agent:memory-update', async () => [], { libraryId: 'library', projectId: 'b' });
+  expect(gate.acquire()).toBe(false);
+  await gate.run('design-agent:memory-update', async () => [], { libraryId: 'library', projectId: 'a' });
+  expect(gate.acquire()).toBe(true);
+});
+
+it('fences conversation persistence failures by project and blocks new messages during installation', async () => {
+  const gate = createUpdateWorkGate();
+  const scope = { libraryId: 'library', projectId: 'a' };
+  await gate.run('design-agent:message', async () => null, scope);
+  await gate.run('design-agent:message', async () => ({}), { ...scope, projectId: 'b' });
+  expect(gate.acquire()).toBe(false);
+  await gate.run('design-agent:message', async () => ({}), scope);
+  expect(gate.acquire()).toBe(true);
+  await expect(gate.run('design-agent:message', async () => ({}), scope)).rejects.toThrow('UPDATE_INSTALLING');
+});

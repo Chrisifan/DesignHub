@@ -3,6 +3,8 @@ import type { Locale } from '../i18n';
 import type { Project, View } from './types';
 import { Icon, IconButton, Modal, t } from './ui';
 import { ProjectCoverImage } from './ProjectCoverImage';
+import { ProjectActivityBadge, projectActivityLabel } from './ProjectActivity';
+import type { ProjectActivities } from './use-project-activity';
 import { usePaneResize } from './use-pane-resize';
 import { QuickAccessMenu, readQuickAccessCount, type QuickAccessCount } from './QuickAccessMenu';
 
@@ -13,6 +15,7 @@ const sections: { view: View; icon: string; zh: string; en: string }[] = [
 ];
 
 type StudioSidebarProps = {
+  activities?: ProjectActivities;
   locale: Locale; projects: Project[]; selected: Project | null; view: View;
   directoryOpen: boolean; collapsed: boolean; width: number; mac: boolean;
   onWidthChange: (width: number) => void; onToggle: () => void;
@@ -23,7 +26,7 @@ type StudioSidebarProps = {
   accountMenu: ReactNode;
 };
 
-export const StudioSidebar = ({ locale, projects, selected, view, directoryOpen, collapsed, width, mac, onWidthChange, onToggle, onHome, onProjects, onNavigate, onOpenProject, onNewProject, readOnly, loadFailed, onRetry, canGoBack, canGoForward, onBack, onForward, accountMenu }: StudioSidebarProps) => {
+export const StudioSidebar = ({ activities = {}, locale, projects, selected, view, directoryOpen, collapsed, width, mac, onWidthChange, onToggle, onHome, onProjects, onNavigate, onOpenProject, onNewProject, readOnly, loadFailed, onRetry, canGoBack, canGoForward, onBack, onForward, accountMenu }: StudioSidebarProps) => {
   const resize = usePaneResize(width, onWidthChange, 200, 360);
   const [recentOpen, setRecentOpen] = useState(() => { try { return localStorage.getItem('designhub.sidebar.quick-access') !== 'false'; } catch { return true; } });
   const [searchOpen, setSearchOpen] = useState(false);
@@ -82,8 +85,9 @@ export const StudioSidebar = ({ locale, projects, selected, view, directoryOpen,
           {!collapsed && <span>{t(locale, '快速访问', 'Quick access')}</span>}<Icon name={recentOpen ? 'chevron-down' : 'chevron-right'} size={12} />
         </button>{!collapsed && countMenu}</div>}
         {(recentOpen || selected && collapsed) && <div className="studio-sidebar__projects">
-          {shown.map((project) => <button key={project.id} type="button" className={`studio-sidebar__item studio-sidebar__project${selected?.id === project.id ? ' is-active' : ''}`} aria-label={`${t(locale, '打开项目', 'Open project')} ${project.name}`} title={project.name} aria-current={selected?.id === project.id ? 'page' : undefined} onClick={() => onOpenProject(project)}>
+          {shown.map((project) => <button key={project.id} type="button" className={`studio-sidebar__item studio-sidebar__project${selected?.id === project.id ? ' is-active' : ''}`} aria-label={`${t(locale, '打开项目', 'Open project')} ${project.name}`} title={`${project.name}${activities[project.id] ? ` · ${projectActivityLabel(locale, activities[project.id]!)}` : ''}`} aria-current={selected?.id === project.id ? 'page' : undefined} onClick={() => onOpenProject(project)}>
             <span className="studio-sidebar__cover"><ProjectCoverImage libraryId={project.libraryId} projectId={project.id} coverAssetId={project.coverAssetId ?? project.designs?.[0]?.assetId} previewUrl={project.coverPreviewUrl} alt="" /></span><span className="studio-sidebar__project-copy">{project.name}</span>
+            {activities[project.id] && <ProjectActivityBadge locale={locale} activity={activities[project.id]!} />}
           </button>)}
           {loadFailed ? <div className="studio-sidebar__error" role="alert">{!collapsed && <p>{t(locale, '项目加载失败。', 'Projects could not be loaded.')}</p>}<button type="button" className="studio-sidebar__item" onClick={onRetry} aria-label={t(locale, '重试', 'Retry')} title={t(locale, '重试', 'Retry')}><Icon name="rotate-ccw" size={14} />{!collapsed && <span>{t(locale, '重试', 'Retry')}</span>}</button></div> : !recent.length && !collapsed && <p className="studio-sidebar__empty">{t(locale, '还没有项目', 'No projects yet')}</p>}
         </div>}
