@@ -16,6 +16,7 @@ import type { PageProps, Theme, View } from './types';
 import { DesignerLibrary } from './DesignerLibrary';
 import { AppUpdateSettings } from './AppUpdateSettings';
 import { ProviderImageSettings } from './ProviderImageSettings';
+import { ConversationSettings } from './ConversationSettings';
 import { Drawer } from './Drawer';
 import { PageToolbarSlot } from './PageToolbar';
 import type { PersonaProfile } from './personas';
@@ -594,6 +595,7 @@ const ConnectionsPage = ({
               );
             })}
           </div>
+          {activeProfile === 'conversation' && <details><summary>{t(locale, '对话与搜索设置', 'Conversation and search settings')}</summary><ConversationSettings locale={locale} libraryId={libraryId} /></details>}
           <ProviderSettings
             locale={locale}
             connections={connections}
@@ -672,6 +674,7 @@ const ConnectionsPage = ({
         })}
       </div>
     </div>
+    {!isDialogOpen && <ConversationSettings locale={locale} libraryId={libraryId} />}
     {!libraryId && <p className="page-footnote">
       <Icon name="lock" size={15} />
       {t(

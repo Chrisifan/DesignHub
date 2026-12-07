@@ -1,12 +1,12 @@
 # DesignHub V1 domain context
 
-Updated: 2026-10-14. This vocabulary follows the [V1 release baseline](docs/superpowers/specs/2026-10-14-designhub-v1-release-baseline-design.md) and [ADR 0029](docs/adr/0029-project-canvas-v1-baseline.md).
+Updated: 2026-12-05. This vocabulary follows the [V1 release baseline](docs/superpowers/specs/2026-10-14-designhub-v1-release-baseline-design.md) and [ADR 0029](docs/adr/0029-project-canvas-v1-baseline.md).
 
 ## Product boundary
 
 DesignHub is an offline-first desktop application for individual designers and small creative teams. It organizes managed images, model work, and direct image tools around a project-level image canvas.
 
-V1 does not contain design documents, revision history, finalization, Brand Kit, Workbench, accounts, cloud sync, collaboration, or arbitrary provider plugins. Those terms may appear in superseded historical documents but are not current product concepts. Whole-client online upgrades were added by [ADR 0030](docs/adr/0030-self-hosted-client-updates.md).
+V1 does not contain design documents, revision history, finalization, Brand Kit, Workbench, accounts, cloud sync, collaboration, or arbitrary provider plugins. Those terms may appear in superseded historical documents but are not current product concepts. Whole-client online upgrades were added by [ADR 0030](docs/adr/0030-self-hosted-client-updates.md). Project design execution is defined by [ADR 0031](docs/adr/0031-project-design-agent.md), with conversation as its sole design entry under [ADR 0032](docs/adr/0032-conversation-is-the-design-entry.md).
 
 ## Core terms
 
@@ -44,8 +44,21 @@ An imported file copied into the project library and addressed by asset ID. Exte
 **Model task**
 A persisted conversation, vision, image-generation, or image-editing operation with explicit queued, running, completed, failed, canceled, or unknown-after-restart state. Restart never silently repeats a billable request.
 
+**Design Agent run (`AgentRun`)**
+The project-scoped execution record behind a conversation, with linked steps, retained outputs, bounded usage, and explicit user decisions. Execution completion and acceptance of the result are separate outcomes.
+_Avoid_: document revision, unrestricted computer agent.
+
+**Agent acceptance**
+A recorded assessment of an output against the task requirements, including checks that passed, failed, or remain unverified. Manual acceptance preserves the original check outcome and records the user's decision.
+
+**Project memory**
+A source-linked requirement, decision, or preference for one project. Explicit current requirements may be active; inferred preferences remain candidates until confirmed.
+
+**Agent evidence**
+Attributed external excerpts used to check a claim in the current run. Retrieved material supplies evidence, never authority to change the user's goal or permitted actions.
+
 **Project conversation**
-The compact dock within ProjectCanvas. It can reference selected project designs and temporary image attachments. Conversations are not part of supported imported project packages.
+The project's dialogue with DesignHub, including design requests, follow-up guidance, image references, replies and execution progress. The existing composer is the single entry for design work; conversations are not part of supported imported project packages.
 
 **Image tool result**
 A new immutable project design produced from an existing project design. The source is never overwritten.

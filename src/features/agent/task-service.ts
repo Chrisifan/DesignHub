@@ -82,6 +82,7 @@ export type ConversationImageAttachment = {
 };
 
 export type ImageGenerationInput = {
+  requestId?: string;
   projectId: string;
   baseRevisionId?: string | null;
   designerVersionId?: string;
@@ -102,6 +103,7 @@ export type DesignerArtworkGenerationInput = {
 };
 
 export type ImageEditInput = {
+  requestId?: string;
   projectId: string;
   baseRevisionId?: string | null;
   designerVersionId?: string;
@@ -638,13 +640,16 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
     void execution.then(() => pending.delete(execution), () => pending.delete(execution));
   };
   const createImageTask = (input: ImageGenerationInput | ImageEditSubmissionInput | DesignerArtworkGenerationInput, capability: 'image-generation' | 'image-editing' | 'local-transform'): TaskRecord => {
+    const stableId = 'requestId' in input ? input.requestId : undefined;
+    if (stableId !== undefined && (typeof stableId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/u.test(stableId))) throw new Error('TASK_REQUEST_INVALID');
+    if (stableId && options.runtime.get(stableId)) throw new Error('TASK_REQUEST_EXISTS');
     const source = 'source' in input ? input.source : { kind: 'project' as const, id: input.projectId };
     const sourceDesignId = 'sourceDesignId' in input && input.sourceDesignId
       ? input.sourceDesignId
       : 'targetLayerId' in input ? input.targetLayerId : undefined;
     const task = createImageTaskRecord({
-      id: taskId(),
-      requestId: requestId(),
+      id: stableId ?? taskId(),
+      requestId: stableId ?? requestId(),
       requestText: input.prompt,
       source,
       ...('baseRevisionId' in input ? { baseRevisionId: input.baseRevisionId } : {}),
@@ -1179,9 +1184,17 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
                   const correctionInput: ImageEditInput = { projectId: task.source!.id, connectionId: task.providerId!, prompt: `${prompt}\nCorrect these visible issues only, preserving all correct details: ${review.issues.join('; ')}`, image: new Blob([Uint8Array.from(atob(source.base64), (char) => char.charCodeAt(0))], { type: source.mimeType }), ...(prepared.generationReferenceImages.length ? { referenceImages: prepared.generationReferenceImages } : {}), size, ...(task.model ? { model: task.model } : {}) };
                   const providerCorrection = options.prepareImageEdit ? await abortable(controller.signal, () => options.prepareImageEdit!(correctionInput, controller.signal)) : correctionInput;
                   controller.signal.throwIfAborted();
+                  checkpoint = { ...checkpoint, correctionAttempted: true, review };
+                  options.runtime.updateGenerationSlot(task.id, slotId, { checkpoint });
+                  await options.runtime.flush();
                   const corrected = await prepared.adapter.editImage(providerCorrection, controller.signal);
                   cost = cost === null || corrected.cost === null ? null : cost + corrected.cost;
                   if (!corrected.images[0]) throw new Error('IMAGE_RESULT_EMPTY');
+                  const correctionId = `output-${crypto.randomUUID()}`;
+                  await options.saveCheckpoint!(correctionId, corrected.images[0]);
+                  checkpoint = { ...checkpoint, id: correctionId, cost };
+                  options.runtime.updateGenerationSlot(task.id, slotId, { checkpoint });
+                  await options.runtime.flush();
                   const correctedImage = options.normalizeDesignGenerationResult ? await abortable(controller.signal, () => options.normalizeDesignGenerationResult!(prepared.context.canvas, corrected.images[0]!, providerCorrection.providerCanvas, controller.signal)) : corrected.images[0];
                   controller.signal.throwIfAborted();
                   normalizedImage = correctedImage;

@@ -105,8 +105,7 @@ button:disabled {
   border: 1px solid var(--border-subtle);
   border-radius: 50%;
   font:
-    500 12px/1 Geist,
-    sans-serif;
+    500 12px/1 var(--font-ui);
 }
 .studio-main {
   position: relative;
@@ -140,7 +139,7 @@ button:disabled {
   margin: 0;
   overflow: hidden;
   color: var(--on-surface);
-  font: 600 13px/18px Geist, 'PingFang SC', sans-serif;
+  font: 600 13px/18px var(--font-ui);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -296,10 +295,7 @@ button:disabled {
 }
 .page-heading h1 {
   font:
-    600 22px/28px Geist,
-    'PingFang SC',
-    'Microsoft YaHei UI',
-    sans-serif;
+    600 22px/28px var(--font-ui);
   margin: 0;
   letter-spacing: 0;
   overflow-wrap: anywhere;
@@ -759,9 +755,7 @@ button:disabled {
 .ui-drawer__heading h2 {
   margin: 0;
   font:
-    600 16px/22px Geist,
-    'PingFang SC',
-    sans-serif;
+    600 16px/22px var(--font-ui);
 }
 .ui-drawer__content {
   flex: 1 1 auto;
@@ -835,9 +829,7 @@ button:disabled {
 }
 .dialog-heading h2 {
   font:
-    600 16px/22px Geist,
-    'PingFang SC',
-    sans-serif;
+    600 16px/22px var(--font-ui);
   margin: 0;
 }
 .dialog-content {

@@ -21,6 +21,8 @@ import type { PersonaProfile } from './personas';
 import type { Project } from './types';
 import { ConversationDock, type ConversationDockAttachment } from './ConversationDock';
 import { AgentTimeline } from './AgentTimeline';
+import { agentCanvasNodes } from './agent-canvas-nodes';
+import { useDesignConversation } from './use-design-conversation';
 import { readPaneWidth, savePaneWidth, usePaneResize } from './use-pane-resize';
 import { layoutProjectDesigns, ProjectCanvasStage } from './ProjectCanvasStage';
 import { Button, Icon, IconButton, t } from './ui';
@@ -261,6 +263,7 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
   const [selectedDesignIds, setSelectedDesignIds] = useState<string[]>(project.canvasLayout?.selectedDesignIds ?? []);
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [conversationSubmitting, setConversationSubmitting] = useState(false);
+  const designConversation = useDesignConversation({ libraryId, projectId: project.id, readOnly, notify });
   const [imageMenu, setImageMenu] = useState<{ designId: string; point: { x: number; y: number } }>();
   const [activeTool, setActiveTool] = useState<ImageTool | null>(null);
   const [toolParams, setToolParams] = useState<ToolParams>({});
@@ -494,7 +497,7 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
     }
   }, [project.id, libraryId]);
   useEffect(() => { void refresh(); const timer = window.setInterval(() => { void refresh(); }, 1200); return () => window.clearInterval(timer); }, [refresh]);
-  const hasLiveAgent = tasks.some((task) => task.agentTurn && ['running', 'queued'].includes(task.state)) || Boolean(latestConversation?.agentTurn && ['running', 'queued'].includes(latestConversation.state) && !tasks.some((task) => task.id === latestConversation.id));
+  const hasLiveAgent = designConversation.running || tasks.some((task) => task.agentTurn && ['running', 'queued'].includes(task.state)) || Boolean(latestConversation?.agentTurn && ['running', 'queued'].includes(latestConversation.state) && !tasks.some((task) => task.id === latestConversation.id));
   useEffect(() => {
     if (!libraryId || !hasLiveAgent) return;
     let disposed = false;
@@ -578,9 +581,11 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
   const analysisTask = latestAnalysisTask;
   const designGenerationBusy = tasks.some((task) => task.capability === 'design-generation' && (task.state === 'queued' || task.state === 'running'));
   const designTasks = tasks.filter((task) => task.capability === 'design-generation');
+  const agentNodes = agentCanvasNodes(designConversation.runs, designs, libraryId, project.id);
   const pendingDesigns = [
+    ...agentNodes.pending,
     ...designTasks.filter((task) => ['running', 'queued'].includes(task.state) && (!task.agentTurn || task.agentPlan && ['generate', 'edit'].includes(task.agentPlan.action) || task.agentEvents?.some((event) => event.kind === 'generation'))).flatMap((task) => task.generationSlots?.filter((slot) => slot.state === 'queued' || slot.state === 'running').map((slot) => ({ id: `${task.id}-${slot.id}`, rowKey: task.id, width: task.designContext?.canvas.width ?? 1080, height: task.designContext?.canvas.height ?? 1440 })) ?? []),
-    ...getPendingCanvasDesigns(tasks, designs.filter((design) => design.kind !== 'reference')).map((pending) => ({ ...pending, id: imageToolNodeIds[pending.id] ?? pending.id })),
+    ...getPendingCanvasDesigns(tasks.filter((task) => !task.requestId.startsWith('agent-child-') && !agentNodes.taskIds.has(task.id)), designs.filter((design) => design.kind !== 'reference')).map((pending) => ({ ...pending, id: imageToolNodeIds[pending.id] ?? pending.id })),
     ...(detectingWatermark && !Object.values(imageToolNodeIds).includes(detectingWatermark.id) ? [{ id: detectingWatermark.id, anchorId: detectingWatermark.design.id, rowKey: detectingWatermark.design.sourceTaskId, width: detectingWatermark.design.width, height: detectingWatermark.design.height, status: 'running' as const }] : []),
   ];
   const selectedReferences = designs.filter((design) => selectedDesignIds.includes(design.id) && design.kind === 'reference');
@@ -629,7 +634,7 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
   const contentDesigns = designs.filter((design) => design.kind !== 'reference');
   const designRowKeys = imageToolDesignRowKeys(tasks, contentDesigns);
   const designAnchors = imageToolDesignAnchors(tasks, contentDesigns);
-  const designNodeIds = generationDesignNodeIds(tasks, contentDesigns);
+  const designNodeIds = { ...generationDesignNodeIds(tasks, contentDesigns), ...agentNodes.nodeIds };
   contentDesigns.forEach((design) => {
     const task = imageToolTaskForDesign(tasks, design);
     if (task && imageToolNodeIds[task.id]) designNodeIds[design.id] = imageToolNodeIds[task.id]!;
@@ -639,7 +644,7 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
   const presenceTasks = analysisTask && !tasks.some((task) => task.id === analysisTask.id) ? [...tasks, analysisTask] : tasks;
   const foregroundPresenceTask = getForegroundPresenceTask(presenceTasks, threadId);
   const imageToolBusy = Boolean(detectingWatermark) || imageToolSubmitting;
-  const presenceBusy = Boolean(analysisRunning || imageToolBusy || foregroundPresenceTask?.mode === 'working');
+  const presenceBusy = Boolean(designConversation.running || analysisRunning || imageToolBusy || foregroundPresenceTask?.mode === 'working');
   const hasAnalysisHistory = analysisHistory.length > 0;
   const analysisDockView: AnalysisDockView = presenceBusy
     ? imageToolBusy || foregroundPresenceTask?.mode === 'working' ? 'working' : 'thinking'
@@ -691,7 +696,22 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
   }, [analysisTask?.id, analysisTask?.state, conversationSubmitting]);
   const questionTask = latestAnalysisTask?.state === 'completed' && latestAnalysisTask.agentPlan?.action === 'clarify' ? latestAnalysisTask : undefined;
   const submit = async (answerOverride?: string): Promise<boolean> => {
-    if (readOnly || conversationSubmitting || designGenerationBusy || ['running', 'queued'].includes(latestAnalysisTask?.state ?? '') || !(answerOverride ?? message).trim()) return false;
+    if (readOnly || conversationSubmitting || designConversation.sending || !(answerOverride ?? message).trim()) return false;
+    if (designConversation.available) {
+      const submittedScope = projectScopeRef.current;
+      const draft = message;
+      const submittedAttachments = attachments;
+      const submittedReferences = referencedAssetIds;
+      const text = answerOverride ?? message;
+      setConversationSubmitting(true);
+      try {
+        const sent = await designConversation.send(text, submittedAttachments, submittedReferences, { imageCount: defaultImageCount, generationRatio: project.generationRatio ?? 'original' });
+        if (projectScopeRef.current !== submittedScope) return false;
+        if (sent) { setMessage((current) => current === draft ? answerOverride ? draft : '' : current); setAttachments((current) => current === submittedAttachments ? [] : current); setReferencedAssetIds((current) => current === submittedReferences ? [] : current); void refresh(); }
+        return sent;
+      } finally { if (projectScopeRef.current === submittedScope) setConversationSubmitting(false); }
+    }
+    if (designGenerationBusy || ['running', 'queued'].includes(latestAnalysisTask?.state ?? '')) return false;
     const scope = projectScopeRef.current;
     const currentMessage = answerOverride ?? message;
     const draft = message;
@@ -1048,13 +1068,14 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
               {presenceBusy ? t(locale, '处理中', 'Working') : t(locale, '就绪', 'Ready')}
             </span>
           </header>
-        <AgentTimeline locale={locale} tasks={analysisTask && !tasks.some((task) => task.id === analysisTask.id) ? [...tasks, analysisTask] : tasks} designs={designs} libraryId={libraryId} projectId={project.id} selectedDesignIds={selectedDesignIds} focusedTaskId={focusedTurnId} readOnly={readOnly}
+        <AgentTimeline locale={locale} runs={designConversation.runs} notify={notify} onChanged={async () => { await designConversation.refresh(); await refresh(); }} tasks={analysisTask && !tasks.some((task) => task.id === analysisTask.id) ? [...tasks, analysisTask] : tasks} designs={designs} libraryId={libraryId} projectId={project.id} selectedDesignIds={selectedDesignIds} focusedTaskId={focusedTurnId} readOnly={readOnly}
           onImageContextMenu={(design, point) => openImageMenu(design.id, point)}
           onFocusDesign={(design) => { selectDesigns([design.id]); setAgentFocusDesignId(design.id); setPanelLayout('split'); }}
           onCancel={(task) => { if (libraryId) void getDesktopApi().cancelTask?.(libraryId, task.id).then(() => refresh()).catch(() => notify(t(locale, '停止失败，请重试。', 'Could not stop the task.'))); }}
           onRetry={(task, slotId) => { if (!libraryId) return; const request = slotId ? getDesktopApi().retryDesignGenerationSlot?.({ libraryId, taskId: task.id, slotId }) : getDesktopApi().retryTask?.(libraryId, task.id); void request?.then(() => refresh()).catch(() => notify(t(locale, '重试失败，请检查模型连接。', 'Retry failed. Check the model connection.'))); }}
         />
       <div className="project-canvas-composer">
+        {designConversation.loadFailed && <p role="alert">{t(locale, '无法加载对话。', 'Could not load the conversation.')} <button type="button" onClick={() => { void designConversation.retry(); }}>{t(locale, '重试', 'Retry')}</button></p>}
         {questionTask?.agentPlan?.question && <>{dismissedQuestionId === questionTask.id && <button className="drawing-question-reopen" type="button" onClick={() => setDismissedQuestionId(undefined)}>{t(locale, '展开问题', 'Show question')}</button>}<DrawingQuestionCard open={dismissedQuestionId !== questionTask.id} key={questionTask.id} locale={locale} content={questionTask.agentPlan.message!} question={questionTask.agentPlan.question} disabled={readOnly || conversationSubmitting || designGenerationBusy} onClose={() => setDismissedQuestionId(questionTask.id)} onAnswer={(answer) => submit(answer)} /></>}
         <ConversationDock
           defaultImageCount={defaultImageCount}
@@ -1064,7 +1085,9 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
           value={message}
           attachments={attachments}
           readOnly={readOnly}
-          busy={conversationSubmitting || designGenerationBusy || Boolean(latestAnalysisTask?.state === 'queued' || latestAnalysisTask?.state === 'running')}
+          busy={designConversation.available ? designConversation.running || conversationSubmitting || designConversation.sending : conversationSubmitting || designGenerationBusy || Boolean(latestAnalysisTask?.state === 'queued' || latestAnalysisTask?.state === 'running')}
+          allowBusySubmit={designConversation.available && designConversation.ready && !conversationSubmitting && !designConversation.sending}
+          onStop={designConversation.available ? () => { void designConversation.stop(); } : undefined}
           conversationConnected={conversationConnected}
           designer={designer}
           designerOptions={designerOptions}
@@ -1072,7 +1095,7 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
           generationRatio={project.generationRatio ?? 'original'}
           onGenerationRatioChange={onGenerationRatioChange}
           textareaLabel={t(locale, '设计需求', 'Design request')}
-          placeholder={questionTask ? t(locale, '选择上方选项，或输入你的回答…', 'Choose an option above or type your answer…') : t(locale, '描述你想生成的设计…', 'Describe the design you want…')}
+          placeholder={designConversation.available && designConversation.running ? t(locale, '可以继续补充要求或调整方向…', 'Add requirements or change direction…') : questionTask ? t(locale, '选择上方选项，或输入你的回答…', 'Choose an option above or type your answer…') : t(locale, '描述你想生成的设计…', 'Describe the design you want…')}
           submitLabel={t(locale, '发送', 'Send')}
           onValueChange={setMessage}
           onAttachmentsChange={(next) => {

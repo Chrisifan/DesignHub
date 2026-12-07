@@ -89,6 +89,7 @@ const isToolCandidate = (value: unknown): value is ToolCandidate => isRecord(val
   && (value.model === undefined || typeof value.model === 'string')
   && (value.remoteRequestId === undefined || typeof value.remoteRequestId === 'string');
 const isGenerationSlot = (value: unknown): value is DesignGenerationSlot => isRecord(value)
+  && (value.checkpoint === undefined || isRecord(value.checkpoint) && (value.checkpoint.correctionAttempted === undefined || typeof value.checkpoint.correctionAttempted === 'boolean'))
   && Object.keys(value).every((key) => ['id', 'direction', 'state', 'attempt', 'remoteRequestId', 'assetId', 'candidateId', 'errorCode', 'diagnostic', 'providerFailure', 'cost', 'review', 'checkpoint'].includes(key))
   && (value.checkpoint === undefined || isRecord(value.checkpoint) && typeof value.checkpoint.id === 'string' && /^[a-zA-Z0-9_-]{1,200}$/u.test(value.checkpoint.id) && typeof value.checkpoint.designId === 'string' && ['generated', 'ready', 'imported'].includes(String(value.checkpoint.stage)) && (value.checkpoint.assetId === undefined || typeof value.checkpoint.assetId === 'string') && (value.checkpoint.review === undefined || isDrawingReview(value.checkpoint.review)) && (value.checkpoint.cost === null || typeof value.checkpoint.cost === 'number' && Number.isFinite(value.checkpoint.cost) && value.checkpoint.cost >= 0))
   && drawingGenerationSlotIds.includes(value.id as DesignGenerationSlotId)
@@ -283,4 +284,20 @@ export const saveTaskState = async (handle: ProjectLibraryHandle, workspaceId: s
     throw error;
   }
   return true;
+};
+
+/** Explicit recovery only: preserve independently valid records; the caller backs up the source. */
+export const recoverValidTaskRecords = (value: unknown, libraryId: string): TaskRecord[] => {
+  if (!Array.isArray(value)) return [];
+  const records = value.flatMap((entry) => {
+    try {
+      assertNoRemovedDocumentSchema(entry);
+      const task = normalizeLoadedTaskRecord(entry, libraryId);
+      return task ? [task] : [];
+    } catch { return []; }
+  });
+  const counts = new Map<string, number>();
+  for (const task of records) counts.set(task.id, (counts.get(task.id) ?? 0) + 1);
+  // Duplicate identities are ambiguous; keep their originals in the backup only.
+  return structuredClone(records.filter((task) => counts.get(task.id) === 1));
 };

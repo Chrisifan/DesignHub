@@ -123,7 +123,7 @@ it('accepts an explicit creation-draft source', async () => {
 
 it('retries only through the active trusted workspace', async () => {
   const fixture = makeFixture('http://localhost:5173/?preview=1');
-  const workspace = { library: { libraryId: 'workspace-1' } };
+  const workspace = { library: { libraryId: 'workspace-1', openMode: 'writable' } };
   const retry = retryTaskHandler(fixture.window, 'http://localhost:5173/?preview=1', () => workspace as never, async (_workspace, taskId) => ({ ...task, id: `${taskId}-retry`, state: 'running' }));
   await expect(retry(fixture.event, { libraryId: 'workspace-1', taskId: 'task-1' })).resolves.toMatchObject({ id: 'task-1-retry' });
   await expect(retry(fixture.event, { libraryId: 'workspace-2', taskId: 'task-1' })).resolves.toBeNull();
@@ -286,4 +286,13 @@ it('validates the default count and accepts retries for the extended drawing out
   for (const count of [0, 9, '3', 2.5]) await expect(submit(fixture.event, { ...input, defaultImageCount: count })).resolves.toBeNull();
   const retry = createDesignGenerationSlotRetryHandler(fixture.window, 'http://localhost:5173/', () => workspace as never, async () => task);
   await expect(retry(fixture.event, { libraryId: 'workspace-1', taskId: 'task', slotId: 'image-8' })).resolves.toEqual(task);
+});
+
+it('rejects legacy retries for Agent-owned children so a renderer cannot bypass run budgets', async () => {
+  const fixture = makeFixture('http://localhost:5173/');
+  const workspace = { library: { libraryId: 'workspace-1', openMode: 'writable' } };
+  const retry = vi.fn(async () => task);
+  const handler = agentIpc.retryTaskHandler(fixture.window, 'http://localhost:5173/', () => workspace as never, retry);
+  expect(await handler(fixture.event, { libraryId: 'workspace-1', taskId: 'agent-child-abc' })).toBeNull();
+  expect(retry).not.toHaveBeenCalled();
 });

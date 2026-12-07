@@ -59,3 +59,16 @@ it('collapses project navigation on entry, lets the user expand it, and restores
   fireEvent.click(screen.getByRole('button', { name: 'Return home' }));
   expect(navigation).toHaveAttribute('data-collapsed', 'false');
 });
+
+it('starts home design requests through the same conversation engine without a separate image-model gate', async () => {
+  const sendAgentMessage = vi.fn(async () => ({ id: 'conversation' }));
+  const createProjectContainer = vi.fn(async () => ({ projectId: 'created' }));
+  const legacy = vi.fn(async () => null);
+  window.designhub = { listActiveProjects: async () => [], createProjectContainer, sendAgentMessage: sendAgentMessage as never, submitConversation: legacy };
+  renderStudio();
+  const input = await screen.findByRole('textbox', { name: 'Design request' });
+  fireEvent.change(input, { target: { value: 'Discuss a restrained poster layout' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send and create project' }));
+  await waitFor(() => expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ libraryId: library.libraryId, projectId: 'created', message: 'Discuss a restrained poster layout' })));
+  expect(legacy).not.toHaveBeenCalled();
+});

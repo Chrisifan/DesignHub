@@ -1,9 +1,15 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { AgentTimeline } from './AgentTimeline';
+import { defaultAgentBudgetLimits, type AgentRun } from '../../features/agent/run-model';
 import type { TaskRecord } from '../../features/tasks/state';
 const task: TaskRecord = { id: 'turn', requestId: 'request', agentTurn: true, state: 'running', cancelRequested: false, attempt: 1, capability: 'design-generation', source: { kind: 'project', id: 'project' }, requestText: '生成海报', agentEvents: [{ kind: 'planning', at: '2026-12-03T00:00:00Z', detail: '正在明确三张海报的主体' }] };
 const props = { locale: 'zh-CN' as const, tasks: [task], designs: [], projectId: 'project', selectedDesignIds: [], readOnly: false, onFocusDesign: vi.fn(), onCancel: vi.fn(), onRetry: vi.fn() };
+it('keeps run-owned image steps in their parent run rather than duplicate conversation turns', () => {
+  const child: TaskRecord = { ...task, id: 'agent-child-image', requestId: 'agent-child-image', agentTurn: false, capability: 'image-editing', requestText: 'INTERNAL CHILD PROMPT' };
+  render(<AgentTimeline {...props} tasks={[child]} />);
+  expect(screen.queryByText('INTERNAL CHILD PROMPT')).toBeNull();
+});
 it('shows stopping until execution acknowledges cancellation and prevents duplicate stop requests', () => {
   const { rerender } = render(<AgentTimeline {...props} tasks={[{ ...task, cancelRequested: true }]} />);
   expect(screen.getByRole('button', { name: '正在停止…' })).toBeDisabled();
@@ -69,4 +75,25 @@ it('places each review beside its thumbnail and shows review details in a toolti
   fireEvent.click(within(first).getByRole('button', { name: '在画布中查看 图片 1' }));
   expect(props.onFocusDesign).toHaveBeenCalledWith(designs[0]);
   expect(container.querySelector('.agent-process-spinner')).toBeNull();
+});
+
+it('merges durable conversational messages with old task history in one log', () => {
+  const run: AgentRun = { version: 1, id: 'new-run', libraryId: 'library', projectId: 'project', goal: 'Create poster\nMake it blue', messages: [{ id: 'initial', role: 'user', text: 'Create poster', createdAt: '2026-12-04T00:00:00Z' }, { id: 'guidance', role: 'user', text: 'Make it blue', createdAt: '2026-12-04T00:01:00Z' }], pendingGuidance: true, state: 'running', planningComplete: false, revision: 0, steps: [], artifacts: [], approvals: [], acceptance: { status: 'unverified', checks: [] }, budget: { limits: { ...defaultAgentBudgetLimits }, used: { toolExecutions: 0, imageCalls: 0, reasoningCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null }, createdAt: '2026-12-04T00:00:00Z', updatedAt: '2026-12-04T00:01:00Z' };
+  const { container } = render(<AgentTimeline {...props} runs={[run]} notify={vi.fn()} />);
+  expect(screen.getAllByRole('log')).toHaveLength(1);
+  expect([...container.querySelectorAll('.project-chat-user')].map((entry) => entry.textContent)).toEqual(['生成海报', 'Create poster', 'Make it blue']);
+  expect(screen.getByText('已收到补充要求，当前操作完成后采用新方向。')).toBeVisible();
+  expect(screen.queryByText('设计 Agent')).toBeNull();
+});
+
+it('keeps earlier assistant replies with their original user message after guidance', async () => {
+  const run: AgentRun = { version: 1, id: 'history', libraryId: 'library', projectId: 'project', goal: 'First\nSecond', messages: [{ id: 'first-message', role: 'user', text: 'First', createdAt: '2026-12-04T00:00:00Z' }, { id: 'second-message', role: 'user', text: 'Second', createdAt: '2026-12-04T00:01:00Z' }], state: 'completed', planningComplete: true, revision: 1, steps: [{ id: 'first-reply', tool: 'discuss', messageId: 'first-message', params: {}, dependsOn: [], state: 'completed', attempt: 1, summary: 'First answer' }, { id: 'second-reply', tool: 'discuss', messageId: 'second-message', params: {}, dependsOn: [], state: 'completed', attempt: 1, summary: 'Second answer' }], artifacts: [], approvals: [], acceptance: { status: 'passed', checks: [] }, budget: { limits: { ...defaultAgentBudgetLimits }, used: { toolExecutions: 2, imageCalls: 0, reasoningCalls: 2, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null }, createdAt: '2026-12-04T00:00:00Z', updatedAt: '2026-12-04T00:01:00Z' };
+  render(<AgentTimeline {...props} tasks={[]} runs={[run]} />);
+  const first = screen.getByText('First', { exact: true }).closest('article')!;
+  const second = screen.getByText('Second', { exact: true }).closest('article')!;
+  expect(within(first).getByText('First answer')).toBeVisible();
+  expect(within(first).queryByText('Second answer')).toBeNull();
+  expect(within(second).getByText('Second answer')).toBeVisible();
+  expect(within(second).queryByText('First answer')).toBeNull();
+  await waitFor(() => expect(screen.queryByText('正在读取记住的要求…')).toBeNull());
 });

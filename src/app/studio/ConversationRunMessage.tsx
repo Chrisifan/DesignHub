@@ -1,0 +1,313 @@
+import { useEffect, useRef, useState } from 'react';
+import { agentBudgetKeys, type AgentBudgetKey, type AgentRun, type AgentStep } from '../../features/agent/run-model';
+import type { EvidenceSource } from '../../features/agent/evidence';
+import { AnalysisMessageBody } from './AnalysisPanel';
+import type { ManagedAsset } from '../../features/assets/import-assets';
+import { MaskEditor } from '../../features/canvas/MaskEditor';
+import type { ImageSize, Region } from '../../features/canvas/selection';
+import { rasterizeMask } from '../../features/image-tools/mask-rasterizer';
+import { getDesktopApi } from '../../platform/runtime';
+import { type AgentRunControl } from '../../platform/agent-contracts';
+import type { Locale } from '../i18n';
+import { Icon, t } from './ui';
+import { agentRunArtifactTitle, agentRunStepLabel } from './agent-run-copy';
+import './conversation-run.css';
+import { useStreamedText } from './use-streamed-text';
+
+type RunPatch = Omit<AgentRunControl, 'libraryId' | 'projectId' | 'runId'>;
+type RunControl = (patch: RunPatch, onSuccess?: () => void) => Promise<void>;
+const states: Record<string, [string, string]> = { running: ['运行中', 'Running'], paused: ['已暂停', 'Paused'], 'waiting-input': ['等待输入', 'Waiting for input'], 'waiting-approval': ['等待确认', 'Waiting for approval'], completed: ['已完成', 'Completed'], partial: ['部分完成', 'Partially completed'], failed: ['失败', 'Failed'], stopped: ['已停止', 'Stopped'], pending: ['待执行', 'Pending'], blocked: ['已阻塞', 'Blocked'], unknown: ['结果未知', 'Result unknown'], passed: ['通过', 'Passed'], unverified: ['未验证', 'Unverified'] };
+const budgetLabels: Record<AgentBudgetKey, [string, string]> = { toolExecutions: ['工具执行', 'Tool executions'], imageCalls: ['图片请求', 'Image requests'], reasoningCalls: ['推理与视觉请求', 'Reasoning and vision requests'], searches: ['搜索', 'Searches'], extracts: ['页面提取', 'Page extracts'], correctionsPerImage: ['每张修正次数', 'Corrections per image'] };
+const reasons: Record<string, [string, string]> = {
+  CONTEXT_REQUIRED_TOO_LARGE: ['目标和必要上下文超出模型窗口，请缩短目标或调整上下文额度。', 'The required context exceeds the model window. Shorten the goal or adjust context limits.'],
+  AGENT_BUDGET_EXCEEDED: ['此步骤需要提高预算上限。', 'This step needs a higher budget limit.'],
+  PROVIDER_RESULT_UNKNOWN: ['上次请求的结果未知。重试可能再次产生费用。', 'The previous request has an unknown result. Retrying may incur another charge.'],
+  AGENT_MASK_REQUIRED: ['请为编辑选择遮罩图片。', 'Choose a mask image for this edit.'],
+  AGENT_EXPORT_DIRECTORY_REQUIRED: ['请选择导出目录。', 'Choose an export folder.'],
+  AGENT_EXPORT_UNVERIFIED: ['图片尚未通过检查，暂未导出。你可以继续说明需要调整的地方。', 'The image has not passed inspection and was not exported. Tell me what to adjust next.'],
+  AGENT_WATERMARK_RIGHTS_REQUIRED: ['仅在您有权移除水印时确认。', 'Approve only if you have the rights to remove the watermark.'],
+  AGENT_APPROVAL_REJECTED: ['确认请求已拒绝。', 'The approval request was declined.'],
+  AGENT_PROJECT_BUSY: ['请先完成或停止当前任务。', 'Finish or stop the current task first.'],
+  AGENT_TOOL_FAILED: ['此步骤未能完成。', 'This step could not finish.'],
+  AGENT_TOOL_PARAMS_INVALID: ['此步骤的输入无效。', 'The input for this step is invalid.'],
+  AGENT_PAUSED: ['任务已暂停。', 'The task is paused.'],
+  AGENT_STOPPED: ['任务已停止。', 'The task has stopped.'],
+  AGENT_USER_ACCEPTED: ['已手动接受此结果。', 'You accepted this result.'],
+};
+const textFor = (locale: Locale, key: string) => {
+  const copy = Object.hasOwn(states, key) ? states[key] : Object.hasOwn(reasons, key) ? reasons[key] : undefined;
+  return copy ? t(locale, ...copy) : /^[A-Z][A-Z0-9_]+$/u.test(key) ? t(locale, '此步骤未能完成，请检查连接或补充要求。', 'This step could not finish. Check the connection or clarify the request.') : key;
+};
+const exportName = (path: string) => { const name = path.split(/[/\\]/u).at(-1) ?? path; return name.length > 48 ? `${name.slice(0, 25)}…${name.slice(-12)}` : name; };
+
+export const ConversationRunMessage = ({ run, locale, readOnly, otherActive = false, historical = false, waitingForPrevious = false, notify, onChanged }: { run: AgentRun; locale: Locale; readOnly: boolean; otherActive?: boolean; historical?: boolean; waitingForPrevious?: boolean; notify: (message: string) => void; onChanged?: () => void | Promise<void> }) => {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const inFlight = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const control: RunControl = async (patch, success) => {
+    if (readOnly || inFlight.current) return;
+    inFlight.current = true; setBusy(true); setError('');
+    try {
+      const result = await getDesktopApi().controlAgentRun?.({ libraryId: run.libraryId, projectId: run.projectId, runId: run.id, ...patch });
+      if (!result) throw new Error('AGENT_ACTION_UNAVAILABLE');
+      if (!mounted.current) return;
+      success?.(); await onChanged?.();
+    } catch (cause) {
+      if (!mounted.current) return;
+      const code = cause instanceof Error ? Object.keys(reasons).find((value) => cause.message.includes(value)) : undefined;
+      const message = code ? textFor(locale, code) : t(locale, '操作未完成，请重试。', 'Could not complete the action. Try again.');
+      setError(message); notify(message);
+    } finally { inFlight.current = false; if (mounted.current) setBusy(false); }
+  };
+  const chooseDirectory = async () => {
+    if (readOnly || inFlight.current) return;
+    inFlight.current = true; setBusy(true); setError('');
+    try {
+      const chosen = await getDesktopApi().chooseAgentExportDirectory?.({ libraryId: run.libraryId, projectId: run.projectId });
+      if (!chosen || !mounted.current) return;
+      inFlight.current = false;
+      await control({ action: 'resume' });
+    } catch { if (mounted.current) setError(t(locale, '无法选择导出目录。', 'Could not select an export folder.')); }
+    finally { inFlight.current = false; if (mounted.current) setBusy(false); }
+  };
+  return <div className="conversation-run-response">
+    {error && <p role="alert">{error}</p>}
+    <RunResponse run={run} locale={locale} disabled={readOnly || busy} otherActive={otherActive} control={control} historical={historical} waitingForPrevious={waitingForPrevious} />
+    {!historical && run.pauseReason === 'AGENT_EXPORT_DIRECTORY_REQUIRED' && <button type="button" disabled={readOnly || busy || otherActive} onClick={() => { void chooseDirectory(); }}>{t(locale, '选择导出目录', 'Choose export folder')}</button>}
+  </div>;
+};
+
+const RunResponse = ({ run, locale, disabled, otherActive, control, historical, waitingForPrevious }: {
+  run: AgentRun; locale: Locale; disabled: boolean; otherActive: boolean; control: RunControl; historical: boolean; waitingForPrevious: boolean;
+}) => {
+  const [processOpen, setProcessOpen] = useState<boolean>();
+  const pending = historical ? [] : run.approvals.filter((approval) => approval.state === 'pending');
+  const artifacts = run.artifacts.filter((artifact) => artifact.kind === 'export');
+  const hasEvidence = run.artifacts.some((artifact) => artifact.kind === 'evidence');
+  const steps = run.steps.filter((step) => step.tool !== 'discuss' && step.state !== 'pending');
+  const runningStep = steps.find((step) => step.state === 'running');
+  const lastToolIndex = run.steps.reduce((last, step, index) => step.tool !== 'discuss' ? index : last, -1);
+  const processSteps = run.steps.filter((step, index) => step.tool !== 'discuss' ? step.state !== 'pending' : step.state === 'completed' && step.summary && (index < lastToolIndex || step.params.purpose === 'progress'));
+  const replies = run.steps.filter((step, index) => index > lastToolIndex && step.tool === 'discuss' && step.params.purpose !== 'progress' && step.state === 'completed' && step.summary).slice(-1);
+  const thinking = !historical && run.state === 'running' && !runningStep && !waitingForPrevious && replies.length === 0;
+  const live = Boolean(runningStep) || thinking;
+  const currentProgress = !historical && !run.pendingGuidance && (!run.progress?.messageId || run.progress.messageId === run.messages?.at(-1)?.id) ? run.progress : undefined;
+  const replyPreview = thinking && currentProgress?.kind === 'reply' && !run.steps.some((step) => step.id === currentProgress.stepId && step.state === 'completed') ? currentProgress.text : undefined;
+  const textIdentity = `${run.id}:${run.messages?.at(-1)?.id ?? 'initial'}`;
+  const replyText = useStreamedText(replyPreview || replies[0]?.summary || '', `${textIdentity}:reply`, Boolean(replyPreview));
+  const thinkingText = useStreamedText(currentProgress?.kind !== 'reply' ? currentProgress?.text ?? '' : '', `${textIdentity}:thinking:${currentProgress?.stepId ?? run.revision}`, thinking && !replyPreview);
+  const processLive = live && !replyPreview;
+  const processLabel = !processLive ? t(locale, '处理过程', 'Process') : thinking ? t(locale, '思考中', 'Thinking') : runningStep?.tool === 'inspect-image' ? t(locale, '正在检查', 'Checking') : ['generate-image', 'edit-image', 'inpaint', 'replace-background'].includes(runningStep?.tool ?? '') ? t(locale, '正在作图', 'Drawing') : t(locale, '正在处理', 'Processing');
+  const needsInput = !historical && run.state === 'waiting-input';
+  return <article className="conversation-run__run" aria-label={run.goal}>
+    {(thinking || processSteps.length > 0) && <details className="agent-turn-process conversation-run__process" open={processOpen ?? ((live && !replyPreview) || needsInput)}>
+      <summary onClick={(event) => { event.preventDefault(); setProcessOpen((value) => !(value ?? (processLive || needsInput))); }}><span className={processLive ? 'agent-progress-text' : undefined} role={processLive ? 'status' : undefined}>{processLabel}</span><Icon name="chevron-down" size={13} /></summary>
+      <ol className="conversation-run__steps">
+      {processSteps.map((step) => {
+        if (step.tool === 'discuss') return <li key={step.id} className="conversation-run__thinking"><AnalysisMessageBody text={step.summary!} /></li>;
+        const needsMask = !historical && run.state === 'waiting-input' && step.state === 'waiting-input' && (step.tool === 'inpaint' || step.tool === 'remove-watermark' || step.errorCode === 'AGENT_MASK_REQUIRED');
+        return <li key={step.id} data-step-state={step.state}>
+          <div className="conversation-run__step-line"><Icon name={step.state === 'completed' ? 'check' : ['failed', 'unknown', 'blocked'].includes(step.state) ? 'circle-alert' : 'clock'} size={12} />
+          <span className={step.state === 'running' ? 'agent-progress-text' : undefined}>{agentRunStepLabel(locale, step)}</span><small>{textFor(locale, step.state)}</small></div>
+          {step.errorCode && <small>{textFor(locale, step.errorCode)}</small>}
+          {needsMask && <MaskInput key={run.revision} run={run} step={step} locale={locale} disabled={disabled || otherActive} control={control} />}
+        </li>;
+      })}
+      {thinking && !replyPreview && thinkingText && <li className="conversation-run__thinking"><span className="agent-progress-text">{thinkingText}</span></li>}
+    </ol></details>}
+    {!historical && run.pendingGuidance && <p className="conversation-run__muted" role="status">{t(locale, '已收到补充要求，当前操作完成后采用新方向。', 'Guidance received. It will apply after the current operation.')}</p>}
+    {needsInput && run.pauseReason && !pending.some((approval) => approval.reason === run.pauseReason) && <p>{textFor(locale, run.pauseReason)}</p>}
+    {replyText && <AnalysisMessageBody key="reply" text={replyText} />}
+    {!historical && replies.length === 0 && ['partial', 'failed', 'paused', 'stopped'].includes(run.state) && <p>{run.state === 'stopped' || run.state === 'paused' ? t(locale, '已停止处理。你可以继续发送要求。', 'Processing stopped. You can send another message.') : t(locale, '这次处理未能全部完成。你可以查看已有结果，继续说明需要调整的地方。', 'I could not finish all the changes. Review the available result and tell me what to adjust.')}</p>}
+    {!historical && run.state === 'completed' && replies.length === 0 && <p>{run.artifacts.some((artifact) => artifact.kind === 'image') ? t(locale, '已完成，可在画布查看结果。', 'Done. View the result on the canvas.') : t(locale, '已完成本轮处理。', 'This request is complete.')}</p>}
+    {artifacts.length > 0 && <ul className="conversation-run__artifacts">{artifacts.map((artifact) => <li key={artifact.id}>{artifact.kind === 'export' && <small>{t(locale, '已导出', 'Exported')} · </small>}<span title={artifact.title}>{artifact.kind === 'export' ? exportName(artifact.title) : agentRunArtifactTitle(locale, artifact, run.steps.find((step) => step.id === artifact.sourceStepId))}</span></li>)}</ul>}
+    {hasEvidence && <EvidenceList run={run} locale={locale} />}
+    {pending.map((approval) => <div className="conversation-run__approval" key={approval.id}>
+      <p>{textFor(locale, approval.reason)}</p>
+      {approval.requestedLimits && <dl className="conversation-run__requested-limits">
+        {agentBudgetKeys.map((key) => {
+          const requested = approval.requestedLimits?.[key];
+          return requested === undefined ? null : <div key={key}><dt>{t(locale, ...budgetLabels[key])}</dt><dd>{run.budget.limits[key]} → {requested}</dd></div>;
+        })}
+      </dl>}
+      <div className="conversation-run__actions">
+        <button type="button" disabled={disabled || otherActive} onClick={() => { void control({ action: 'approve', approvalId: approval.id }); }}>{t(locale, '确认执行', 'Approve')}</button>
+        <button type="button" disabled={disabled} onClick={() => { void control({ action: 'reject', approvalId: approval.id }); }}>{t(locale, '拒绝执行', 'Reject')}</button>
+      </div>
+    </div>)}
+  </article>;
+};
+
+const maskSourceAssetId = (run: AgentRun, step: AgentStep): string | undefined => {
+  const { sourceAssetId, sourceArtifactId, sourceStepId } = step.params;
+  if (typeof sourceAssetId === 'string') return sourceAssetId;
+  return [...run.artifacts].reverse().find((artifact) => artifact.kind === 'image' && artifact.projectId === run.projectId && (typeof sourceArtifactId === 'string' ? artifact.id === sourceArtifactId : typeof sourceStepId === 'string' && artifact.sourceStepId === sourceStepId))?.assetId;
+};
+
+const maskPreviewUrl = async (bytes: Uint8Array, mimeType: string): Promise<string> => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('IMAGE_READ_FAILED'));
+  reader.onerror = () => reject(new Error('IMAGE_READ_FAILED'));
+  reader.readAsDataURL(new Blob([new Uint8Array(bytes).buffer], { type: mimeType }));
+});
+
+const imageSize = (value: { width?: number; height?: number } | undefined): value is ImageSize => typeof value?.width === 'number' && typeof value.height === 'number' && Number.isSafeInteger(value.width) && Number.isSafeInteger(value.height) && value.width > 0 && value.height > 0;
+
+const maskBounds = (regions: readonly Region[]): Region => {
+  const x = Math.floor(Math.min(...regions.map((region) => region.x)));
+  const y = Math.floor(Math.min(...regions.map((region) => region.y)));
+  return { x, y, width: Math.ceil(Math.max(...regions.map((region) => region.x + region.width))) - x, height: Math.ceil(Math.max(...regions.map((region) => region.y + region.height))) - y };
+};
+
+const MaskInput = ({ run, step, locale, disabled, control }: { run: AgentRun; step: AgentStep; locale: Locale; disabled: boolean; control: RunControl }) => {
+  const [assets, setAssets] = useState<ManagedAsset[]>();
+  const [failed, setFailed] = useState(false);
+  const [assetId, setAssetId] = useState('');
+  const [drawing, setDrawing] = useState(false);
+  const [preview, setPreview] = useState<(ImageSize & { url: string })>();
+  const [regions, setRegions] = useState<Region[]>([]);
+  const [error, setError] = useState<'load' | 'size' | 'import'>();
+  const [saving, setSaving] = useState(false);
+  const inFlight = useRef(false);
+  const active = useRef(false);
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const { libraryId, projectId } = run;
+  const sourceId = maskSourceAssetId(run, step);
+  const source = assets?.find((asset) => asset.id === sourceId);
+  useEffect(() => {
+    let current = true;
+    void Promise.resolve(getDesktopApi().listAssets?.({ libraryId, projectId })).then((listed) => {
+      if (!current) return;
+      if (!listed) { setFailed(true); return; }
+      setAssets(listed.filter((asset) => asset.managed && asset.mimeType.startsWith('image/')));
+    }).catch(() => { if (current) setFailed(true); });
+    return () => { current = false; };
+  }, [libraryId, projectId]);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  useEffect(() => {
+    if (!drawing || !sourceId) return;
+    let current = true;
+    setPreview(undefined); setError(undefined); setRegions([]);
+    const load = async () => {
+      const api = getDesktopApi();
+      const bytes = await api.readAsset?.({ libraryId, projectId, assetId: sourceId });
+      if (!current) return;
+      if (!bytes?.length) throw new Error('IMAGE_READ_FAILED');
+      const url = await maskPreviewUrl(bytes, source?.mimeType ?? 'image/png');
+      if (!current) return;
+      let dimensions = source?.decode;
+      if (!imageSize(dimensions)) {
+        const project = await api.getProjectMetadata?.(libraryId, projectId);
+        if (!current) return;
+        dimensions = project?.designs?.find((design) => design.assetId === sourceId);
+      }
+      if (!imageSize(dimensions)) {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        dimensions = { width: image.naturalWidth, height: image.naturalHeight };
+      }
+      if (!current) return;
+      if (!imageSize(dimensions)) throw new Error('IMAGE_READ_FAILED');
+      if (dimensions.width > 8192 || dimensions.height > 8192) { setError('size'); return; }
+      setPreview({ width: dimensions.width, height: dimensions.height, url });
+    };
+    void load().catch(() => { if (current) setError('load'); });
+    return () => { current = false; };
+  }, [drawing, libraryId, projectId, source, sourceId]);
+  const applyMask = async (selectedRegions: Region[]) => {
+    if (disabledRef.current || inFlight.current || !preview || !selectedRegions.length) return;
+    inFlight.current = true; setSaving(true); setError(undefined);
+    try {
+      const mask = rasterizeMask({ width: preview.width, height: preview.height, shapes: selectedRegions.map((region) => ({ kind: 'rectangle', region })) });
+      const items = await getDesktopApi().importAssets?.({ libraryId, projectId, items: [{ name: `agent-mask-${crypto.randomUUID()}.png`, mimeType: mask.mimeType, data: mask.bytes, metadata: { purpose: 'agent-mask', tool: step.tool } }] });
+      if (!active.current || disabledRef.current) return;
+      const saved = items?.find((item) => item.status === 'success');
+      if (!saved) throw new Error('MASK_PERSISTENCE_FAILED');
+      await control({ action: 'input', stepId: step.id, params: { maskAssetId: saved.asset.id, region: maskBounds(selectedRegions) } }, () => setDrawing(false));
+    } catch { if (active.current) setError('import'); }
+    finally { inFlight.current = false; if (active.current) setSaving(false); }
+  };
+  const selected = assets?.some((asset) => asset.id === assetId);
+  return <><form className="conversation-run__step-action" onSubmit={(event) => {
+    event.preventDefault();
+    if (selected && !disabled && !saving) void control({ action: 'input', stepId: step.id, params: { maskAssetId: assetId } });
+  }}>
+    <label>{t(locale, '遮罩图片', 'Mask image')}<select disabled={disabled || saving || !assets?.length} value={assetId} onChange={(event) => setAssetId(event.target.value)}>
+      <option value="">{t(locale, '选择项目图片', 'Select a project image')}</option>
+      {assets?.map((asset) => <option key={asset.id} value={asset.id}>{asset.name}</option>)}
+    </select></label>
+    {failed ? <p role="status">{t(locale, '无法加载项目图片。', 'Could not load project images.')}</p> : !assets ? <p role="status">{t(locale, '正在加载项目图片…', 'Loading project images…')}</p> : assets.length === 0 && !sourceId && <p>{t(locale, '请先将遮罩图片导入项目。', 'Import a mask image into the project first.')}</p>}
+    <div className="conversation-run__actions">
+      <button type="submit" disabled={disabled || saving || !selected}>{t(locale, '使用遮罩并继续', 'Use mask and continue')}</button>
+      {sourceId && !drawing && <button type="button" disabled={disabled || saving || (!assets && !failed)} onClick={() => setDrawing(true)}>{t(locale, '绘制遮罩', 'Draw mask')}</button>}
+    </div>
+  </form>
+    {drawing && <div className="conversation-run__step-action">
+      {preview ? <div style={{ width: `min(100%, ${320 * preview.width / preview.height}px, ${40 * preview.width / preview.height}vh)` }}>
+        <MaskEditor locale={locale} image={preview} imageUrl={preview.url} regions={regions} readOnly={disabled || saving} onChange={setRegions} onApply={(selection) => { void applyMask(selection); }} onCancel={() => { if (!inFlight.current) setDrawing(false); }} />
+      </div> : !error && <p role="status">{t(locale, '正在加载原图…', 'Loading source image…')}</p>}
+      {error && <p role="alert">{error === 'size' ? t(locale, '绘制遮罩时，图片边长不得超过 8192 像素。', 'Mask drawing supports images up to 8192 pixels on each side.') : error === 'load' ? t(locale, '无法加载原图。', 'Could not load the source image.') : t(locale, '无法保存遮罩。请重试。', 'Could not save the mask. Try again.')}</p>}
+      {!preview && error && <button type="button" onClick={() => setDrawing(false)}>{t(locale, '关闭', 'Close')}</button>}
+    </div>}
+  </>;
+};
+
+const isWebSource = (url: string) => {
+  try {
+    const parsed = new URL(url);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+};
+
+const EvidenceList = ({ run, locale }: { run: AgentRun; locale: Locale }) => {
+  const [open, setOpen] = useState(false);
+  const [sources, setSources] = useState<EvidenceSource[]>();
+  const [error, setError] = useState<'load' | 'open'>();
+  const { libraryId, projectId, id: runId } = run;
+  const revision = run.artifacts.length;
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    const scope = { libraryId, projectId, runId };
+    void Promise.resolve(getDesktopApi().listAgentEvidence?.(scope)).then((entries) => {
+      if (!current) return;
+      if (!entries) { setError('load'); return; }
+      setSources(entries);
+      setError(undefined);
+    }).catch(() => { if (current) setError('load'); });
+    return () => { current = false; };
+  }, [open, libraryId, projectId, runId, revision]);
+  const openSource = async (source: EvidenceSource) => {
+    if (!isWebSource(source.url)) return;
+    try {
+      const opened = await getDesktopApi().openAgentEvidence?.({ libraryId, projectId, runId, evidenceId: source.id });
+      setError(opened ? undefined : 'open');
+    } catch {
+      setError('open');
+    }
+  };
+  return <details open={open}>
+    <summary onClick={(event) => { event.preventDefault(); setOpen((value) => !value); }}>{t(locale, '来源', 'Sources')}</summary>
+    {open && <>
+      {error === 'load' ? <p role="status">{t(locale, '无法加载来源。', 'Could not load sources.')}</p> : !sources && <p role="status">{t(locale, '正在加载来源…', 'Loading sources…')}</p>}
+      {error === 'open' && <p role="status">{t(locale, '无法打开来源。', 'Could not open the source.')}</p>}
+      {sources?.length === 0 && <p>{t(locale, '没有可查看的来源。', 'No sources are available.')}</p>}
+      {sources && sources.length > 0 && <ul className="conversation-run__sources">{sources.map((source) => <li key={source.id}>
+        {isWebSource(source.url) ? <button className="conversation-run__source-link" type="button" onClick={() => { void openSource(source); }}>{source.title || source.url}</button> : <strong>{source.title || source.url}</strong>}
+        <small>{source.url}</small>
+        {source.excerpt && <p>{source.excerpt}</p>}
+        {Number.isFinite(Date.parse(source.retrievedAt)) && <time dateTime={source.retrievedAt}>{new Date(source.retrievedAt).toLocaleString(locale)}</time>}
+      </li>)}</ul>}
+    </>}
+  </details>;
+};
+

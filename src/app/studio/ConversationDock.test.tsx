@@ -260,3 +260,42 @@ it('offers a default output count beside style and reports changes', () => {
   fireEvent.click(screen.getByRole('option', { name: '3 张' }));
   expect(onDefaultImageCountChange).toHaveBeenCalledWith(3);
 });
+
+for (const variant of ['compact', 'expanded'] as const) {
+  it(`switches the ${variant} running task control from stop to send when a draft is entered`, () => {
+    const props = makeProps();
+    const stop = vi.fn();
+    const { rerender } = render(<ConversationDock {...props} value="" variant={variant} busy allowBusySubmit onStop={stop} />);
+    const stopButton = screen.getByRole('button', { name: '停止' });
+    expect(stopButton).toBeEnabled();
+    expect(stopButton).toHaveClass('conversation-dock__send-control');
+    expect(screen.queryByRole('button', { name: props.submitLabel })).not.toBeInTheDocument();
+    fireEvent.click(stopButton);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(props.onSubmit).not.toHaveBeenCalled();
+
+    rerender(<ConversationDock {...props} variant={variant} busy allowBusySubmit onStop={stop} />);
+    const sendButton = screen.getByRole('button', { name: props.submitLabel });
+    expect(sendButton).toBeEnabled();
+    expect(sendButton.querySelector('.ui-icon')).toHaveAttribute('style', expect.stringContaining('arrow-up.svg'));
+    expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument();
+    fireEvent.click(sendButton);
+    expect(props.onSubmit).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+
+    fireEvent.keyDown(screen.getByRole('textbox', { name: '设计需求' }), { key: 'Enter' });
+    expect(props.onSubmit).toHaveBeenCalledTimes(2);
+    rerender(<ConversationDock {...props} value={' \n '} variant={variant} busy allowBusySubmit onStop={stop} />);
+    expect(screen.getByRole('button', { name: '停止' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: props.submitLabel })).not.toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole('textbox', { name: '设计需求' }), { key: 'Enter' });
+    expect(props.onSubmit).toHaveBeenCalledTimes(2);
+    expect(stop).toHaveBeenCalledOnce();
+
+    rerender(<ConversationDock {...props} value="" variant={variant} busy allowBusySubmit readOnly onStop={stop} />);
+    expect(screen.getByRole('button', { name: '停止' })).toBeDisabled();
+    rerender(<ConversationDock {...props} value="" variant={variant} onStop={stop} />);
+    expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: props.submitLabel })).toBeDisabled();
+  });
+}

@@ -1,0 +1,98 @@
+import { expect, it, vi } from 'vitest';
+import { registerDesignAgentHandlers } from './register-design-agent';
+import { designAgentChannels } from './design-agent-channels';
+
+// Acceptance: trusted writable scope, validated references, serialized durable posts,
+// explicit run ownership, and conversation availability with legacy enabled=false.
+const messageFixture = () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const sender = { mainFrame: { url: 'http://localhost:5173/' }, getURL: () => 'http://localhost:5173/' };
+  const library = { library: { libraryId: 'library', openMode: 'writable' } };
+  const runs: Array<{ id: string; libraryId: string; projectId: string; state: string }> = [];
+  const submit = vi.fn(async (input) => { const run = { ...input, id: 'run', state: 'running' }; runs.push(run); return run; });
+  const sendMessage = vi.fn(async (id, message, assetIds) => ({ id, message, assetIds }));
+  const validateAssets = vi.fn(async (_library, _scope, ids: string[]) => ids.every((id) => id === 'asset'));
+  const resolveService = vi.fn(async () => ({ runtime: { list: () => runs, get: (id: string) => runs.find((run) => run.id === id), submit, sendMessage } }));
+  registerDesignAgentHandlers({ ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, projectExists: async (_library: unknown, id: string) => id === 'project', resolveService, validateAssets, loadSettings: async () => ({ enabled: false }), saveSettings: vi.fn(), chooseExport: vi.fn() } as never);
+  const event = { sender, senderFrame: sender.mainFrame };
+  const scope = { libraryId: 'library', projectId: 'project' };
+  const post = (input: unknown, request = event) => handlers.get('design-agent:message')!(request, input);
+  return { post, scope, event, library, runs, submit, sendMessage, validateAssets, resolveService };
+};
+
+it('accepts ordinary conversation with a disabled legacy flag and validates attachments', async () => {
+  const f = messageFixture();
+  expect(await f.post({ ...f.scope, message: 'Draw this', assetIds: ['asset'] })).toMatchObject({ id: 'run' });
+  expect(f.validateAssets).toHaveBeenCalledWith(f.library, f.scope, ['asset']);
+  expect(f.submit).toHaveBeenCalledWith({ ...f.scope, goal: 'Draw this', contextAssetIds: ['asset'] });
+});
+
+it('rejects untrusted, read-only, foreign, malformed and duplicate-reference messages', async () => {
+  const f = messageFixture();
+  expect(await f.post({ ...f.scope, message: 'Draw' }, { ...f.event, senderFrame: {} } as never)).toBeNull();
+  for (const input of [{ projectId: 'foreign' }, { libraryId: 'foreign' }, { message: ' ' }, { message: 'x'.repeat(12001) }, { assetIds: ['foreign'] }, { assetIds: ['asset', 'asset'] }, { assetIds: Array.from({ length: 9 }, (_, index) => `asset-${index}`) }, { assetIds: ['/tmp/image'] }, { runId: 'foreign' }, { unexpected: true }, { preferences: { imageCount: 9 } }, { preferences: { generationRatio: '2:7' } }, { preferences: { surprise: true } }]) {
+    expect(await f.post({ ...f.scope, message: 'Draw', ...input })).toBeNull();
+  }
+  f.library.library.openMode = 'read-only';
+  expect(await f.post({ ...f.scope, message: 'Draw' })).toBeNull();
+  expect(f.submit).not.toHaveBeenCalled(); expect(f.sendMessage).not.toHaveBeenCalled();
+});
+
+it('carries validated composer defaults separately from visible conversation text', async () => {
+  const f = messageFixture();
+  const preferences = { imageCount: 2, generationRatio: '16:9' };
+  await f.post({ ...f.scope, message: 'Draw', preferences });
+  expect(f.submit).toHaveBeenCalledWith({ ...f.scope, goal: 'Draw', preferences });
+  await f.post({ ...f.scope, message: 'Use blue', preferences: { imageCount: 1 } });
+  expect(f.sendMessage).toHaveBeenCalledWith('run', 'Use blue', undefined, { imageCount: 1 });
+});
+
+it('rechecks writable scope after attachment validation before mutating a run', async () => {
+  const f = messageFixture();
+  f.validateAssets.mockImplementationOnce(async () => { f.library.library.openMode = 'read-only'; return true; });
+  expect(await f.post({ ...f.scope, message: 'Draw', assetIds: ['asset'] })).toBeNull();
+  expect(f.submit).not.toHaveBeenCalled();
+});
+
+it('serializes concurrent project posts and sends the second message to the newly persisted run', async () => {
+  const f = messageFixture();
+  await Promise.all([f.post({ ...f.scope, message: 'Draw' }), f.post({ ...f.scope, message: 'Use blue', assetIds: ['asset'] })]);
+  expect(f.submit).toHaveBeenCalledTimes(1);
+  expect(f.sendMessage).toHaveBeenCalledWith('run', 'Use blue', ['asset']);
+});
+
+it('continues an explicitly scoped finished run while a stopped or foreign run is rejected', async () => {
+  const f = messageFixture();
+  f.runs.push({ ...f.scope, id: 'done', state: 'completed' }, { ...f.scope, id: 'stopped', state: 'stopped' }, { ...f.scope, projectId: 'foreign', id: 'foreign', state: 'running' });
+  expect(await f.post({ ...f.scope, runId: 'done', message: 'More space' })).toMatchObject({ id: 'done' });
+  expect(await f.post({ ...f.scope, runId: 'stopped', message: 'More space' })).toBeNull();
+  expect(await f.post({ ...f.scope, runId: 'foreign', message: 'More space' })).toBeNull();
+  expect(f.sendMessage).toHaveBeenCalledTimes(1);
+});
+
+it('checks trusted frame and project ownership before resolving the agent service', async () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const sender = { mainFrame: { url: 'http://localhost:5173/' }, getURL: () => 'http://localhost:5173/' };
+  const scope = { libraryId: 'library', projectId: 'project' };
+  const library = { library: { libraryId: 'library', openMode: 'writable' } };
+  const service = { runtime: { list: vi.fn(() => []) }, listMemory: vi.fn() };
+  const resolveService = vi.fn(async () => service);
+  const options = { ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, projectExists: async (_library: unknown, id: string) => id === 'project', resolveService, loadSettings: async () => ({ enabled: true }), saveSettings: vi.fn(), chooseExport: vi.fn() };
+  registerDesignAgentHandlers(options as never);
+  expect(await handlers.get(designAgentChannels.list)!({ sender, senderFrame: {} }, scope)).toBeNull();
+  expect(await handlers.get(designAgentChannels.list)!({ sender, senderFrame: sender.mainFrame }, { ...scope, projectId: 'foreign' })).toBeNull();
+  expect(resolveService).not.toHaveBeenCalled();
+  expect(await handlers.get(designAgentChannels.list)!({ sender, senderFrame: sender.mainFrame }, scope)).toEqual([]);
+  expect(service.runtime.list).toHaveBeenCalledWith('project');
+});
+
+it('rejects foreign run controls and disabled submissions before execution', async () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const sender = { mainFrame: { url: 'http://localhost:5173/' }, getURL: () => 'http://localhost:5173/' };
+  const submit = vi.fn(); const pause = vi.fn();
+  registerDesignAgentHandlers({ ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => ({ library: { libraryId: 'library', openMode: 'writable' } }), projectExists: async () => true, resolveService: async () => ({ runtime: { get: () => ({ libraryId: 'library', projectId: 'foreign' }), submit, pause } }), loadSettings: async () => ({ enabled: false }), saveSettings: vi.fn(), chooseExport: vi.fn() } as never);
+  const event = { sender, senderFrame: sender.mainFrame };
+  expect(await handlers.get(designAgentChannels.submit)!(event, { libraryId: 'library', projectId: 'project', goal: 'draw' })).toBeNull();
+  expect(await handlers.get(designAgentChannels.control)!(event, { libraryId: 'library', projectId: 'project', runId: 'run', action: 'pause' })).toBeNull();
+  expect(submit).not.toHaveBeenCalled(); expect(pause).not.toHaveBeenCalled();
+});

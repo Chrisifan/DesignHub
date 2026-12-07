@@ -5,6 +5,8 @@ Version: lucide-static 0.468.0 (pinned asset snapshot), downloaded 2026-09-09.
 License: ISC, with upstream Feather attribution; full text in LICENSE.
 Copied exact SVG bytes from package/icons. more-horizontal.svg is the original ellipsis.svg under a compatible local filename. unlock.svg is the original lock-open.svg. The upstream Lucide glyphs were not redrawn. Assets are served locally; the application makes no icon/font network requests.
 
+The missing `user.svg` (local operator), `badge.svg` (onboarding nickname), and `arrow-down.svg` (move layer down) were added from this same pinned package on 2026-12-06.
+
 The existing G03 plan specifies Lucide as the icon direction; this framework uses a small static subset rather than adding another runtime package. The GitHub raw endpoint encountered TLS hostname validation failure; the npm registry artifact was fetched with normal certificate validation.
 
 ## DesignHub canvas image tools

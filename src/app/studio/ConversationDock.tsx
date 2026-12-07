@@ -26,6 +26,8 @@ type ConversationDockProps = {
   attachments: ConversationDockAttachment[];
   readOnly: boolean;
   busy?: boolean;
+  allowBusySubmit?: boolean;
+  onStop?: () => void;
   conversationConnected: boolean;
   designer: PersonaProfile | null;
   designerOptions?: PersonaProfile[];
@@ -62,6 +64,8 @@ export const ConversationDock = ({
   attachments,
   readOnly,
   busy = false,
+  allowBusySubmit = false,
+  onStop,
   designer,
   designerOptions = [],
   textareaLabel,
@@ -87,6 +91,7 @@ export const ConversationDock = ({
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const [previewAttachment, setPreviewAttachment] = useState<ConversationDockAttachment | null>(null);
   const compact = variant === 'compact';
+  const showStop = busy && Boolean(onStop) && !value.trim();
 
   const addFiles = async (files: readonly File[]): Promise<void> => {
     const imageFiles = files.filter((file) => file.type.startsWith('image/'));
@@ -114,7 +119,7 @@ export const ConversationDock = ({
 
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    if (busy || readOnly || (!compact && !value.trim())) return;
+    if (busy && !allowBusySubmit || readOnly || !value.trim()) return;
     onSubmit();
   };
   const paste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
@@ -192,7 +197,7 @@ export const ConversationDock = ({
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                if (!busy && !readOnly && value.trim()) onSubmit();
+                if ((!busy || allowBusySubmit) && !readOnly && value.trim()) onSubmit();
               }
             }}
           />
@@ -253,11 +258,13 @@ export const ConversationDock = ({
             {compact && showGenerate && onGenerate && (
               <IconButton name="sparkles" label={t(locale, '生成', 'Generate')} disabled={generateDisabled} onClick={onGenerate} />
             )}
-            {compact ? (
-              <IconButton className="conversation-dock__send-control" name="arrow-up" label={submitLabel} disabled={busy || readOnly} onClick={onSubmit} />
+            {showStop ? (
+              <IconButton className="conversation-dock__send-control" name="square" label={t(locale, '停止', 'Stop')} disabled={readOnly} onClick={onStop} />
+            ) : compact ? (
+              <IconButton className="conversation-dock__send-control" name="arrow-up" label={submitLabel} disabled={busy && !allowBusySubmit || readOnly || !value.trim()} onClick={onSubmit} />
             ) : (
-              <button className="conversation-dock__submit conversation-dock__send-control" type="submit" disabled={busy || readOnly || !value.trim()} aria-label={submitLabel}>
-                <Icon name={busy ? 'clock' : 'arrow-up'} size={19} />
+              <button className="conversation-dock__submit conversation-dock__send-control" type="submit" disabled={busy && !allowBusySubmit || readOnly || !value.trim()} aria-label={submitLabel}>
+                <Icon name="arrow-up" size={19} />
               </button>
             )}
           </div>

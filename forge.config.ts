@@ -37,6 +37,18 @@ const sharpRuntimePackages = [
   'is-arrayish',
   'semver',
   'simple-swizzle',
+  'tesseract.js',
+  'tesseract.js-core',
+  'bmp-js',
+  'is-url',
+  'zlibjs',
+  'idb-keyval',
+  'node-fetch',
+  'whatwg-url',
+  'tr46',
+  'webidl-conversions',
+  'regenerator-runtime',
+  'wasm-feature-detect',
 ];
 
 const isSharpRuntimeFile = (file: string): boolean => sharpRuntimePackages.some((packageName) => (
@@ -54,6 +66,8 @@ const retainViteOutputAndNativeStorage = (file: string): boolean => Boolean(file
   && !file.startsWith('/node_modules/@napi-rs/keyring/')
   && !file.startsWith('/node_modules/@napi-rs/keyring-')
   && !isSharpRuntimeFile(file)
+  && file !== '/node_modules/@tesseract.js-data'
+  && !file.startsWith('/node_modules/@tesseract.js-data/')
   && file !== '/node_modules/@img'
   && !file.startsWith('/node_modules/@img/');
 
@@ -68,7 +82,7 @@ const config = {
       osxNotarize: { appleId: process.env.APPLE_ID, appleIdPassword: process.env.APPLE_APP_SPECIFIC_PASSWORD, teamId: process.env.APPLE_TEAM_ID },
     } : {}),
     ...(windowsSign ? { windowsSign } : {}),
-    asar: { unpackDir: 'node_modules/@img/sharp-*/lib' },
+    asar: { unpack: '**/node_modules/{tesseract.js,tesseract.js-core}/**/*', unpackDir: 'node_modules/@img/sharp-*/lib' },
     ignore: retainViteOutputAndNativeStorage
   },
   rebuildConfig: {},

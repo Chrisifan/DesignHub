@@ -1,6 +1,6 @@
 /* OhMyGame-style docked conversation and canvas, adapted to DesignHub. */
 .project-canvas-surface { display: flex; flex-direction: column; gap: 0; background: var(--workbench-app); }
-.project-canvas-toolbar--top { position: relative; inset: auto; flex: 0 0 42px; height: 42px; width: 100%; padding: 0 8px 0 4px; justify-content: space-between; pointer-events: auto; }
+.project-canvas-toolbar--top { position: relative; inset: auto; flex: 0 0 var(--studio-titlebar-height, 42px); height: var(--studio-titlebar-height, 42px); width: 100%; padding: 0 8px 0 4px; justify-content: space-between; pointer-events: auto; }
 .project-canvas-toolbar__title { max-width: min(40vw, 420px); font-size: 13px; font-weight: 500; }
 .project-canvas-toolbar .project-canvas-menu { border: 0; background: transparent; box-shadow: none; backdrop-filter: none; padding: 0; }
 .workspace-layout-switch { display: flex; align-items: center; gap: 2px; }
@@ -20,7 +20,7 @@
 .project-image-pane__stage { position: relative; flex: 1; min-height: 0; overflow: hidden; background-color: var(--workbench-stage); background-image: radial-gradient(circle, var(--workbench-line) .8px, transparent 1px); background-size: 20px 20px; }
 .project-image-pane .project-canvas-stage { inset: 0; }
 .project-chat-resizer { left: clamp(300px, var(--chat-width, 380px), 48%); top: 0; bottom: 0; }
-.project-chat-timeline { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 18px 20px 24px; scroll-behavior: smooth; }
+.project-chat-timeline { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 18px 20px 24px; scroll-behavior: auto; }
 .project-chat-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 22vh 4px 24px; color: var(--workbench-muted); }
 .project-chat-empty h2 { color: var(--workbench-ink); font-size: 16px; font-weight: 500; margin: 0; }
 .project-chat-empty p { max-width: 30ch; font-size: 13px; line-height: 1.8; margin: 0; }

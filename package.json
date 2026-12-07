@@ -3,9 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "description": "Offline-first DesignHub desktop shell.",
+  "author": "DesignHub",
   "packageManager": "pnpm@10.23.0",
   "type": "module",
   "main": ".vite/build/main.cjs",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3",
+      "electron",
+      "electron-winstaller",
+      "sharp"
+    ]
+  },
   "scripts": {
     "start": "electron-forge start",
     "package": "electron-forge package",
@@ -39,6 +48,9 @@
   },
   "dependencies": {
     "@napi-rs/keyring": "2.0.0",
+    "@streamparser/json": "0.0.26",
+    "@tesseract.js-data/chi_sim": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
     "ag-psd": "34.2.3",
     "better-sqlite3": "13.0.3",
     "fflate": "0.8.2",
@@ -47,7 +59,8 @@
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "react-konva": "19.2.7",
-    "sharp": "0.34.3"
+    "sharp": "0.34.3",
+    "tesseract.js": "7.0.0"
   },
   "devDependencies": {
     "@electron-forge/cli": "7.11.2",

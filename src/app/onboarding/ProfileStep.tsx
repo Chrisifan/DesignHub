@@ -56,8 +56,8 @@ export const ProfileStep = ({
   }, [previewUrl]);
 
   const canContinue = useMemo(
-    () => Boolean(displayName.trim() && (avatar || initialProfile?.avatarDataUrl) && library && !busy && !choosing),
-    [avatar, busy, choosing, displayName, initialProfile?.avatarDataUrl, library],
+    () => Boolean(displayName.trim() && library && !busy && !choosing),
+    [busy, choosing, displayName, library],
   );
 
   const selectAvatar = async (file: File | undefined): Promise<void> => {
@@ -106,7 +106,7 @@ export const ProfileStep = ({
       <div className="onboarding-step__progress-line"><span style={{ width: '50%' }} /></div>
       <div className="onboarding-step__heading">
         <h1 id="profile-step-title">{t(locale, '设置你的资料', 'Set up your profile')}</h1>
-        <p>{t(locale, '设置昵称、头像和应用存储文件夹。', 'Set your name, avatar, and application storage folder.')}</p>
+        <p>{t(locale, '填写昵称并选择存储文件夹，头像可选。', 'Enter your name and choose a storage folder. Your avatar is optional.')}</p>
       </div>
       <div className="onboarding-profile-grid">
         <label className="onboarding-field">
@@ -117,12 +117,12 @@ export const ProfileStep = ({
           </span>
         </label>
         <div className="onboarding-avatar-field">
-          <span>{t(locale, '头像', 'Avatar')}</span>
+          <span>{t(locale, '头像（可选）', 'Avatar (optional)')}</span>
           <div className="onboarding-avatar-row">
             <span className="onboarding-avatar-preview">{previewUrl ? <img src={previewUrl} alt={t(locale, '头像预览', 'Avatar preview')} /> : <span className="onboarding-avatar-placeholder">{(displayName.trim() || '?').slice(0, 1).toUpperCase()}</span>}</span>
             <span className="onboarding-avatar-copy">
-              <strong>{previewUrl ? t(locale, '已选择头像', 'Avatar selected') : t(locale, '默认几何标识符', 'Default geometric identifier')}</strong>
-              <small>256 × 256 · PNG / JPG / SVG</small>
+              <strong>{previewUrl ? t(locale, '已选择头像', 'Avatar selected') : t(locale, '昵称首字头像', 'Name initial avatar')}</strong>
+              <small>{previewUrl ? 'PNG / JPG / WebP / GIF · ≤ 10MB' : t(locale, '未上传时使用昵称首字', 'Uses the first character of your name when not uploaded.')}</small>
             </span>
             <label className="button button-secondary onboarding-upload-button">
               {t(locale, '上传头像', 'Upload avatar')}

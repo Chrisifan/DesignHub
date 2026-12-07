@@ -1,0 +1,34 @@
+// @vitest-environment node
+import sharp from 'sharp';
+import { expect, it } from 'vitest';
+import { inspectAgentImage } from './agent-acceptance';
+
+it('checks actual dimensions and real alpha and never passes unchecked required text', async () => {
+  const bytes = await sharp({ create: { width: 24, height: 16, channels: 3, background: 'blue' } }).png().toBuffer();
+  const report = await inspectAgentImage({ bytes, expected: { width: 24, height: 16, transparency: true, text: ['夏日咖啡'] } });
+  expect(report.status).toBe('failed');
+  expect(report.checks.find((check) => check.id === 'dimensions')?.status).toBe('passed');
+  expect(report.checks.find((check) => check.id === 'transparency')?.status).toBe('failed');
+  expect(report.checks.find((check) => check.id === 'text')?.status).toBe('unverified');
+});
+
+it('compares independent OCR text and rejects missing characters', async () => {
+  const bytes = await sharp({ create: { width: 10, height: 10, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer();
+  const report = await inspectAgentImage({ bytes, expected: { text: ['夏日咖啡'] }, recognize: async () => ({ text: '夏日咖', confidence: 96 }) });
+  expect(report.checks.find((check) => check.id === 'text')).toMatchObject({ status: 'failed', method: 'ocr' });
+  const uncertain = await inspectAgentImage({ bytes, expected: { text: ['夏日咖啡'] }, recognize: async () => ({ text: '夏日咖啡', confidence: 35 }) });
+  expect(uncertain.status).toBe('unverified');
+});
+
+it('combines visual issues with deterministic checks rather than treating generated files as accepted', async () => {
+  const bytes = await sharp({ create: { width: 10, height: 10, channels: 3, background: 'blue' } }).png().toBuffer();
+  const report = await inspectAgentImage({ bytes, visual: async () => ({ verdict: 'needs-review', summary: 'subject changed', issues: ['subject changed'] }) });
+  expect(report.status).toBe('failed');
+  expect(report.checks.some((check) => check.method === 'vision' && check.status === 'failed')).toBe(true);
+});
+
+it('rejects transparent pixels when the requested result must be opaque', async () => {
+  const bytes = await sharp({ create: { width: 10, height: 10, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0.5 } } }).png().toBuffer();
+  const result = await inspectAgentImage({ bytes, expected: { transparency: false } });
+  expect(result.checks.find((check) => check.id === 'transparency')?.status).toBe('failed');
+});

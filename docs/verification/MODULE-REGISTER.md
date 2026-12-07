@@ -372,3 +372,84 @@ M07 图像工具：画布候选、mask、provider 能力矩阵、批量 scanner/
 2026-10-07：剩余优化本地关账（变更 ID OPT-20261007-02）。新增 `desktop/services/provider-service.ts`、`image-tool-service.ts`、`project-package-service.ts` 并从 `main.ts` 下沉批量 provider、素材导入和项目包对话框业务；Vite 以函数式 `manualChunks` 分离 canvas，入口 chunk 499.19 kB，构建 warning 消失。`pnpm release:check` 实际通过 unit 176/965（8 skipped）、integration 30/131、E2E 47/47、native source 2 passed/packaged 1 skipped、provider 3/3、lint/typecheck/build/diff-check/package scan 435 files。严格 ZIP 固定内存和所有外部发布/人工质量门禁仍为 blocked。
 
 2026-10-14：M04/M05 ProjectCanvas 粘贴与选择持久化（变更 ID M04-M05-20261014-01）。画布在激活期间接收图片剪贴板文件并复用拖放的受管素材/`ProjectDesign` 追加路径；只读、非图片、对话输入框和模态对话框内粘贴不触发画布导入。`canvasLayout` 新增规范化的选中设计 ID，并与视口/节点共用 250 ms 防抖写入、跨项目串行保存、在途本地权威和卸载冲刷；只读会话选择保持本地权威，同时 designs/tasks 继续轮询。先观察 metadata、IPC、ProjectCanvas、真实存储重开及保护边界 Red，再 Green；`pnpm release:check` 为 `passed-with-blockers`：focused 189、unit 768 passed/3 skipped、integration 116、E2E 50、native source 2 passed/packaged 1 skipped，lint/typecheck/build/docs/contracts/diff/package scan 通过。模型生成/工具输出等其余输入闭环、Windows、签名/公证、Keychain、packaged native、真实 provider 和人工质量仍开放。
+
+
+## 2026-12-04：项目设计 Agent 增量（AGENT-20261204-01）
+
+影响 M01 主进程生命周期/可信 IPC/预加载与更新工作闸门、M05 项目画布、M06 模型任务/协议/恢复、M07 图像工具/遮罩/验收与导出、M08 备份。实施前测试边界见[计划检查表](../superpowers/plans/2026-12-04-design-agent-upgrade.md)，行为和门禁见[验证记录](2026-12-04-design-agent-upgrade.md)。新增可持久恢复的项目 Run、预算、审批、部分验收、独立搜索、记忆与有界上下文；保留既有绘图路径。
+
+最新完整 unit/integration 为 252 files，1570 passed / 6 failed / 3 skipped；六项是此前记录的 radius/layout 断言及 provider inpaint 断言，因此相关模块保持“部分验证”。TypeScript、全量 ESLint、contract/docs/build/diff 检查通过；source native 3/3、macOS arm64 package 后 packaged Agent/OCR/export/reload 和 storage 3/3 通过。新增五项运行状态复核回归在修复前失败、修复后通过。60 次真实质量评测为 0/60 pending，Tavily 实网、真实 provider、Windows、签名/公证与中文代表样本质量继续开放。浏览器全量 E2E 为 55 passed / 44 failed；失败包含旧项目按钮选择器、样式及其他工作流，全部失败仍需单独基线核对和迁移，不以 native 通过替代全量或外部门禁。
+
+
+## 2026-12-05：设计工作统一对话入口（CHAT-20261205-01）
+
+用户明确要求所有设计工作通过现有对话完成，撤除独立 Agent 面板、开关和第二套目标表单。M05 输入框支持运行中消息引导和独立 Stop；M06 持久化消息与步骤所属轮次，思考即时中断重规划、已发工具在安全边界结束，旧需求自动修图不跨轮执行；M01 增加受信、串行、带图片作用域校验的消息 IPC；设置移入连接页及项目连接抽屉。详细行为见 [ADR 0032](../adr/0032-conversation-is-the-design-entry.md) 与[验证记录](2026-12-05-conversation-design-workflow.md)。
+
+最终全量 unit/integration 为 255 files、1613 passed / 6 failed / 3 skipped，六项旧 radius/layout/provider 断言继续开放。相关浏览器 8/8，source native 回归 3/3，最终 source/packaged 统一对话—生图中追加消息—OCR—导出—重载—连接设置各 1/1 通过。类型、全量 lint、contracts/docs/build/diff/package 通过；明暗主题和 1024 截图已查看。真实 provider/Tavily、Windows、签名公证、60 次质量评测及此前浏览器全量失败继续作为发布前未完成项。
+
+
+## 收起侧栏标题栏点击修复（SIDEBAR-HIT-20261205-01）
+
+用户反馈收起侧栏后的后退、前进及展开按钮不可点击。定位为浮动侧栏控件与底层项目标题栏的 Electron 原生 drag rectangle 重叠。修复将项目标题栏容器设为 no-drag，仅项目名称和中间空白保留 drag，历史按钮明确 no-drag；维持按钮位置、导航状态及原生窗口拖动能力。
+
+实施前新增浏览器回归，观察原标题栏 computed app-region=drag 导致失败；修复后同用例通过。Electron 测试使用 pointer 坐标点击，验证展开、后退、首页收起后的前进及项目恢复，source 1/1 通过；现有侧栏浏览器用例另有 5/5 通过。相关 Studio/window-options 单元 7/7，类型、全量 lint、build、diff 检查和 macOS arm64 package 通过。前进/后退只在对应历史存在时启用。临时证据 `/tmp/designhub-sidebar-hit-red.log`、`-hit-green.log`、`-native.log`、`-unit.log`、`-build.log`、`-package.log`；全库既有失败不因此标记通过。
+
+同一点击回归在最新 macOS arm64 打包应用中 1/1 通过，证据 `/tmp/designhub-sidebar-packaged-native.log`。本次未提交、推送或发布。
+
+## 收起侧栏背景与边角（SIDEBAR-SURFACE-20261206-01）
+
+实施前验收计划：明暗主题下，macOS 收起后的窗口按钮区域与项目标题栏背景连续一致；紧贴侧栏的首个可见面板左侧上下角不露深色楔形底层；分栏、仅对话和仅画布均覆盖。展开后保留原有面板圆角和侧栏材质。回归侧栏导航及 Electron 原生按钮坐标点击，查看截图，再执行类型、lint、构建及打包验证。影响范围为 M01 窗口背景与 M05 工作区壳层。
+
+结果：实施前明暗主题均复现顶部像素颜色不一致；修复后新视觉用例 2/2 通过，覆盖三种布局、展开后圆角恢复与首页收起后的顶部连续性，现有侧栏用例 6/6 通过。顶部底色和项目工具栏共用高度变量，侧栏材质从工具栏下方开始，首个可见面板的左侧上下角改为直角，消除露底。Electron source 1/1、最新 macOS arm64 packaged 1/1 原生点击回归通过；已查看明暗主题原生截图。类型、全量 lint、最终测试文件 lint、build、package、docs 和 diff 检查通过。证据 `/tmp/designhub-sidebar-surface-{red,visual,e2e,native,packaged,typecheck,lint,build,package}.log`，截图 `/tmp/designhub-sidebar-native-{dark,light}-review.png`。不涉及真实提供方请求；此前全库失败及跨平台发布门禁继续开放。
+
+## 对话处理过程恢复（CONVERSATION-PROGRESS-20261206-01）
+
+画布重复刷新排查计划（CANVAS-REFRESH-20261206-08）：M05 画布每 1200ms 接收新的 designs 数组，useAssetImages 将数组引用变化视为全量资源失效，重新 readAsset、创建 URL 和解码；较慢的读取/解码被后续轮询取消。先用不变快照、加载中连续快照回归确认，再按 library/project/asset 身份保留加载与已解码图片，仅增删或替换资源时更新。验收重复快照/改名/位置变化不重读、不替换已有图片；新增图不重载旧图；移除/切项目/卸载回收 URL 并隔离迟到结果；浏览器真实轮询与占位替换回归、类型/lint/build/package/docs/diff。
+
+结果：先观察相同素材快照重复 readAsset 与慢解码被取消的两项回归失败，再将加载改为库/项目范围内按 assetId 复用；新增结果逐张加载，不等待全部图片解码，不重载已有图。移除、替换和切项目回收 URL、隔离迟到读取/解码；失败仅重试对应素材。5 files/141 tests 通过，覆盖素材生命周期、画布交互、占位、任务轮询与持久布局。浏览器画布定位 1/1、对话进度 2/2 通过：空闲及生成中各经过至少三轮真实轮询，资源读取次数保持不变，新增结果正常出现且拖动/占位位置不变；已查看生成中/完成截图。首轮浏览器计数把封面/对话缩略图读取也纳入初次总量，已改为观测实际读取基线后比较连续轮询，无生产代码豁免。类型、全量 lint、build、macOS arm64 package 通过；证据 `/tmp/designhub-canvas-refresh-{red,unit,browser,browser-placement,types,lint,build,package}.log`、`/tmp/designhub-placement-{pending,results}.png`。只使用本机 fixture，无真实 provider 请求。
+
+附件缩小计划（COMPOSER-ATTACHMENT-20261206-07）：按用户红框缩小输入框内附件卡片，卡片由 180×54px 调整到 148×42px，缩略图由 38px 调整到 28px，保留名称省略、预览和删除。只修改既有 CSS，无新增依赖；验收既有首页/项目窄栏附件浏览器回归、明暗截图和构建打包。
+
+结果：已应用上述尺寸并收紧内边距、间距和圆角。既有 composer 浏览器回归 2/2 通过，覆盖附件预览/删除、明暗主题和项目窄栏；已查看明暗截图。build 与 macOS arm64 package 成功。证据 `/tmp/designhub-attachment-compact-{build,browser,package}.log`、`/tmp/designhub-composer-home-{light,dark}.png`。本次仅缩小输入附件卡片。
+
+体验修正计划（CONVERSATION-FEEDBACK-20261206-06）：用户要求扫光更明显、更慢、流式更顺滑并恢复画布生成占位。定位：扫光 span flex=1 使背景按整行宽移动，短文字可见扫光时间很短且亮暗差小；正文按实际网络块直接替换，无短时显示缓冲；新 Agent generate-image 经 image-generation 子任务执行，旧画布占位仅识别 design-generation slots 或带 tool 的图像编辑任务。验收：活跃文字按内容宽度慢速高对比扫光，减少动态效果仍可读；只对已接收文字做逐帧短缓冲，最终文本无重复、无跨消息残留，历史不回放；运行中生成/编辑按计划尺寸显示一个占位，结果继承占位坐标，不与子任务重复，失败/取消清除、未知状态保留。补针对性单元与原生生图进行中截图/尺寸/结果替换回归，检查明暗主题及打包应用。
+
+结果：扫光按实际文字宽度运行，周期 2.4s → 4.8s，明暗主题扩大基础文字与高光的对比，只有活跃步骤应用；reduced-motion/forced-colors 保留静态可读文字。新增 useStreamedText 对已收到的公开过程和答复做逐帧短缓冲，按剩余字符动态追赶，最终尾段继续显示至完整，不回放历史、不串消息，减少动态效果直接呈现已接收全文。该显示缓冲不改变网络请求、工具执行或模型返回内容。
+
+新增 run-owned 画布占位映射，依据已验证图像步骤及其尺寸创建稳定节点，在子任务轮询前即可显示；解析生成/编辑/放大/尺寸变换的尺寸与源图锚点，子任务不再重复创建占位。最终图片继承同一占位节点坐标，结果数据尚未刷新到前端时保留占位；取消/失败移除，未知付费结果继续显示未知状态。新 Agent 的运行状态也启用既有快速任务刷新。复用原有虚线占位和画布布局，不新增依赖。
+
+验证：先复现占位路径缺失，8 files/175 tests 通过，覆盖显示缓冲逐帧推进、完成尾段、历史切换、任务清理；生成/编辑尺寸、发布期间占位保留、结果坐标继承、失败/停止/未知状态及外部项目过滤。浏览器 2/2 覆盖 4.8s 动画、文字内容宽度、明暗高光截图、reduced-motion、完成去重和过程折叠。Electron source 与最新 macOS arm64 packaged 各 1/1，通过真实生图未返回时断言一个占位、结果发布后清零、连续网络分片平滑显示及多轮对话；打包文本绘制更新间隔中位数 8.6ms（本机 40ms 网络分片 + 显示缓冲，非网络延迟）。已查看明暗动画中心帧与真实窗口占位截图 `/tmp/designhub-progress-running-{dark,light}.png`、`/tmp/designhub-feedback-canvas-review.png`。类型、全量 lint、build、package、docs、diff 检查通过，证据 `/tmp/designhub-feedback-*.log`。仅本机 fixture 服务，无真实付费调用；此前全库和外部发布门禁继续开放。
+
+多轮额度修正计划（CONVERSATION-BUDGET-20261206-05）：用户指出默认 12 次工具执行门槛不适用于持续对话。删除普通工具次数的默认确认门槛；仅显式指定工具上限的内部/测试调用保留约束。模型/图片/搜索等自动执行限额以当前用户请求为作用域，累计 used 保留审计，新增持久化请求起点；运行中引导必须等已派发工具到安全边界再更新起点，不退款、不重发。重试/继续/重载不重置额度，新的用户消息才能更新请求范围；保留未知付费结果的显式确认及单图自动纠正约束。旧默认工具次数确认迁移为暂停且不自动发起提供方调用，新消息可继续；保留混合预算或真实权限确认。测试覆盖普通单请求>12工具、多轮模型/图片累计跨限额、in-flight指导、重启/未知请求、旧确认迁移、显式额度和审批，验证消费预算与自动纠正的所有消费者。无需新增依赖，不更改用户项目文件或调用真实提供方。
+
+结果：普通对话不再启用 toolExecutions 默认门槛（兼容字段只供显式设限调用），模型上下文不再向正常对话声明 12 次上限。新增 `budget.requestStart` 在新消息被持久化并应用指导的安全边界记录累计用量；reserve、预算修改与自动纠正统一使用当前请求增量，累计 usage/cost、未知付费请求及按图片的纠正计数均保留。重载、继续、审批与选择目录不刷新请求额度。旧工具次数确认移除对应项，纯次数确认变为暂停且不执行任何提供方调用；混合图片额度、权限、未知结果确认保留，新用户消息可继续。未直接写入用户项目数据。
+
+验证：先观察 3 项回归失败，修复后 10 files/120 tests 通过；覆盖单请求 18 次普通工具、16 次用户请求累计 16 次图片/32 次模型请求、当前请求图片额度真实超限、审批的相对用量、重载基线、持久化累计值大于本轮上限、自动纠正跨历史消费、运行中指导/未知请求等。Electron source 与最新 macOS arm64 packaged 各 1/1 通过：完整流式引导—生图—检查—导出后，再连续发送 13 条用户要求，累计 19 次工具执行，没有次数确认，重载后历史恢复正常，图片提供方调用仍为 1 次。类型、全量 lint、最后相关文件 lint、build、package、docs、diff 检查通过。证据 `/tmp/designhub-request-budget-*.log`。仅本机 fixture 提供方；真实付费服务、Windows、签名与原全库门禁继续开放。
+
+OneLoop 对齐计划（CONVERSATION-ONElOOP-20261206-04）：只读参考 `/Users/sifan/Documents/worklab/OneLoop/packages/client-loop/src/components/ai-elements/reasoning.tsx`、`pages/workflow/ProjectWorkspace.tsx` 及其流式测试。参考行为：过程与正文独立，首个正文增量出现时自动收起过程，手动展开可保留，流式增量由 IPC 事件接收。最新二号机运行记录显示最终说明又被保存为 kind=thinking，且 reply 步骤后仍有下一轮规划，证实重复来源。验收：公开说明/正文稳定归属，同一最终答复只在正文出现一次；显式 reply 完成后不再请求额外规划；增量事件按帧合并、保留作用域/顺序/取消与轮询恢复，回归真实网络多分片推进而非仅最终文本；无任务管理面板。新增 runtime、service、消息层级、作用域事件及浏览器/原生用例，再构建打包复核。
+
+结果：按 OneLoop 参考分离过程与正文，正文首个增量到达时自动折叠过程，手动展开保持；使用同一个 Markdown 正文节点从预览更新到最终结果，旧记录中思考更新与已完成答复重复时只保留正文。普通文本在工具执行后的输出归入 reply，结构化顶层文本不再硬编码 thinking；prompt 明确不在普通文本与 discuss 参数重复回复。显式 purpose=reply 最后执行完成后直接结束规划，避免额外请求再次复述结论。过程采用参考的缩进轨迹，活跃工具与真实公开说明继续扫光；无虚构等待说明，也未恢复任务管理面板。
+
+新增受限 `design-agent:changed` 事件：仅当前项目库、受信主窗口接收，preload 提供只读订阅和取消订阅；renderer 按帧合并快照，过滤作用域/旧快照，离开页面取消订阅及待绘制帧。运行中事件替代原 400ms 显示轮询，1500ms 轮询只做恢复（无事件接口仍保留 400ms 兼容）。公开文字合并间隔降为 24ms，草稿在落盘等待前即可发送；用户消息和执行边界仍需持久化成功再发送，完整工具执行保持原约束。快照时间单调递增以拒绝乱序。自动跟随改为绘制前直接滚动，避免每个增量重启平滑滚动；用户向上阅读可停止跟随。未新增依赖，OneLoop 引用已补充 THIRD_PARTY_NOTICES.md。
+
+验证：14 files/236 tests 通过，覆盖终结答复后不再规划、普通结论归入正文、旧思考/结论重复、事件作用域/乱序/退订及项目消费者。浏览器 2/2、source Electron 1/1、最新 macOS arm64 packaged 1/1 通过；真实 SSE 测试每 40ms 发送 4 字，打包 UI 记录 9 次连续增量，间隔中位数 41.7ms（`/tmp/designhub-oneloop-stream-timing-packaged.json`），尚未返回完整工具参数时已更新正文，结束后结论仅一份，规划调用恰为 4 次（无额外终结调用）。已查看过程、正文首段自动折叠和最终答复截图 `/tmp/designhub-oneloop-progress-*.png`。类型、全量 lint、build、package、diff 检查通过，日志 `/tmp/designhub-oneloop-stream-*.log`。未触发真实付费提供方请求、未修改用户运行历史；服务端缓冲及外部发布门禁不由本机 fixture 证明。
+
+实时文本修正计划（CONVERSATION-STREAM-20261206-03）：只读核对最新 EVA 生成记录，确认 `progress` 为空而具体说明和结论由 `discuss.params.message` 返回。现有 adapter 仅在 tool call 完成后发布工具参数，导致这些文字无法流式显示；前端还隐藏了工具前的 discuss 说明。验收：原生/结构化协议的公开 discuss 消息在 JSON 与网络请求未结束前按真实分片增量展示，工具参数必须完整验证后才执行；过程保存具体公开说明，结论在正文增量展示并与完成消息去重；中断后的旧预览不串入新轮，不暴露其他参数或 reasoning 字段，保留无任务面板约束。使用成熟 `@streamparser/json` 的 partial token/value 功能（官方 npm 文档已查阅）处理转义和分片，避免正则修补不完整 JSON；JSON.parse 继续负责执行前完整校验。相关流解析、adapter、runtime、service、UI 测试先 Red，再验证本机流式提供方与打包应用。无真实付费重放，不修改用户项目记录。
+
+结果：adapter 将工具参数分片作为不可执行草稿事件传递，service 只提取 `propose_steps.steps[*].params.message` 且工具为 discuss 的公开文字，原生/结构化两种模式均支持；结构化顶层公开 text 同样支持增量。新增可选 purpose 区分过程说明与答复，兼容旧协议按已执行工具推断；不读取私有 reasoning。进度带消息/步骤身份和类型，使用原有 revision/abort 保护写入。过程中的已完成说明保留在折叠记录，回复草稿在正文更新，完成后用最终答复替换并去重。discuss 允许在依赖图片检查未通过时如实说明问题，不再因检查阻止解释，图像与导出的检查约束继续保持。
+
+采用 MIT 的 `@streamparser/json@0.0.26`（官方仓库 juanjoDiaz/streamparser-json、npm 文档），其增量 token/value 和层级信息支持白名单字段提取；JSON.parse 无法解析未闭合字符串，手写正则不能可靠处理转义，故不用于草稿展示。完整工具调用仍需既有协议验证，任何草稿均不安装或执行计划。未修改用户最新 EVA 运行记录，未调用真实付费提供方。
+
+验证：扩展 12 files/164 tests 通过，最后 UI/解析/runtime 3 files/58 tests 通过；新增原生/结构化 service 用例证明参数未结束时公开文本已经持久化且 toolExecutions=0，解析用例覆盖字段顺序、非白名单数据与转义消息的每个分割边界。浏览器 2/2 通过；Electron source 与最新 macOS arm64 packaged 各 1/1 通过，本机 SSE 测试先发送结论前半句、等待 UI 可见，再发后半句并再次等待 UI 可见，此时请求/参数仍未结束且尚无对应执行步骤，最后结束后只显示一份答复。已查看具体过程说明、流式结论前半句和完成状态截图。类型、全量 lint、最终测试文件 lint、build、package、docs、diff 检查通过。证据 `/tmp/designhub-stream-*.log`、`/tmp/designhub-stream-review-*.png`。此前全库失败、真实服务是否缓冲 SSE、Windows 与发布门禁继续开放。
+
+后续修正验收（CONVERSATION-CLEAN-20261206-02）：用户明确否定将内部任务操作放入对话，即使折叠也不接受。删除接受结果、部分完成状态、继续、检查结果、任务详情、预算编辑与记忆面板；保留实时思考/工具调用/扫光、正文及图片，以及确实需要输入的遮罩/导出目录和显式付费授权。失败检查不要求用户点击接受，不自动绕过检查或增加额度；用户直接通过输入框追加要求。结束时过程折叠，仅末次工具之后的最终回复进入正文，避免执行前的意图说明与最终答复混排。先增加截图场景回归，再验证类型、lint、聚焦测试、浏览器和打包应用。
+
+本次修正结果：新增 partial/失败检查场景先 Red，移除控件后消息与时间线 17/17、输入框与项目消费者回归 121/121 通过。浏览器 2/2 覆盖思考流式更新、工具扫光、减少动态效果、完成折叠及截图中失败检查场景无管理控件；已查看明暗主题截图 `/tmp/designhub-conversation-clean-partial-{light,dark}.png`。最新 macOS arm64 打包应用完整运行中引导—生图—检查—导出—重载 1/1 通过，并确认对话无上述内部控件。类型、全量 lint、最终相关文件 lint、build、package、docs、diff 检查通过，证据 `/tmp/designhub-conversation-clean-*.log`。保留底层检查状态、执行预算与授权约束，不自动接受不合格结果；本次改动仅收敛消息呈现，原全库失败与外部发布门禁继续开放。
+
+实施前验收计划：沿用 Agent 融入前的紧凑处理过程，执行期间实时展示面向用户的思考进度及实际工具调用，当前步骤文字扫光；完成后折叠过程，正文回复和图片独立展示。运行中不提前显示验收结果，预算、记忆、暂停/停止管理收进任务详情，输入框保留停止及追加消息。覆盖思考→工具→检查→完成、运行中引导跨轮归属、等待输入/审批/失败恢复、明暗主题及 reduced-motion。验证流式公开进度在请求结束前持久化，取消后的旧进度不得覆盖新方向；不展示提供方私有 reasoning 字段。影响 M05 消息呈现与 M06 规划进度传递。
+
+结果：恢复既有 process 折叠层级，实时步骤逐行显示工具名称及状态，仅当前步骤与公开规划进度文字扫光；完成后折叠，正文与图片独立。等待补充要求时，原轮仍在执行的工具保持可见；新轮不重复显示思考状态或旧验收结果。预算、记忆、暂停和备用停止入口归入任务详情，记忆仅在展开后加载，避免每次进度刷新触发记忆查询。保留审批、遮罩、导出目录与继续操作。
+
+规划改用现有 adapter.streamChat，原生工具模式的公开 content 增量经节流持久化，由现有 400ms 轮询展示；结构化模式仍在完整 envelope 校验后显示公开文本，提供方无公开文本时保留真实思考阶段提示，不伪造思考。未读取 reasoning 字段。进度绑定消息与规划 revision，旧请求在中断/引导后不能写入新方向。使用现有 React details、CSS animation、provider streaming，无新增依赖。
+
+先观察消息层级 2 项、runtime 进度 1 项和 service 流式进度 1 项失败，再修复。聚焦 9 files/128 tests、扩展消费者回归 10 files/145 tests、最后修改后的 3 files/78 tests 通过；浏览器 1/1 覆盖实时更新、三阶段工具、完成折叠、任务详情、扫光及 reduced-motion，Electron source 与最新 macOS arm64 packaged 同一完整引导—生图—检查—导出—恢复各 1/1 通过。原生测试在规划未结束前断言公开文本可见、在图片尚未返回前断言生成工具与动画可见。已查看明暗主题、1024 与原生思考/执行/完成截图。类型、全量 lint、build、package、docs、diff 检查通过。证据 `/tmp/designhub-conversation-progress-*.log`、`/tmp/designhub-progress-*.png`、`/tmp/designhub-conversation-review-*.png`。仅本机 fixture provider，无真实付费请求；既有全库失败与外部发布门禁未标记完成。

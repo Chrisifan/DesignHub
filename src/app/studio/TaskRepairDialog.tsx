@@ -13,9 +13,10 @@ type TaskRepairDialogProps = {
   onClose: () => void;
   onRepaired?: () => void;
   onViewTasks?: () => void;
+  onEnvironment?: () => void;
 };
 
-export const TaskRepairDialog = ({ locale, libraryId, readOnly = false, repairTasks, onClose, onRepaired, onViewTasks }: TaskRepairDialogProps) => {
+export const TaskRepairDialog = ({ locale, libraryId, readOnly = false, repairTasks, onClose, onRepaired, onViewTasks, onEnvironment }: TaskRepairDialogProps) => {
   const copy = getMessages(locale);
   const [report, setReport] = useState<TaskHealthReport | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
@@ -75,6 +76,7 @@ export const TaskRepairDialog = ({ locale, libraryId, readOnly = false, repairTa
 
   return <Modal title={copy.taskRepairTitle} locale={locale} onClose={onClose} footer={
     <div className="dialog-actions">
+      {onEnvironment && <Button disabled={Boolean(busy)} onClick={onEnvironment}>{t(locale, '运行环境检查', 'Environment checks')}</Button>}
       {onViewTasks && <Button disabled={Boolean(busy) || Boolean(deleteIds)} onClick={onViewTasks}>{t(locale, '查看模型任务', 'View model tasks')}</Button>}
       <Button disabled={Boolean(busy) || Boolean(deleteIds) || !libraryId || !repairTasks} onClick={() => { void perform(); }}>{t(locale, '重新检查', 'Scan again')}</Button>
       {deleteIds ? <>

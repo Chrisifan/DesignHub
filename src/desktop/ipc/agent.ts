@@ -340,8 +340,9 @@ export const retryTaskHandler = (
   retry: (workspace: ProjectLibraryHandle, taskId: string) => Promise<TaskRecord | undefined>,
 ) => async (event: AgentRequest, input: unknown): Promise<TaskRecord | null> => {
   if (!isTrustedProjectLibraryRequest(event, window, trustedUrl) || !isCancelInput(input)) return null;
+  if (input.taskId.startsWith('agent-child-')) return null;
   const workspace = getLibrary();
-  if (!workspace || workspace.library.libraryId !== input.libraryId) return null;
+  if (!workspace || workspace.library.libraryId !== input.libraryId || workspace.library.openMode !== 'writable') return null;
   return (await retry(workspace, input.taskId)) ?? null;
 };
 

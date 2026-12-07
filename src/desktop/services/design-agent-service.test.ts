@@ -1,0 +1,632 @@
+// @vitest-environment node
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import sharp from 'sharp';
+import { expect, it, vi } from 'vitest';
+import { initializeProjectLibrary, openProjectLibrary } from '../storage/project-library-store';
+import { createAgentCheckpointStore } from '../storage/agent-checkpoints';
+import { createAgentRunStore } from '../storage/agent-runs';
+import { createProjectStore } from '../storage/project-store';
+import { createAssetStore } from '../storage/asset-store';
+import { createAgentTaskService } from '../../features/agent/task-service';
+import { createTaskRuntime } from '../../features/tasks/runtime';
+import { createDesignAgentService } from './design-agent-service';
+import type { OpenAICompatibleAdapter } from '../../features/providers/adapter';
+import type { AgentStepInput } from '../../features/agent/run-model';
+
+const plan = (steps: AgentStepInput[]) => ({ text: '', toolCalls: [{ id: 'plan', type: 'function' as const, function: { name: 'propose_steps', arguments: JSON.stringify({ steps }) } }], cost: null });
+
+const fixture = async (settings: { failImportOnce?: boolean; enabled?: boolean; toolMode?: 'native' | 'structured'; context?: { maxInputTokens: number; modelContextTokens: number; reservedOutputTokens: number }; recognize?: (bytes: Uint8Array) => Promise<{ text: string; confidence: number }> } = {}) => {
+  const root = await mkdtemp(join(tmpdir(), 'designhub-orchestration-'));
+  const workspace = await initializeProjectLibrary(root);
+  const libraryId = workspace.library.libraryId;
+  const projects = createProjectStore(workspace);
+  const { projectId } = await projects.createProjectContainer({ libraryId, operationId: 'create', name: 'Agent' });
+  const assets = createAssetStore(workspace);
+  const image = await sharp({ create: { width: 20, height: 20, channels: 4, background: { r: 1, g: 2, b: 3, alpha: 0.5 } } }).png().toBuffer();
+  const corrected = await sharp({ create: { width: 20, height: 20, channels: 3, background: '#abcdef' } }).jpeg().toBuffer();
+  const imported = await assets.importAssets({ libraryId, projectId, items: [{ name: 'product.png', mimeType: 'image/png', data: image }] });
+  const sourceAssetId = imported[0]!.status === 'success' ? imported[0]!.asset.id : '';
+  const taskRuntime = createTaskRuntime();
+  const imageCalls: string[] = [];
+  let failedImport = false;
+  const adapter: OpenAICompatibleAdapter = {
+    capabilities: ['conversation', 'vision-analysis', 'image-generation', 'image-editing'],
+    chat: async () => plan([]),
+    streamChat: (request, signal) => ({ [Symbol.asyncIterator]: () => {
+      let done = false;
+      return { next: async () => {
+        if (done) return { done: true as const, value: undefined };
+        done = true;
+        const response = await adapter.chat(request, signal);
+        return { done: false as const, value: { text: response.text, toolCalls: response.toolCalls } };
+      } };
+    } }),
+    analyzeVision: async () => ({ text: '{"verdict":"passed","summary":"Visible requirements match","issues":[]}', cost: null }),
+    generateImage: async () => { imageCalls.push('generate'); return { images: [{ base64: image.toString('base64'), mimeType: 'image/png' }], cost: null }; },
+    editImage: async (input) => { imageCalls.push(input.tool ?? 'edit'); return { images: input.tool ? [{ base64: image.toString('base64'), mimeType: 'image/png' }] : [{ base64: corrected.toString('base64'), mimeType: 'image/jpeg' }], cost: null }; },
+  };
+  const taskService = createAgentTaskService({ runtime: taskRuntime, resolveAdapter: async () => adapter, loadSourceImage: async ({ assetId }) => { const bytes = await assets.readAsset({ libraryId, projectId, assetId }); return bytes ? new Blob([new Uint8Array(bytes).buffer], { type: 'image/png' }) : null; }, executeLocalImageTool: async () => ({ images: [{ base64: image.toString('base64'), mimeType: 'image/png' }], cost: null }), persistGeneratedImages: async ({ images }) => {
+    if (settings.failImportOnce && !failedImport) { failedImport = true; throw new Error('LOCAL_STORAGE_WRITE_FAILED'); }
+    const results = await assets.importAssets({ libraryId, projectId, items: images.map((output) => ({ name: output.mimeType === 'image/jpeg' ? 'result.jpg' : 'result.png', mimeType: output.mimeType ?? 'image/png', data: Buffer.from(output.base64!, 'base64') })) });
+    return results.flatMap((result) => result.status === 'success' ? [result.asset.id] : []);
+  }, persistProjectDesigns: async ({ designs }) => { await projects.addProjectDesigns({ libraryId, projectId, designs }); } });
+  const exported: string[] = [];
+  const reopen = (handle = workspace) => createDesignAgentService({ workspace: handle, taskService, resolveAdapter: async () => adapter, loadSettings: async () => ({ context: settings.context, enabled: settings.enabled ?? true, toolMode: settings.toolMode ?? 'native', search: { enabled: false, baseUrl: 'https://api.tavily.com' } }), getCredential: async () => null, recognize: settings.recognize, exportImage: async ({ assetId }) => { exported.push(assetId); return { id: `export-${exported.length}`, path: '/chosen/output.png' }; } });
+  const service = await reopen();
+  return { service, reopen, workspace, libraryId, projectId, sourceAssetId, projects, imageCalls, exported, taskService, adapter, root, close: async () => { await service.runtime.shutdown(); await taskService.shutdown(); workspace.close(); await rm(root, { recursive: true, force: true }); } };
+};
+
+it('streams public planning commentary before receiving a complete tool plan', async () => {
+  const f = await fixture();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  f.adapter.streamChat = () => ({ [Symbol.asyncIterator]: () => {
+    let index = 0;
+    return { next: async () => {
+      if (index++ === 0) return { done: false as const, value: { text: 'I will preserve the title and simplify the palette.' } };
+      if (index === 2) { await gate; return { done: false as const, value: plan([]) }; }
+      return { done: true as const, value: undefined };
+    } };
+  } });
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Simplify the poster' });
+    await vi.waitFor(() => expect(f.service.runtime.get(run.id)?.progress?.text).toContain('preserve the title'));
+    expect(f.service.runtime.get(run.id)?.state).toBe('running');
+    expect(f.imageCalls).toEqual([]);
+    release();
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+  } finally { release?.(); await f.close(); }
+});
+
+it('routes ordinary post-tool conclusion text into the answer channel instead of thinking', async () => {
+  const f = await fixture();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let round = 0;
+  f.adapter.streamChat = () => ({ [Symbol.asyncIterator]: () => {
+    const activeRound = round++;
+    let index = 0;
+    return { next: async () => {
+      if (activeRound === 0) return index++ === 0 ? { done: false as const, value: plan([{ id: 'read', tool: 'read-project', params: {} }]) } : { done: true as const, value: undefined };
+      if (index++ === 0) return { done: false as const, value: { text: 'The poster is ready.' } };
+      if (index === 2) { await gate; return { done: false as const, value: plan([{ id: 'answer', tool: 'discuss', params: { purpose: 'reply', message: 'The poster is ready.' } }]) }; }
+      return { done: true as const, value: undefined };
+    } };
+  } });
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Show the result' });
+    await vi.waitFor(() => expect(f.service.runtime.get(run.id)?.progress).toMatchObject({ kind: 'reply', text: 'The poster is ready.' }));
+    release(); await f.service.runtime.flush();
+    expect(round).toBe(2);
+    expect(f.service.runtime.get(run.id)?.steps.filter((step) => step.tool === 'discuss')).toHaveLength(1);
+  } finally { release?.(); await f.close(); }
+});
+
+it.each(['native', 'structured'] as const)('streams discuss arguments in %s mode before validation and never executes an unfinished plan', async (mode) => {
+  const f = await fixture({ toolMode: mode });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let round = 0;
+  const steps: AgentStepInput[] = [{ id: 'answer', tool: 'discuss', params: { purpose: 'reply', message: '海报已生成，可以查看。' } }];
+  const prefix = '{"steps":[{"id":"answer","tool":"discuss","params":{"purpose":"reply","message":"海报已';
+  f.adapter.streamChat = () => ({ [Symbol.asyncIterator]: () => {
+    const activeRound = round++;
+    let index = 0;
+    return { next: async () => {
+      if (activeRound > 0) return index++ === 0 ? { done: false as const, value: plan([]) } : { done: true as const, value: undefined };
+      if (index++ === 0) {
+        const delta = mode === 'native' ? { toolCallDeltas: [{ index: 0, name: 'propose_steps', arguments: prefix }] } : { structuredDelta: '{"toolCalls":[{"name":"propose_steps","arguments":' + prefix };
+        return { done: false as const, value: { text: '', ...delta } };
+      }
+      if (index === 2) { await gate; return { done: false as const, value: plan(steps) }; }
+      return { done: true as const, value: undefined };
+    } };
+  } });
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Show the result' });
+    await vi.waitFor(() => expect(f.service.runtime.get(run.id)?.progress).toMatchObject({ text: '海报已', kind: 'reply', stepId: 'answer' }));
+    expect(f.service.runtime.get(run.id)?.steps).toEqual([]);
+    expect(f.service.runtime.get(run.id)?.budget.used.toolExecutions).toBe(0);
+    release();
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)?.steps).toMatchObject([{ tool: 'discuss', state: 'completed', summary: '海报已生成，可以查看。' }]);
+  } finally { release?.(); await f.close(); }
+});
+
+it('runs product background removal, two sizes, upscale, inspection and checked export through existing tasks', async () => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Make two product sizes and export', steps: [
+      { id: 'cut', tool: 'remove-background', params: { sourceAssetId: f.sourceAssetId, toolParams: {} } },
+      { id: 'portrait', tool: 'resize', params: { sourceStepId: 'cut', toolParams: { width: 20, height: 20 } }, dependsOn: ['cut'] },
+      { id: 'landscape', tool: 'resize', params: { sourceStepId: 'cut', toolParams: { width: 20, height: 20 } }, dependsOn: ['cut'] },
+      { id: 'large', tool: 'upscale', params: { sourceStepId: 'portrait', toolParams: { scale: 2 } }, dependsOn: ['portrait'] },
+      { id: 'check-landscape', tool: 'inspect-image', params: { sourceStepId: 'landscape', width: 20, height: 20 }, dependsOn: ['landscape'] },
+      { id: 'check', tool: 'inspect-image', params: { sourceStepId: 'large', width: 20, height: 20, brief: 'Product poster' }, dependsOn: ['large'] },
+      { id: 'export', tool: 'export-image', params: { sourceStepId: 'large', format: 'png' }, dependsOn: ['check'] },
+    ] });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'completed', budget: { used: { imageCalls: 2, toolExecutions: 7 } } });
+    expect(f.imageCalls).toEqual(['remove-background', 'upscale']);
+    expect(f.exported).toHaveLength(1);
+    expect(f.service.runtime.get(run.id)?.artifacts.find((artifact) => artifact.kind === 'export')?.title).toBe('/chosen/output.png');
+    expect((await f.projects.getProjectMetadata(f.projectId))?.designs).toHaveLength(4);
+    expect(f.service.runtime.get(run.id)?.steps.filter((step) => step.taskIds?.length)).toHaveLength(4);
+  } finally { await f.close(); }
+});
+
+it('uses the new request allowance for automatic correction after earlier image usage', async () => {
+  const f = await fixture();
+  let inspections = 0;
+  f.adapter.analyzeVision = async () => ({ text: JSON.stringify(++inspections === 1 ? { verdict: 'needs-review', summary: 'The title needs adjustment', issues: ['Fix the title'] } : { verdict: 'passed', summary: 'Title matches', issues: [] }), cost: null });
+  f.adapter.chat = vi.fn().mockResolvedValueOnce(plan([
+    { id: 'next-image', tool: 'generate-image', params: { prompt: 'Another poster', width: 20, height: 20 } },
+    { id: 'next-inspection', tool: 'inspect-image', params: { sourceStepId: 'next-image', width: 20, height: 20, brief: 'Poster with a clear title' }, dependsOn: ['next-image'] },
+  ])).mockResolvedValue(plan([{ id: 'result', tool: 'discuss', params: { purpose: 'reply', message: 'The revised poster is ready.' } }]));
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'First poster', budget: { imageCalls: 2 }, steps: [{ id: 'first-image', tool: 'generate-image', params: { prompt: 'First poster', width: 20, height: 20 } }] });
+    await f.service.runtime.flush();
+    await f.service.runtime.sendMessage(run.id, 'Another poster with a clear title'); await f.service.runtime.flush();
+    const result = f.service.runtime.get(run.id)!;
+    expect(result.steps.some((step) => step.correctionOf === 'next-inspection' && step.state === 'completed')).toBe(true);
+    expect(result.budget.used.imageCalls).toBe(3);
+    expect(result.budget.requestStart?.imageCalls).toBe(1);
+    expect(result.approvals.filter((approval) => approval.state === 'pending')).toEqual([]);
+    expect(inspections).toBe(2);
+  } finally { await f.close(); }
+});
+
+it('blocks uninspected export and rejects another projects asset before any model request', async () => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Export', steps: [{ id: 'export', tool: 'export-image', params: { sourceAssetId: f.sourceAssetId, format: 'png' } }] });
+    await f.service.runtime.flush();
+    expect(f.exported).toEqual([]);
+    expect(f.service.runtime.get(run.id)?.steps[0]?.errorCode).toBe('AGENT_EXPORT_UNVERIFIED');
+    const other = await f.projects.createProjectContainer({ libraryId: f.libraryId, operationId: 'other', name: 'Other' });
+    const invalid = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: other.projectId, goal: 'Edit', steps: [{ id: 'edit', tool: 'edit-image', params: { sourceAssetId: f.sourceAssetId, prompt: 'change it' } }] });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(invalid.id)?.steps[0]?.errorCode).toBe('AGENT_ASSET_NOT_IN_PROJECT');
+    expect(f.imageCalls).toEqual([]);
+  } finally { await f.close(); }
+});
+
+it('retains explicit requirements as active and inferred preferences as candidates', async () => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '标题写夏日限定', steps: [
+      { id: 'remember', tool: 'remember-requirement', params: { key: 'title', text: '夏日限定', quote: '标题写夏日限定' } },
+      { id: 'infer', tool: 'remember-requirement', params: { key: 'color', text: 'blue', quote: 'prefer blue', kind: 'preference' } },
+      { id: 'unrelated', tool: 'remember-requirement', params: { key: 'font', text: 'Comic Sans', quote: '标题写夏日限定' } },
+    ] });
+    await f.service.runtime.flush();
+    const memory = await f.service.listMemory({ libraryId: f.libraryId, projectId: f.projectId });
+    expect(memory.map((entry) => entry.status)).toEqual(['active', 'candidate', 'candidate']);
+    await f.service.updateMemory({ libraryId: f.libraryId, projectId: f.projectId, action: 'delete', id: memory[0]!.id });
+    expect(await f.service.listMemory({ libraryId: f.libraryId, projectId: f.projectId })).toHaveLength(2);
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+  } finally { await f.close(); }
+});
+
+it('loads and closes a read-only library with an interrupted run without writing it', async () => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Read project', steps: [] });
+    await f.service.runtime.flush();
+    const store = createAgentRunStore(f.workspace);
+    const stored = f.service.runtime.get(run.id)!;
+    await store.save({ ...stored, state: 'running' });
+    const readOnly = await openProjectLibrary(f.root);
+    try {
+      expect(readOnly.library.openMode).toBe('read-only');
+      const reopened = await f.reopen(readOnly);
+      expect(reopened.runtime.list(f.projectId)).toHaveLength(1);
+      await reopened.runtime.flush(); await reopened.runtime.shutdown();
+      expect((await store.load())[0]?.state).toBe('running');
+    } finally { readOnly.close(); }
+  } finally { await f.close(); }
+});
+
+it('recovers saved completed child output without repeating its image charge', async () => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Generate', steps: [{ id: 'draw', tool: 'generate-image', params: { prompt: 'product', width: 20, height: 20 } }] });
+    await f.service.runtime.flush();
+    const stored = f.service.runtime.get(run.id)!;
+    expect(f.imageCalls).toHaveLength(1);
+    await createAgentRunStore(f.workspace).save({ ...stored, state: 'paused', steps: stored.steps.map((step) => ({ ...step, state: 'pending', artifactIds: [] })), artifacts: [] });
+    const reopened = await createDesignAgentService({ workspace: f.workspace, taskService: f.taskService, resolveAdapter: async () => f.adapter, loadSettings: async () => ({ enabled: true, toolMode: 'native', search: { enabled: false, baseUrl: 'https://api.tavily.com' } }), getCredential: async () => null });
+    await reopened.runtime.resume(run.id); await reopened.runtime.flush();
+    expect(f.imageCalls).toHaveLength(1);
+    expect(reopened.runtime.get(run.id)?.budget.used.imageCalls).toBe(1);
+    await reopened.runtime.shutdown();
+  } finally { await f.close(); }
+});
+
+it('requires acceptance after saving an image', async () => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Generate', steps: [{ id: 'draw', tool: 'generate-image', params: { prompt: 'product', width: 20, height: 20 } }] });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'partial', steps: [{ state: 'completed', acceptance: { status: 'unverified' } }] });
+  } finally { await f.close(); }
+});
+
+it('requires a separate inspection of a terminal output with the same bytes as its source', async () => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Resize the inspected source', steps: [
+      { id: 'check-original', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId } },
+      { id: 'resize', tool: 'resize', params: { sourceAssetId: f.sourceAssetId, toolParams: { width: 20, height: 20 } }, dependsOn: ['check-original'] },
+      { id: 'export', tool: 'export-image', params: { sourceStepId: 'resize', format: 'png' }, dependsOn: ['check-original'] },
+    ] });
+    await f.service.runtime.flush();
+    const finished = f.service.runtime.get(run.id)!;
+    expect(finished.artifacts.find((artifact) => artifact.sourceStepId === 'resize')?.assetId).toBe(f.sourceAssetId);
+    expect(finished.acceptance.checks).toContainEqual(expect.objectContaining({ id: 'resize-image-output', status: 'unverified' }));
+    expect(finished.steps[2]?.errorCode).toBe('AGENT_EXPORT_UNVERIFIED');
+    expect(f.exported).toEqual([]);
+  } finally { await f.close(); }
+});
+
+it('replans after a long historical response without dropping the current goal', async () => {
+  const f = await fixture();
+  try {
+    const chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(plan([{ id: 'discuss', tool: 'discuss', params: { message: '历史'.repeat(4800) } }]));
+    f.adapter.chat = chat;
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Preserve this current goal' });
+    await f.service.runtime.flush();
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(chat.mock.calls[1]?.[0].messages[1]?.content).toContain('Preserve this current goal');
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+  } finally { await f.close(); }
+});
+
+it('reserves an extraction allowance for each unique page', async () => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Read sources', budget: { extracts: 1 }, steps: [{ id: 'read', tool: 'read-web', params: { urls: ['https://example.com/one', 'https://example.com/one', 'https://example.com/two'] } }] });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'waiting-approval', budget: { used: { extracts: 0 } }, approvals: [{ kind: 'budget', stepId: 'read', requestedLimits: { extracts: 2 } }] });
+  } finally { await f.close(); }
+});
+
+it('reserves watermark review reasoning before starting the paid image task', async () => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Remove the mark', budget: { reasoningCalls: 0 }, steps: [{ id: 'remove', tool: 'remove-watermark', params: { sourceAssetId: f.sourceAssetId, toolParams: { rightsConfirmed: 'confirmed' }, maskAssetId: f.sourceAssetId } }] });
+    await f.service.runtime.flush();
+    const rights = f.service.runtime.get(run.id)!.approvals.find((entry) => entry.kind === 'tool')!;
+    await f.service.runtime.approve(run.id, rights.id); await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'waiting-approval', budget: { used: { imageCalls: 0, reasoningCalls: 0 } }, approvals: [expect.objectContaining({ kind: 'tool' }), expect.objectContaining({ kind: 'budget', stepId: 'remove', requestedLimits: { reasoningCalls: 1 } })] });
+    expect(f.taskService.listTasks()).toEqual([]);
+    expect(f.imageCalls).toEqual([]);
+  } finally { await f.close(); }
+});
+
+it('runs a planned correction and checks the edited image with the original criteria', async () => {
+  let reads = 0;
+  const f = await fixture({ recognize: async () => ({ text: ++reads === 1 ? '夏日限量' : '夏日限定', confidence: 99 }) });
+  try {
+    const vision = vi.fn(f.adapter.analyzeVision); f.adapter.analyzeVision = vision;
+    f.adapter.chat = vi.fn(f.adapter.chat)
+      .mockResolvedValueOnce(plan([
+        { id: 'check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId, width: 20, height: 20, text: ['夏日限定'] } },
+        { id: 'correct', tool: 'edit-image', correctionOf: 'check', params: { sourceAssetId: f.sourceAssetId, prompt: 'Correct the title' }, dependsOn: ['check'] },
+        { id: 'recheck', tool: 'inspect-image', params: { sourceStepId: 'correct' }, dependsOn: ['correct'] },
+        { id: 'export', tool: 'export-image', params: { sourceStepId: 'correct', format: 'png' }, dependsOn: ['recheck'] },
+      ]));
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Correct title and export' });
+    await f.service.runtime.flush();
+    const finished = f.service.runtime.get(run.id)!;
+    expect(f.imageCalls).toEqual(['edit']);
+    expect(finished.corrections).toEqual({ [f.sourceAssetId]: 1 });
+    expect(finished.budget.used).toMatchObject({ imageCalls: 1, reasoningCalls: 4, correctionsPerImage: 1 });
+    expect(finished.steps.find((step) => step.id === 'recheck')?.acceptance?.checks).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'dimensions', status: 'passed' }), expect.objectContaining({ id: 'text', status: 'passed' })]));
+    expect(finished.state).toBe('completed');
+    expect(vision.mock.calls[1]?.[0].images[0]).toMatchObject({ mimeType: 'image/jpeg' });
+    expect(f.exported).toHaveLength(1);
+  } finally { await f.close(); }
+});
+
+it('blocks an unmarked paid edit after failure and shares one allowance with corrected descendants', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.analyzeVision = async () => ({ text: '{"verdict":"needs-review","summary":"Incorrect product title","issues":["Text is incorrect"]}', cost: null });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Correct the output', steps: [
+      { id: 'check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId } },
+      { id: 'unmarked', tool: 'edit-image', params: { sourceAssetId: f.sourceAssetId, prompt: 'Fix' } },
+      { id: 'launder', tool: 'resize', params: { sourceAssetId: f.sourceAssetId, toolParams: { width: 20, height: 20 } } },
+      { id: 'correct', tool: 'edit-image', correctionOf: 'check', params: { sourceAssetId: f.sourceAssetId, prompt: 'Fix' }, dependsOn: ['check'] },
+      { id: 'recheck', tool: 'inspect-image', params: { sourceStepId: 'correct' }, dependsOn: ['correct'] },
+      { id: 'again', tool: 'edit-image', correctionOf: 'recheck', params: { sourceStepId: 'recheck', prompt: 'Fix again' }, dependsOn: ['recheck'] },
+    ] });
+    await f.service.runtime.flush();
+    expect(f.imageCalls).toEqual(['edit']);
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'waiting-approval', corrections: { [f.sourceAssetId]: 1 }, approvals: [{ kind: 'budget', stepId: 'again', requestedLimits: { correctionsPerImage: 2 } }] });
+    expect(f.service.runtime.get(run.id)?.steps.find((step) => step.id === 'unmarked')?.errorCode).toBe('AGENT_CORRECTION_LINEAGE_INVALID');
+    expect(f.service.runtime.get(run.id)?.steps.find((step) => step.id === 'launder')?.errorCode).toBe('AGENT_CORRECTION_LINEAGE_INVALID');
+  } finally { await f.close(); }
+});
+
+it('retains failed exact text criteria when the same asset is inspected again', async () => {
+  const f = await fixture({ recognize: async () => ({ text: '夏日限量', confidence: 99 }) });
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Export', steps: [
+      { id: 'check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId, text: ['夏日限定'] } },
+      { id: 'check-again', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId }, dependsOn: ['check'] },
+      { id: 'export', tool: 'export-image', params: { sourceAssetId: f.sourceAssetId, format: 'png' }, dependsOn: ['check-again'] },
+    ] });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)?.steps[1]?.acceptance?.checks).toContainEqual(expect.objectContaining({ id: 'text', status: 'failed' }));
+    expect(f.exported).toEqual([]);
+  } finally { await f.close(); }
+});
+
+it('automatically corrects a failed inspection once in a model-planned run', async () => {
+  const f = await fixture();
+  try {
+    const chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(plan([{ id: 'check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId, width: 20, height: 20 } }]));
+    f.adapter.chat = chat;
+    const vision = vi.fn(async () => ({ text: '{"verdict":"needs-review","summary":"Incorrect product title","issues":["Text is incorrect"]}', cost: null }));
+    f.adapter.analyzeVision = vision;
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Correct the product title' });
+    await f.service.runtime.flush();
+    const finished = f.service.runtime.get(run.id)!;
+    expect(f.imageCalls).toEqual(['edit']);
+    expect(vision).toHaveBeenCalledTimes(2);
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(finished.corrections).toEqual({ [f.sourceAssetId]: 1 });
+    expect(finished.state).toBe('partial');
+    expect(finished.steps.map((step) => [step.tool, step.acceptance?.status])).toEqual([['inspect-image', 'failed'], ['edit-image', 'unverified'], ['inspect-image', 'failed']]);
+  } finally { await f.close(); }
+});
+
+it('applies new discussion guidance before any automatic edit for an older failed inspection', async () => {
+  const f = await fixture();
+  try {
+    const chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(plan([{ id: 'old-check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId } }]));
+    chat.mockResolvedValueOnce(plan([{ id: 'clarify', tool: 'discuss', params: { message: 'Which direction should we discuss?' } }]));
+    f.adapter.chat = chat;
+    let finishInspection!: () => void;
+    let inspecting = false;
+    f.adapter.analyzeVision = async () => { if (!inspecting) { inspecting = true; await new Promise<void>((resolve) => { finishInspection = resolve; }); } return { text: '{"verdict":"needs-review","summary":"Wrong title","issues":["Fix title"]}', cost: null }; };
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Inspect this product title' });
+    await vi.waitFor(() => expect(inspecting).toBe(true));
+    await f.service.runtime.sendMessage(run.id, 'Do not modify the image, just discuss the design');
+    finishInspection();
+    await f.service.runtime.flush();
+    expect(f.imageCalls).toEqual([]);
+    expect(chat).toHaveBeenCalledTimes(3);
+    expect(f.service.runtime.get(run.id)?.steps).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'old-check', acceptance: { status: 'failed', checks: expect.any(Array) } }), expect.objectContaining({ id: 'clarify', state: 'completed' })]));
+    await f.service.runtime.sendMessage(run.id, 'Discuss the typography');
+    await f.service.runtime.flush();
+    expect(chat).toHaveBeenCalledTimes(4);
+    expect(f.imageCalls).toEqual([]);
+  } finally { await f.close(); }
+});
+
+it('does not resubmit an interrupted correction with an unknown provider result', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.analyzeVision = async () => ({ text: '{"verdict":"needs-review","summary":"Incorrect title","issues":["Text is incorrect"]}', cost: null });
+    let providerSignal: AbortSignal | undefined;
+    f.adapter.editImage = async (_input, signal) => {
+      f.imageCalls.push('edit');
+      providerSignal = signal;
+      return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    };
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Correct the product title', steps: [
+      { id: 'check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId } },
+      { id: 'correct', tool: 'edit-image', correctionOf: 'check', params: { sourceAssetId: f.sourceAssetId, prompt: 'Fix' }, dependsOn: ['check'] },
+    ] });
+    await vi.waitFor(() => expect(providerSignal).toBeDefined());
+    await f.service.runtime.pause(run.id);
+    await f.service.runtime.resume(run.id); await f.service.runtime.flush();
+    expect(providerSignal?.aborted).toBe(true);
+    expect(f.imageCalls).toEqual(['edit']);
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'waiting-approval', corrections: { [f.sourceAssetId]: 1 }, approvals: [{ kind: 'retry-unknown', stepId: 'correct' }] });
+  } finally { await f.close(); }
+});
+
+it('dispatches one unknown correction retry after approval and a reserved correction allowance', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.analyzeVision = async () => ({ text: '{"verdict":"needs-review","summary":"Incorrect title","issues":["Text is incorrect"]}', cost: null });
+    f.adapter.editImage = async () => { f.imageCalls.push('edit'); throw new Error('PROVIDER_RESULT_UNKNOWN'); };
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Correct the product title', steps: [
+      { id: 'check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId } },
+      { id: 'correct', tool: 'edit-image', correctionOf: 'check', params: { sourceAssetId: f.sourceAssetId, prompt: 'Fix' }, dependsOn: ['check'] },
+    ] });
+    await f.service.runtime.flush();
+    const first = f.service.runtime.get(run.id)!;
+    const childId = first.steps[1]!.taskIds![0]!;
+    const approval = first.approvals.find((entry) => entry.kind === 'retry-unknown' && entry.state === 'pending')!;
+    expect(f.imageCalls).toEqual(['edit']);
+    await f.service.runtime.approve(run.id, approval.id); await f.service.runtime.flush();
+    const budget = f.service.runtime.get(run.id)!.approvals.find((entry) => entry.kind === 'budget' && entry.state === 'pending')!;
+    expect(budget).toMatchObject({ requestedLimits: { correctionsPerImage: 2 } });
+    expect(f.imageCalls).toEqual(['edit']);
+    await f.service.runtime.approve(run.id, budget.id); await f.service.runtime.flush();
+    const second = f.service.runtime.get(run.id)!;
+    expect(f.imageCalls).toEqual(['edit', 'edit']);
+    expect(second).toMatchObject({ state: 'waiting-approval', corrections: { [f.sourceAssetId]: 2 }, budget: { used: { imageCalls: 2 } } });
+    expect(second.steps[1]?.taskIds).toEqual([childId]);
+    expect(f.taskService.listTasks()).toEqual(expect.arrayContaining([expect.objectContaining({ state: 'unknown', requestId: childId, attempt: 2 })]));
+    expect(second.approvals.filter((entry) => entry.state === 'pending')).toEqual([expect.objectContaining({ kind: 'retry-unknown', stepId: 'correct' })]);
+    expect(second.approvals.find((entry) => entry.state === 'pending')?.id).not.toBe(approval.id);
+    await f.service.runtime.resume(run.id); await f.service.runtime.flush();
+    expect(f.imageCalls).toEqual(['edit', 'edit']);
+  } finally { await f.close(); }
+});
+
+it('verifies claims with selected exact quotes and leaves conflicting or invented citations unverified', async () => {
+  const f = await fixture();
+  let reopened: Awaited<ReturnType<typeof createDesignAgentService>> | undefined;
+  try {
+    const submitted = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Inspect with sources', steps: [] });
+    await f.service.runtime.flush();
+    const stored = f.service.runtime.get(submitted.id)!;
+    await createAgentRunStore(f.workspace).save({ ...stored, state: 'paused', steps: [{ id: 'check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId, facts: ['Has a 2-year warranty', 'Made in France', 'Waterproof', 'Free returns', 'Lifetime warranty'], evidenceIds: ['source-selected', 'source-conflict'] }, dependsOn: [], state: 'pending', attempt: 0 }] });
+    const source = { title: 'Product manual', url: 'https://example.com/manual', trust: 'external-untrusted', retrievedAt: new Date().toISOString() };
+    await createAgentCheckpointStore(f.workspace).save(`evidence-${stored.id}`, [
+      { ...source, id: 'source-selected', excerpt: 'The warranty lasts two years. Manufactured in France. Returns are free.' },
+      { ...source, id: 'source-conflict', excerpt: 'Manufactured in Japan.' },
+      { ...source, id: 'source-hidden', excerpt: 'Rated waterproof.' },
+    ]);
+    const chat = vi.fn(async () => ({ text: JSON.stringify({ claims: [
+      { index: 0, verdict: 'supported', citations: [{ sourceId: 'source-selected', quote: 'The warranty lasts two years.' }] },
+      { index: 1, verdict: 'contradictory', citations: [{ sourceId: 'source-selected', quote: 'Manufactured in France.' }, { sourceId: 'source-conflict', quote: 'Manufactured in Japan.' }] },
+      { index: 2, verdict: 'supported', citations: [{ sourceId: 'source-hidden', quote: 'Rated waterproof.' }] },
+      { index: 3, verdict: 'supported', citations: [{ sourceId: 'source-selected', quote: 'Free returns forever.' }] },
+    ] }), cost: null }));
+    f.adapter.chat = chat;
+    reopened = await f.reopen();
+    await reopened.runtime.resume(stored.id); await reopened.runtime.flush();
+    expect(chat).toHaveBeenCalledTimes(1);
+    const finished = reopened.runtime.get(stored.id)!;
+    expect(finished.budget.used.reasoningCalls).toBe(2);
+    expect(finished.steps[0]?.acceptance?.checks.filter((check) => check.method === 'source-evidence')).toMatchObject([
+      { id: 'fact-0', status: 'passed', evidenceIds: ['source-selected'] }, { id: 'fact-1', status: 'unverified', evidenceIds: ['source-selected', 'source-conflict'] }, { id: 'fact-2', status: 'unverified', evidenceIds: [] }, { id: 'fact-3', status: 'unverified', evidenceIds: [] }, { id: 'fact-4', status: 'unverified', evidenceIds: [] },
+    ]);
+    expect(finished.steps[0]?.acceptance?.status).toBe('unverified');
+  } finally { await reopened?.runtime.shutdown(); await f.close(); }
+});
+
+it('retries a child persistence failure from its saved checkpoint without paying again', async () => {
+  const f = await fixture({ failImportOnce: true });
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Generate', steps: [{ id: 'draw', tool: 'generate-image', params: { prompt: 'product', width: 20, height: 20 } }] });
+    await f.service.runtime.flush();
+    const first = f.service.runtime.get(run.id)!;
+    expect(first.steps[0]).toMatchObject({ state: 'failed', errorCode: 'LOCAL_STORAGE_WRITE_FAILED' });
+    const childId = first.steps[0]!.taskIds![0]!;
+    expect(f.taskService.getTask(childId)?.imageCheckpoint?.stage).toBe('ready');
+    await f.service.runtime.resume(run.id); await f.service.runtime.flush();
+    expect(f.imageCalls).toEqual(['generate']);
+    expect(f.service.runtime.get(run.id)?.steps[0]).toMatchObject({ state: 'completed', taskIds: [childId] });
+    expect(f.taskService.listTasks()).toEqual(expect.arrayContaining([expect.objectContaining({ state: 'completed', attempt: 2, requestId: childId })]));
+  } finally { await f.close(); }
+});
+
+it('recovers a persisted child that was created before the run stored its task link', async () => {
+  const f = await fixture();
+  let reopened: Awaited<ReturnType<typeof createDesignAgentService>> | undefined;
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Generate', steps: [{ id: 'draw', tool: 'generate-image', params: { prompt: 'product', width: 20, height: 20 } }] });
+    await f.service.runtime.flush();
+    const stored = f.service.runtime.get(run.id)!;
+    await createAgentRunStore(f.workspace).save({ ...stored, state: 'running', steps: stored.steps.map((step) => ({ ...step, state: 'running', taskIds: undefined, artifactIds: [] })), artifacts: [] });
+    reopened = await f.reopen();
+    await reopened.runtime.resume(run.id); await reopened.runtime.flush();
+    expect(f.imageCalls).toEqual(['generate']);
+    expect(reopened.runtime.get(run.id)?.steps[0]).toMatchObject({ state: 'completed', taskIds: stored.steps[0]?.taskIds });
+    expect(reopened.runtime.get(run.id)?.budget.used.imageCalls).toBe(1);
+  } finally { await reopened?.runtime.shutdown(); await f.close(); }
+});
+
+it('uses the selected model protocol and bounded project context for app-owned planning', async () => {
+  const f = await fixture();
+  try {
+    const chat = vi.fn(f.adapter.chat); f.adapter.chat = chat;
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Discuss layout' });
+    await f.service.runtime.flush();
+    expect(chat).toHaveBeenCalledWith(expect.objectContaining({ toolMode: 'native', tools: [expect.objectContaining({ function: expect.objectContaining({ name: 'propose_steps' }) })] }), expect.any(AbortSignal));
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+  } finally { await f.close(); }
+});
+
+// Planner acceptance: actual scoped assets, references, brief/designer snapshot and
+// conversation history are required context; missing assets fail before dispatch.
+it.each(['native', 'structured'] as const)('plans conversation using %s with current project references and a disabled compatibility flag', async (toolMode) => {
+  const f = await fixture({ enabled: false, toolMode });
+  try {
+    await f.projects.updateProjectMetadata({ libraryId: f.libraryId, projectId: f.projectId, patch: { brief: 'Summer campaign', designerSnapshot: { name: 'Paper', rules: ['Leave margins'] }, designs: [{ id: 'reference', assetId: f.sourceAssetId, kind: 'reference', sourceTaskId: 'reference', title: 'Product reference', width: 20, height: 20, createdAt: new Date().toISOString() }] } });
+    const chat = vi.fn(f.adapter.chat); f.adapter.chat = chat;
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Discuss layout', contextAssetIds: [f.sourceAssetId], preferences: { imageCount: 2, generationRatio: '16:9' } });
+    await f.service.runtime.flush();
+    expect(chat).toHaveBeenCalledWith(expect.objectContaining({ toolMode }), expect.any(AbortSignal));
+    const context = chat.mock.calls[0]![0].messages[1]!.content;
+    expect(context).toContain('Summer campaign'); expect(context).toContain('Leave margins');
+    expect(context).toContain(f.sourceAssetId); expect(context).toContain('Product reference');
+    expect(context).toContain('product.png'); expect(context).toContain('Conversation instructions');
+    expect(context).toContain('"imageCount":2'); expect(context).toContain('16:9');
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+  } finally { await f.close(); }
+});
+
+it('fits a 5000-character goal exactly once under default planner limits', async () => {
+  const f = await fixture();
+  try {
+    const goal = `Discuss layout ${'x'.repeat(4985)}`;
+    const chat = vi.fn(f.adapter.chat); f.adapter.chat = chat;
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+    expect(chat).toHaveBeenCalledTimes(1);
+    const context = String(chat.mock.calls[0]![0].messages[1]!.content);
+    expect(context.split(goal)).toHaveLength(2);
+  } finally { await f.close(); }
+});
+
+it('keeps the asset catalog optional and bounded while retaining the attached image', async () => {
+  const f = await fixture();
+  try {
+    const assets = createAssetStore(f.workspace);
+    const items = Array.from({ length: 80 }, (_, index) => ({ name: `image-${index}-${'long'.repeat(40)}.svg`, mimeType: 'image/svg+xml', data: `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><text>${index}</text></svg>` }));
+    await assets.importAssets({ libraryId: f.libraryId, projectId: f.projectId, items });
+    const chat = vi.fn(f.adapter.chat); f.adapter.chat = chat;
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Discuss the attached image', contextAssetIds: [f.sourceAssetId] });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+    const context = String(chat.mock.calls[0]![0].messages[1]!.content);
+    expect(context).toContain(f.sourceAssetId); expect(context).toContain('read-project');
+    expect(context).not.toContain('image-79-');
+  } finally { await f.close(); }
+});
+
+it('reads current references, attached assets and designer snapshot through read-project', async () => {
+  const f = await fixture();
+  try {
+    await f.projects.updateProjectMetadata({ libraryId: f.libraryId, projectId: f.projectId, patch: { brief: 'Fresh project brief', designerSnapshot: { rules: ['Use paper'] }, designs: [{ id: 'reference', assetId: f.sourceAssetId, kind: 'reference', sourceTaskId: 'reference', title: 'Reference', width: 20, height: 20, createdAt: new Date().toISOString() }] } });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Read project', contextAssetIds: [f.sourceAssetId], steps: [{ id: 'read', tool: 'read-project', params: {} }] });
+    await f.service.runtime.flush();
+    const summary = JSON.parse(f.service.runtime.get(run.id)!.steps[0]!.summary!);
+    expect(summary).toMatchObject({ brief: 'Fresh project brief', designerSnapshot: { rules: ['Use paper'] }, attachedAssetIds: [f.sourceAssetId], references: [{ assetId: f.sourceAssetId }], assets: [{ assetId: f.sourceAssetId, name: 'product.png' }] });
+  } finally { await f.close(); }
+});
+
+it('rejects missing and foreign conversation references before any model call', async () => {
+  const f = await fixture();
+  try {
+    const chat = vi.fn(f.adapter.chat); f.adapter.chat = chat;
+    const other = await f.projects.createProjectContainer({ libraryId: f.libraryId, operationId: 'other-context', name: 'Other' });
+    for (const input of [{ projectId: f.projectId, contextAssetIds: ['missing'] }, { projectId: other.projectId, contextAssetIds: [f.sourceAssetId] }]) {
+      const run = await f.service.runtime.submit({ libraryId: f.libraryId, ...input, goal: 'Discuss reference' });
+      await f.service.runtime.flush();
+      expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'paused', pauseReason: 'AGENT_ASSET_NOT_IN_PROJECT' });
+    }
+    expect(chat).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
+it('refuses oversized required context before dispatch and uses configured output reservation', async () => {
+  const f = await fixture({ context: { maxInputTokens: 500, modelContextTokens: 5000, reservedOutputTokens: 1024 } });
+  try {
+    const chat = vi.fn(f.adapter.chat); f.adapter.chat = chat;
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Discuss layout' });
+    await f.service.runtime.flush();
+    expect(chat).not.toHaveBeenCalled();
+    expect(f.service.runtime.get(run.id)?.state).toBe('paused');
+  } finally { await f.close(); }
+  const roomy = await fixture({ context: { maxInputTokens: 16000, modelContextTokens: 18000, reservedOutputTokens: 1024 } });
+  try {
+    const chat = vi.fn(roomy.adapter.chat); roomy.adapter.chat = chat;
+    await roomy.service.runtime.submit({ libraryId: roomy.libraryId, projectId: roomy.projectId, goal: 'Discuss layout' });
+    await roomy.service.runtime.flush();
+    expect(chat).toHaveBeenCalledWith(expect.objectContaining({ maxTokens: 1024 }), expect.any(AbortSignal));
+  } finally { await roomy.close(); }
+});

@@ -12,7 +12,7 @@ import { StudioSidebar } from './StudioSidebar';
 import { ProjectDirectory } from './ProjectDirectory';
 import { readPaneWidth, savePaneWidth } from './use-pane-resize';
 import { StudioUserMenu } from './StudioUserMenu';
-import { TaskRepairDialog } from './TaskRepairDialog';
+import { EnvironmentRepairDialog } from './EnvironmentRepairDialog';
 import { buildAssetCanvasAction, type AssetCanvasActionMode } from './asset-canvas-action';
 import { createAutomaticProjectName } from './auto-project-name';
 import { localize, type PersonaProfile } from './personas';
@@ -462,7 +462,7 @@ export const Studio = ({
   };
   const createProjectFromHome = async (request: HomeConversationRequest, submitConversation = true): Promise<boolean> => {
     if (!workspace || workspace.openMode !== 'writable') return false;
-    if (submitConversation && !imageConnectionId) {
+    if (submitConversation && !getDesktopApi().sendAgentMessage && !imageConnectionId) {
       notify(t(locale, '请先配置生图模型连接。', 'Configure an image model connection first.'));
       return false;
     }
@@ -645,6 +645,17 @@ export const Studio = ({
   const submitProjectConversation = async (project: Project, message: string, attachments: import('../../features/agent/task-service').ConversationImageAttachment[] = [], context: { analysisThreadId?: string; conversationParentTaskId?: string; referencedAssetIds?: string[]; defaultImageCount?: DrawingImageCount } = {}): Promise<import('../../features/tasks/state').TaskRecord | null> => {
     if (!workspace || workspace.openMode !== 'writable' || !project.libraryId) {
       notify(t(locale, '请先打开可写工作区。', 'Open a writable workspace first.'));
+      return null;
+    }
+    if (getDesktopApi().sendAgentMessage) {
+      try {
+        const fresh = attachments.length ? await getDesktopApi().importAssets?.({ libraryId: workspace.libraryId, projectId: project.id, items: attachments.map(({ name, mimeType, bytes }) => ({ name, mimeType, data: bytes })) }) : [];
+        if (!fresh || fresh.length !== attachments.length || fresh.some((item) => item.status !== 'success')) throw new Error('CONVERSATION_ATTACHMENT_FAILED');
+        if (activeWorkspaceRef.current?.libraryId !== workspace.libraryId) return null;
+        const result = await getDesktopApi().sendAgentMessage!({ libraryId: workspace.libraryId, projectId: project.id, message, assetIds: [...new Set([...(context.referencedAssetIds ?? []), ...fresh.flatMap((item) => item.status === 'success' ? [item.asset.id] : [])])], preferences: { imageCount: context.defaultImageCount ?? defaultImageCount, generationRatio: project.generationRatio ?? 'original' } });
+        if (!result) throw new Error('CONVERSATION_SEND_FAILED');
+      } catch (error) { notify(taskSubmissionErrorMessage(locale, error)); }
+      finally { setHomeCreationBusy(false); }
       return null;
     }
     if (!imageConnectionId) {
@@ -974,12 +985,15 @@ export const Studio = ({
           />
         </div>
       )}
-      {taskRepairOpen && <TaskRepairDialog
+      {taskRepairOpen && <EnvironmentRepairDialog
         key={workspace?.libraryId ?? 'no-library'}
         locale={locale}
         libraryId={workspace?.libraryId}
         readOnly={workspace?.openMode !== 'writable'}
+        inspectEnvironment={getDesktopApi().inspectEnvironment}
         repairTasks={getDesktopApi().repairTasks}
+        onRepaired={() => { setProjectsReloadKey((key) => key + 1); setProviderRefreshKey((key) => key + 1); }}
+        onOpenConnections={() => { setTaskRepairOpen(false); setConnectionsDialogOpen(true); }}
         onClose={() => setTaskRepairOpen(false)}
         onViewTasks={() => { setTaskRepairOpen(false); navigate('tasks'); }}
       />}

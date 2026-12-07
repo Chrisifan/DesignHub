@@ -1962,3 +1962,28 @@ it('keeps export available but disables editing and reference removal in a read-
   expect(screen.getByRole('menuitem', { name: '添加到对话' })).toBeDisabled();
   expect(screen.getByRole('menuitem', { name: '移除参考图层' })).toBeDisabled();
 });
+
+it('uses the existing composer for durable design messages without a separate task panel', async () => {
+  const old = window.designhub;
+  const { defaultAgentBudgetLimits } = await import('../../features/agent/run-model');
+  const run: import('../../features/agent/run-model').AgentRun = { version: 1, id: 'run', libraryId: 'workspace-1', projectId: 'project-1', goal: 'Make a blue poster', state: 'running', planningComplete: false, revision: 0, messages: [{ id: 'm', role: 'user', text: 'Make a blue poster', createdAt: '2026-12-05T00:00:00Z' }], steps: [], artifacts: [], approvals: [], acceptance: { status: 'unverified', checks: [] }, budget: { limits: { ...defaultAgentBudgetLimits }, used: { toolExecutions: 0, imageCalls: 0, reasoningCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null }, createdAt: '2026-12-05T00:00:00Z', updatedAt: '2026-12-05T00:00:00Z' };
+  const sendAgentMessage = vi.fn(async () => run);
+  const legacy = vi.fn(async () => null);
+  window.designhub = { sendAgentMessage, listAgentRuns: vi.fn(async () => []), listProjectDesigns: async () => [], listTasks: async () => [] };
+  try {
+    render(<ProjectCanvas locale="en" libraryId="workspace-1" project={{ id: 'project-1', name: 'Poster', enName: 'Poster', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [] }} readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitConversation={legacy} />);
+    const composer = screen.getByRole('textbox', { name: 'Design request' });
+    fireEvent.change(composer, { target: { value: 'Make a blue poster' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ libraryId: 'workspace-1', projectId: 'project-1', message: 'Make a blue poster' })));
+    expect(legacy).not.toHaveBeenCalled();
+    expect(screen.queryByText('Design Agent', { exact: true })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'Task goal' })).toBeNull();
+    await screen.findByText('Make a blue poster', { exact: true });
+    fireEvent.change(composer, { target: { value: 'Keep the title' } });
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ runId: 'run', message: 'Keep the title' })));
+  } finally { window.designhub = old; }
+});

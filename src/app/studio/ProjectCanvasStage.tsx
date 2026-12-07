@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { Image as KonvaImage, Layer, Rect, Stage, Text } from 'react-konva';
 import type { ProjectDesign, ProjectCanvasLayout } from '../../features/projects/metadata';
 import type { TaskState } from '../../features/tasks/state';
-import { getDesktopApi } from '../../platform/runtime';
+import { useCanvasImages } from './use-canvas-images';
 import { imageFilesFromTransfer } from '../../features/assets/image-input';
 
 export type CanvasViewport = ProjectCanvasLayout['viewport'];
@@ -217,38 +217,6 @@ type ProjectCanvasStageProps = {
 type Point = { x: number; y: number };
 type StageEvent = { evt: { preventDefault?: () => void; deltaY?: number; button?: number }; target: { getStage?: () => { getPointerPosition?: () => Point } | undefined; getParent?: () => { className?: string }; getClassName?: () => string } };
 
-const useAssetImages = (libraryId: string | undefined, projectId: string, designs: readonly ProjectDesign[]) => {
-  const [images, setImages] = useState<Record<string, HTMLImageElement>>({});
-  useEffect(() => {
-    let cancelled = false;
-    const created: string[] = [];
-    const load = async (): Promise<void> => {
-      const next: Record<string, HTMLImageElement> = {};
-      await Promise.all(designs.map(async (design) => {
-        if (!libraryId) return;
-        const bytes = await getDesktopApi().readAsset?.({ libraryId, projectId, assetId: design.assetId });
-        if (!bytes || cancelled) return;
-        const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)]));
-        created.push(url);
-        await new Promise<void>((resolve) => {
-          const image = new Image();
-          image.onload = () => { next[design.id] = image; resolve(); };
-          image.onerror = () => resolve();
-          image.src = url;
-        });
-      }));
-      if (!cancelled) setImages(next);
-      else created.forEach((url) => URL.revokeObjectURL(url));
-    };
-    void load();
-    return () => {
-      cancelled = true;
-      created.forEach((url) => URL.revokeObjectURL(url));
-    };
-  }, [libraryId, projectId, designs]);
-  return images;
-};
-
 export const ProjectCanvasStage = ({
   libraryId,
   projectId,
@@ -289,7 +257,7 @@ export const ProjectCanvasStage = ({
   const focusedDesignRef = useRef<string | undefined>(undefined);
   const previousPendingIdsRef = useRef(new Set<string>());
   const previousDesignCount = useRef(designs.length);
-  const images = useAssetImages(libraryId, projectId, designs);
+  const images = useCanvasImages(libraryId, projectId, designs);
   const referenceDesigns = useMemo(() => designs.filter((design) => design.kind === 'reference'), [designs]);
   const contentDesigns = useMemo(() => designs.filter((design) => design.kind !== 'reference'), [designs]);
   const layoutDesigns = useMemo(() => designs.map((design) => ({ ...design, nodeId: designNodeIds?.[design.id], rowKey: designRowKeys?.[design.id] ?? design.sourceTaskId, anchorId: designAnchors?.[design.id] })), [designAnchors, designNodeIds, designRowKeys, designs]);
