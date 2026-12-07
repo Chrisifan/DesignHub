@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { createAgentRunRuntime } from './run-runtime';
-import { isAgentRun, type AgentRun, type AgentRunTool } from './run-model';
+import { agentRequestUsage, isAgentRun, type AgentRun, type AgentRunTool } from './run-model';
 
 const input = { libraryId: 'library', projectId: 'project', goal: 'make a product poster' };
 const fixture = (tools: AgentRunTool[], extra: Partial<Parameters<typeof createAgentRunRuntime>[0]> = {}) => {
@@ -9,6 +9,34 @@ const fixture = (tools: AgentRunTool[], extra: Partial<Parameters<typeof createA
   return { runtime, saved };
 };
 const resize: AgentRunTool = { name: 'resize', validate: () => true, execute: async ({ run, step }) => ({ artifacts: [{ id: `artifact-${step.id}`, projectId: run.projectId, kind: 'image', assetId: 'asset', title: 'resized' }], acceptance: { status: 'passed', checks: [] } }) };
+
+it('resets per-image correction allowances only for new user requests and keeps cumulative usage', async () => {
+  let sequence = 0;
+  const f = fixture([resize], { planner: async (run) => run.steps.some((step) => step.messageId === run.messages!.at(-1)!.id) ? [] : [
+    { id: `correct-${sequence++}`, tool: 'resize', correctionOf: 'same-root-image', params: {} },
+  ] });
+  const run = await f.runtime.submit(input); await f.runtime.flush();
+  for (let index = 0; index < 3; index++) { await f.runtime.sendMessage(run.id, `Another adjustment ${index}`); await f.runtime.flush(); }
+  const snapshot = f.runtime.get(run.id)!;
+  expect(snapshot).toMatchObject({ state: 'completed', corrections: { 'same-root-image': 1 }, budget: { used: { correctionsPerImage: 4 }, requestStart: { correctionsPerImage: 3 } }, approvals: [] });
+  expect(agentRequestUsage(snapshot.budget).correctionsPerImage).toBe(1);
+  const restored = fixture([resize], { initialRuns: [snapshot] });
+  expect(restored.runtime.get(run.id)?.budget).toEqual(snapshot.budget);
+  expect(restored.runtime.get(run.id)?.corrections).toEqual(snapshot.corrections);
+  expect(isAgentRun(snapshot)).toBe(true);
+});
+
+it('summarizes the current request independently from earlier failed acceptance', async () => {
+  const f = fixture([{ ...resize, execute: async (context) => context.run.messages!.length === 1
+    ? { acceptance: { status: 'failed', checks: [{ id: 'old-check', status: 'failed', description: 'Old requirement failed' }] } }
+    : resize.execute(context) }], { planner: async (run) => run.steps.some((step) => step.messageId === run.messages!.at(-1)!.id) ? [] : [
+      { id: `step-${run.messages!.length}`, tool: 'resize', params: {} },
+    ] });
+  const run = await f.runtime.submit(input); await f.runtime.flush();
+  await f.runtime.sendMessage(run.id, 'Use this new requirement'); await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', acceptance: { status: 'passed' } });
+  expect(f.runtime.get(run.id)?.steps[0]?.acceptance?.status).toBe('failed');
+});
 
 it('does not interrupt ordinary work after twelve tool operations', async () => {
   const f = fixture([resize]);

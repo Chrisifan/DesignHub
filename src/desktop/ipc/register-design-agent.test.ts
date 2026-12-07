@@ -96,3 +96,28 @@ it('rejects foreign run controls and disabled submissions before execution', asy
   expect(await handlers.get(designAgentChannels.control)!(event, { libraryId: 'library', projectId: 'project', runId: 'run', action: 'pause' })).toBeNull();
   expect(submit).not.toHaveBeenCalled(); expect(pause).not.toHaveBeenCalled();
 });
+
+it('returns no activity for unsupported old project metadata without starting an agent or suppressing other failures', async () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const sender = { mainFrame: { url: 'http://localhost:5173/' }, getURL: () => 'http://localhost:5173/' };
+  const library = { library: { libraryId: 'library', openMode: 'writable' } };
+  const scope = { libraryId: 'library', projectId: 'legacy' };
+  const projectExists = vi.fn(async (_library: unknown, id: string) => {
+    if (id === 'legacy') throw new Error('DOCUMENT_SCHEMA_REMOVED');
+    if (id === 'broken') throw new Error('EIO');
+    return id === 'project';
+  });
+  const resolveService = vi.fn(async () => ({ runtime: { list: () => [{ id: 'current' }] } }));
+  registerDesignAgentHandlers({ ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, projectExists, resolveService, loadSettings: async () => ({ enabled: true }), saveSettings: vi.fn(), chooseExport: vi.fn() } as never);
+  const event = { sender, senderFrame: sender.mainFrame };
+  const list = (projectId: string) => handlers.get(designAgentChannels.list)!(event, { ...scope, projectId });
+  await expect(list('legacy')).resolves.toEqual([]);
+  await expect(list('legacy')).resolves.toEqual([]);
+  expect(resolveService).not.toHaveBeenCalled();
+  await expect(list('broken')).rejects.toThrow('EIO');
+  await expect(handlers.get(designAgentChannels.message)!(event, { ...scope, message: 'Draw' })).rejects.toThrow('DOCUMENT_SCHEMA_REMOVED');
+  await expect(list('project')).resolves.toEqual([{ id: 'current' }]);
+  resolveService.mockRejectedValueOnce(new Error('DOCUMENT_SCHEMA_REMOVED'));
+  await expect(list('project')).rejects.toThrow('DOCUMENT_SCHEMA_REMOVED');
+  expect(await handlers.get(designAgentChannels.list)!({ sender, senderFrame: {} }, scope)).toBeNull();
+});

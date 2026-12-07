@@ -862,9 +862,6 @@ export const Studio = ({
           />}
           {surface === 'projects' && view === 'projects' && !selected && !directoryOpen && (
             <StudioHome
-              projectActivity={projectActivity}
-              projects={projects}
-              onOpenProject={openProject}
               defaultImageCount={defaultImageCount}
               onDefaultImageCountChange={changeDefaultImageCount}
               libraryId={workspace?.libraryId}

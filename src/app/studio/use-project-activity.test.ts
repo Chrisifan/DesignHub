@@ -71,3 +71,21 @@ it('polls even when initially idle, clears completed activity and retains known 
   unmount();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it('does not retry unsupported historical project schemas while continuing to refresh supported projects', async () => {
+  vi.useFakeTimers();
+  const reads: string[] = [];
+  window.designhub = { listAgentRuns: async ({ projectId }) => {
+    reads.push(projectId);
+    if (projectId === 'legacy') throw new Error("Error invoking remote method: DOCUMENT_SCHEMA_REMOVED");
+    return [run()];
+  } };
+  const view = renderHook(() => useProjectActivity('library', ['legacy', 'poster']));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(view.result.current.activities.poster?.state).toBe('running');
+  expect(view.result.current.loadFailed).toBe(false);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(reads.filter((id) => id === 'legacy')).toHaveLength(1);
+  expect(reads.filter((id) => id === 'poster')).toHaveLength(3);
+  view.unmount();
+});

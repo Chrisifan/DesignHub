@@ -40,7 +40,17 @@ export const registerDesignAgentHandlers = (options: {
   };
   options.ipc.handle(channels.settingsLoad, (event) => trusted(event) ? options.loadSettings() : null);
   options.ipc.handle(channels.settingsSave, (event, input) => trusted(event) && isAgentSettings(input) ? options.saveSettings(input) : false);
-  options.ipc.handle(channels.list, async (event, input) => { const ctx = await context(event, input); return ctx ? (await options.resolveService(ctx.library)).runtime.list(ctx.scope.projectId) : null; });
+  options.ipc.handle(channels.list, async (event, input) => {
+    let ctx;
+    try { ctx = await context(event, input); }
+    catch (error) {
+      // Old projects have no supported Agent activity. A background read must not
+      // turn this known format boundary into an unhandled Electron IPC failure.
+      if (error instanceof Error && error.message === 'DOCUMENT_SCHEMA_REMOVED') return [];
+      throw error;
+    }
+    return ctx ? (await options.resolveService(ctx.library)).runtime.list(ctx.scope.projectId) : null;
+  });
   options.ipc.handle(channels.submit, async (event, input) => {
     const ctx = await context(event, input, true);
     if (!ctx || typeof ctx.value.goal !== 'string' || !ctx.value.goal.trim() || ctx.value.goal.length > 12000 || Object.keys(ctx.value).some((key) => !['libraryId', 'projectId', 'goal'].includes(key)) || !(await options.loadSettings()).enabled) return null;

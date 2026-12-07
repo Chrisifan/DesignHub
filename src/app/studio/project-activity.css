@@ -9,18 +9,5 @@
 .studio-sidebar__project > .project-activity-badge { flex: none !important; overflow: visible !important; }
 .studio-sidebar[data-collapsed='true'] .studio-sidebar__project > .project-activity-badge { position: absolute; display: inline-flex !important; right: -4px; bottom: -4px; padding: 3px; border-radius: 50%; background: var(--workbench-surface); }
 .studio-sidebar[data-collapsed='true'] .project-activity-badge__text { display: none; }
-.home-project-activity { width: min(680px, 100%); margin: 24px auto 0; flex: none; }
-.home-project-activity > header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
-.home-project-activity h2 { margin: 0; font-size: 13px; font-weight: 600; }
-.home-project-activity > header > span, .home-project-activity > p { margin: 0; color: var(--on-surface-variant); font-size: 12px; }
-.home-project-activity > p { margin-bottom: 8px; }
-.home-project-activity__list { display: grid; gap: 4px; max-height: 200px; overflow-y: auto; }
-.home-project-activity__project { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 10px; border: 0; border-radius: 6px; background: var(--workbench-stage); color: var(--on-surface); font: inherit; text-align: left; cursor: pointer; }
-.home-project-activity__project:hover { background: var(--workbench-hover); }
-.home-project-activity__project strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; }
-.home-project-activity__project > .ui-icon { flex: none; color: var(--on-surface-variant); }
-.home-project-activity__cover { flex: none; width: 28px; height: 28px; border-radius: 5px; overflow: hidden; }
-.home-project-activity__cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.studio-frame .studio-home:has(.home-project-activity) .studio-home-create { flex: none; grid-template-rows: auto auto auto; padding-top: clamp(24px, 9vh, 100px); }
 @keyframes project-activity-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .project-activity-badge[data-state='running'] .project-activity-badge__mark { animation: none; } }

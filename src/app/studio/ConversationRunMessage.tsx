@@ -25,6 +25,7 @@ const reasons: Record<string, [string, string]> = {
   AGENT_MASK_REQUIRED: ['请为编辑选择遮罩图片。', 'Choose a mask image for this edit.'],
   AGENT_EXPORT_DIRECTORY_REQUIRED: ['请选择导出目录。', 'Choose an export folder.'],
   AGENT_EXPORT_UNVERIFIED: ['图片尚未通过检查，暂未导出。你可以继续说明需要调整的地方。', 'The image has not passed inspection and was not exported. Tell me what to adjust next.'],
+  AGENT_EXPORT_NOT_REQUESTED: ['本次未要求导出，已阻止额外导出。图片仍保留在项目画布中。', 'No export was requested. The extra export was blocked; the image remains on the project canvas.'],
   AGENT_WATERMARK_RIGHTS_REQUIRED: ['仅在您有权移除水印时确认。', 'Approve only if you have the rights to remove the watermark.'],
   AGENT_APPROVAL_REJECTED: ['确认请求已拒绝。', 'The approval request was declined.'],
   AGENT_PROJECT_BUSY: ['请先完成或停止当前任务。', 'Finish or stop the current task first.'],

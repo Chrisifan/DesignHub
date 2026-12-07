@@ -404,6 +404,14 @@ M07 图像工具：画布候选、mask、provider 能力矩阵、批量 scanner/
 
 ## 对话处理过程恢复（CONVERSATION-PROGRESS-20261206-01）
 
+启动状态查询修正计划（AGENT-LIST-20261207-05）：截图后端 design-agent:list 在 projectExists → getProjectMetadata 校验旧 metadata 时抛 DOCUMENT_SCHEMA_REMOVED。前端不再重复轮询不足以处理启动首次请求。仅在该只读列表查询的项目校验阶段识别明确旧格式错误并返回空动态，不初始化执行服务；其他错误继续暴露，写操作保留旧格式拒绝，可信窗口/工作区/项目作用域检查不变。验收旧项目多次读取无 rejected IPC、正常项目列表不受影响、服务初始化错误与磁盘错误不被吞、旧项目写入仍拒绝、实际旧 metadata 复验、相关测试及类型/lint/build/package/docs/diff。不迁移真实项目，不改动并行中的尺寸/预算变更。
+
+结果：只在 list 的 context 校验捕获精确 DOCUMENT_SCHEMA_REMOVED，返回 []；不覆盖服务初始化、磁盘异常或写操作错误。先观察旧格式 list 回归 rejected，再修复；6 files/30 tests 通过，包含重复读取、正常列表、磁盘错误、服务同名异常不被吞、旧项目写入拒绝与可信来源边界。用当前真实工作区 49 份项目 metadata 调用相同严格 metadata 校验和列表 handler，只读复验 49 次返回成功，其中 7 个旧格式项目未初始化服务，0 次异常；此复验隔离了真实 runtime 初始化，不等同于重新启动当前应用。类型、全量 lint、build、macOS arm64 package 通过。证据 `/tmp/designhub-agent-list-{red,tests,real,types,lint,build,package}.log`。真实项目未修改。
+
+首页空动态修正计划（HOME-ACTIVITY-20261207-04）：用户截图首页显示空“项目动态/状态暂未更新，正在重试”，定位 HomeProjectActivity 用 loadFailed 绕过无动态时隐藏规则，同时 :has(.home-project-activity) 改变主表单布局。仅在有真实项目动态时渲染该区域，轮询失败不单独生成空模块；保留已知活动与已有项目导航状态，读取失败时静默保留最后快照。验收初次/持续查询失败无空区域、真实活动仍可见可跳转、结束后即便读取失败也不残留模块，明暗浏览器截图、相关回归与类型/lint/build/package/docs/diff。
+
+结果：只读核对当前 hub 全部项目 metadata：41 项可解析，7 项旧项目触发 DOCUMENT_SCHEMA_REMOVED；首页逐项目状态查询经过相同 getProjectMetadata 校验，将该固定错误当成临时故障每 2500ms 重试。hook 现在仅对明确旧格式错误在当前作用域停止无效轮询，其他项目继续轮询，临时故障继续重试并保留快照。HomeProjectActivity 仅有真实动态时渲染，移除首页通用重试文案，不再以错误创建空模块并改变布局；不迁移或改动真实旧项目。先观察空区域与固定错误重试两项回归失败，再修复；3 files/16 tests 通过。浏览器 1/1 覆盖实际失败周期、明暗截图、动态随后出现和项目跳转，已查看截图。类型、全量 lint、build、macOS arm64 package 通过。证据 `/tmp/designhub-home-activity-{red,schema-red,tests,browser,types,lint,build,package}.log`、`/tmp/designhub-home-activity-{light,dark}.png`。
+
 普通图片导出修正计划（IMAGE-EXPORT-20261207-03）：使用最新真实图片调用 exportSceneToFile PNG 路径，复现 SVG 内嵌 Base64 超出 XML 解析器约 10MB 缓冲限制，错误含 Resource limit exceeded / XML_PARSE_HUGE。入口明确 format=png，无 PSD 调用。画布单图全尺寸、无旋转/透明度变换时直接使用 sharp 编码图片，避免无意义 SVG 包装；其他场景保留既有图层合成。验收大于 Base64/XML 阈值的有效图片可导出、尺寸/像素/透明保留，图层变换不误用单图路径、引用层不输出、缺失素材仍失败；再次导出真实图片并比较像素，运行导出相关回归及类型/lint/build/package/docs/diff。无新增依赖，不改变项目原始数据。
 
 结果：用最新素材 asset-2810218c5aa0946c（PNG 7,725,831 bytes，2731×4096）调用普通导出，原实现抛出 libxml Buffer size limit exceeded，未进入 PSD 分支。先补有效大 PNG 回归并观察相同错误，再添加严格限定的全画布单图直接编码路径；其他可见图层或位置/透明度变换仍走原合成。5 files/27 tests 通过，覆盖大图完整像素、透明、偏移/透明度、引用层排除、缺失素材、格式/IPC。真实素材再次导出成功，结果 `/tmp/designhub-real-export-fixed-yRrBU0/latest-image.png`，尺寸 2731×4096，与原图 RGBA 逐像素完全一致；未调用 provider、未修改真实项目。类型、全量 lint、build、macOS arm64 package 通过，证据 `/tmp/designhub-image-export-{red,tests,types,lint,build,package}.log`。本次解决普通画布单图导出；复杂场景 SVG 仍使用既有路径。

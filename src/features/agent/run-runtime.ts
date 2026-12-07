@@ -1,4 +1,4 @@
-import { agentRequestUsage, agentBudgetKeys, defaultAgentBudgetLimits, isAcceptanceReport, isAgentArtifact, isAgentIdentifier, isAgentParams, isAgentRun, isAgentRunPreferences, type AcceptanceReport, type AgentBudgetCost, type AgentBudgetLimits, type AgentRun, type AgentRunProgress, type AgentRunSubmitInput, type AgentRunPreferences, type AgentRunTool, type AgentStep, type AgentStepInput, type ApprovalRequest } from './run-model';
+import { agentRequestSteps, agentRequestUsage, agentBudgetKeys, defaultAgentBudgetLimits, isAcceptanceReport, isAgentArtifact, isAgentIdentifier, isAgentParams, isAgentRun, isAgentRunPreferences, type AcceptanceReport, type AgentBudgetCost, type AgentBudgetLimits, type AgentRun, type AgentRunProgress, type AgentRunSubmitInput, type AgentRunPreferences, type AgentRunTool, type AgentStep, type AgentStepInput, type ApprovalRequest } from './run-model';
 import { abortable } from '../tasks/cancellation';
 
 export type AgentRunRuntimeOptions = { readOnly?: boolean; initialRuns?: readonly AgentRun[]; persist: (run: AgentRun) => Promise<void>; onChanged?: (run: AgentRun) => void; tools: readonly AgentRunTool[]; planner?: (run: AgentRun, signal: AbortSignal, publishProgress: (progress: string | Omit<AgentRunProgress, 'messageId'>) => Promise<void>) => Promise<AgentStepInput[]>; canRecoverPaidStep?: (step: AgentStep, run: AgentRun) => boolean; summarizeAcceptance?: (run: AgentRun) => AcceptanceReport };
@@ -12,6 +12,7 @@ const validateLimits = (limits: Partial<AgentBudgetLimits>) => {
   if (!limits || typeof limits !== 'object' || Array.isArray(limits) || Object.entries(limits).some(([key, count]) => !agentBudgetKeys.includes(key as keyof AgentBudgetLimits) || !Number.isSafeInteger(count) || Number(count) < 0 || Number(count) > 1_000_000)) throw new Error('AGENT_BUDGET_INVALID');
 };
 const summarize = (run: AgentRun): AcceptanceReport => {
+  run = { ...run, steps: agentRequestSteps(run) };
   const checks = run.steps.flatMap((step) => step.acceptance?.checks.map((check) => ({ ...check, id: `${step.id}-${check.id}`.slice(0, 200) })) ?? []);
   const statuses = run.steps.filter((step) => step.state === 'completed').map((step) => step.acceptance?.status ?? 'unverified');
   const interrupted = run.steps.some((step) => ['failed', 'blocked', 'unknown', 'waiting-input'].includes(step.state));
@@ -92,7 +93,12 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
     for (const [key, count] of Object.entries(cost) as Array<[keyof AgentBudgetCost, number]>) if ((key !== 'toolExecutions' || run.budget.enforceToolLimit === true) && requestUsage[key] + count > run.budget.limits[key]) requestedLimits[key] = requestUsage[key] + count;
     if (Object.keys(requestedLimits).length) { requestApproval(run, 'budget', step, 'AGENT_BUDGET_EXCEEDED', requestedLimits); return false; }
     for (const [key, count] of Object.entries(cost) as Array<[keyof AgentBudgetCost, number]>) run.budget.used[key] += count;
-    if (correctionOf) { run.corrections ??= {}; run.corrections[correctionOf] = (run.corrections[correctionOf] ?? 0) + 1; run.budget.used.correctionsPerImage = Math.max(...Object.values(run.corrections)); }
+    if (correctionOf) {
+      run.corrections ??= {};
+      const previousMaximum = Math.max(0, ...Object.values(run.corrections));
+      run.corrections[correctionOf] = (run.corrections[correctionOf] ?? 0) + 1;
+      run.budget.used.correctionsPerImage += Math.max(...Object.values(run.corrections)) - previousMaximum;
+    }
     return true;
   };
   const applyGuidance = (run: AgentRun) => {
@@ -106,6 +112,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
     for (const approval of run.approvals) if (approval.state === 'pending' || approval.state === 'approved') { approval.state = 'expired'; approval.resolvedAt = now(); }
     run.revision++;
     run.budget.requestStart = clone(run.budget.used);
+    run.corrections = {};
     run.pendingGuidance = false;
     run.progress = undefined;
     run.planningComplete = !options.planner;

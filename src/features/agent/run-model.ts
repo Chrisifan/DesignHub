@@ -12,7 +12,7 @@ export type AgentBudgetLimits = Record<AgentBudgetKey, number>;
 export type AgentBudgetCost = Partial<Omit<AgentBudgetLimits, 'correctionsPerImage'>>;
 export type AgentBudget = { limits: AgentBudgetLimits; used: AgentBudgetLimits; requestStart?: AgentBudgetLimits; enforceToolLimit?: boolean; actualCost: number | null; estimatedCost: number | null };
 /** used remains cumulative; automatic allowances apply only since the latest user request. */
-export const agentRequestUsage = (budget: AgentBudget): AgentBudgetLimits => Object.fromEntries(agentBudgetKeys.map((key) => [key, key === 'correctionsPerImage' ? budget.used[key] : budget.used[key] - (budget.requestStart?.[key] ?? 0)])) as AgentBudgetLimits;
+export const agentRequestUsage = (budget: AgentBudget): AgentBudgetLimits => Object.fromEntries(agentBudgetKeys.map((key) => [key, budget.used[key] - (budget.requestStart?.[key] ?? 0)])) as AgentBudgetLimits;
 // toolExecutions is a compatibility value for explicitly limited internal callers.
 // Normal conversations do not enforce this counter; reasoning/image allowances bound automation.
 export const defaultAgentBudgetLimits: Readonly<AgentBudgetLimits> = Object.freeze({ toolExecutions: 12, imageCalls: 8, reasoningCalls: 32, searches: 3, extracts: 5, correctionsPerImage: 1 });
@@ -23,6 +23,8 @@ export type AgentRunPreferences = { imageCount?: number; generationRatio?: strin
 export type AgentRunMessage = { id: string; role: 'user'; text: string; createdAt: string; assetIds?: string[] };
 export type AgentRunProgress = { text: string; messageId?: string; kind?: 'thinking' | 'reply'; stepId?: string };
 export type AgentRun = { version: 1; id: string; libraryId: string; projectId: string; goal: string; progress?: AgentRunProgress; messages?: AgentRunMessage[]; pendingGuidance?: boolean; contextAssetIds?: string[]; preferences?: AgentRunPreferences; state: AgentRunState; steps: AgentStep[]; artifacts: AgentArtifact[]; acceptance: AcceptanceReport; budget: AgentBudget; approvals: ApprovalRequest[]; corrections?: Record<string, number>; createdAt: string; updatedAt: string; pauseReason?: string; planningComplete: boolean; revision: number };
+/** Legacy steps without a message ID belong only to the first request. */
+export const agentRequestSteps = (run: AgentRun): AgentStep[] => run.steps.filter((step) => step.messageId === run.messages?.at(-1)?.id || step.messageId === undefined && (run.messages?.length ?? 0) <= 1);
 export type AgentToolResult = { artifacts?: AgentArtifact[]; acceptance?: AcceptanceReport; summary?: string; taskIds?: string[]; waitingInput?: string; actualCost?: number | null; estimatedCost?: number | null };
 export type AgentRunToolContext = { run: AgentRun; step: AgentStep; signal: AbortSignal; authorizedUnknownRetry?: boolean; consumeUnknownRetry?: () => Promise<void>; updateStep?: (patch: { taskIds?: string[]; summary?: string }) => Promise<void>; reserve?: (cost: AgentBudgetCost, correctionOf?: string) => Promise<void> };
 export type AgentRunTool = { name: string; paid?: boolean; requiresAcceptedDependencies?: boolean; managesCorrectionBudget?: boolean; budget?: AgentBudgetCost | ((step: AgentStep, run: AgentRun) => AgentBudgetCost); approval?: string | ((step: AgentStep, run: AgentRun) => string | undefined); validate: (params: Record<string, unknown>, run: AgentRun) => boolean; execute: (context: AgentRunToolContext) => Promise<AgentToolResult> };

@@ -3,6 +3,14 @@ import sharp from 'sharp';
 import { expect, it } from 'vitest';
 import { inspectAgentImage } from './agent-acceptance';
 
+it('accepts the requested aspect ratio at a different resolution and rejects a landscape image', async () => {
+  const portrait = await sharp({ create: { width: 30, height: 40, channels: 3, background: 'blue' } }).png().toBuffer();
+  const landscape = await sharp({ create: { width: 40, height: 30, channels: 3, background: 'blue' } }).png().toBuffer();
+  const expected = { aspectRatio: { width: 1080, height: 1440 } };
+  expect((await inspectAgentImage({ bytes: portrait, expected })).checks).toContainEqual(expect.objectContaining({ id: 'aspect-ratio', status: 'passed', method: 'metadata' }));
+  expect((await inspectAgentImage({ bytes: landscape, expected })).checks).toContainEqual(expect.objectContaining({ id: 'aspect-ratio', status: 'failed', method: 'metadata' }));
+});
+
 it('checks actual dimensions and real alpha and never passes unchecked required text', async () => {
   const bytes = await sharp({ create: { width: 24, height: 16, channels: 3, background: 'blue' } }).png().toBuffer();
   const report = await inspectAgentImage({ bytes, expected: { width: 24, height: 16, transparency: true, text: ['夏日咖啡'] } });

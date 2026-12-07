@@ -3,7 +3,6 @@ import { expect, it, vi } from 'vitest';
 
 import { personaProfiles } from '../../../tests/fixtures/personas';
 import { StudioHome } from './StudioHome';
-
 it('adds the selected designer to the next home conversation only', async () => {
   const onSubmit = vi.fn(async () => true);
   render(

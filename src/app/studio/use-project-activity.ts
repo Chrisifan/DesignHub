@@ -35,6 +35,7 @@ export const useProjectActivity = (libraryId: string | undefined, projectIds: st
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const runs = new Map<string, AgentRun>();
+    const unsupportedProjects = new Set<string>();
     let tasks: TaskRecord[] = [];
     let loadFailed = false;
     const publish = () => {
@@ -62,10 +63,16 @@ export const useProjectActivity = (libraryId: string | undefined, projectIds: st
         if (values === null) throw new Error('TASKS_UNAVAILABLE');
         if (!disposed) tasks = values;
       })());
-      if (api.listAgentRuns) for (const projectId of ids) requests.push((async () => {
-        const values = await api.listAgentRuns!({ libraryId, projectId });
-        if (values === null) throw new Error('RUNS_UNAVAILABLE');
-        if (!disposed) for (const run of values) if (run.projectId === projectId) merge(run);
+      if (api.listAgentRuns) for (const projectId of ids.filter((id) => !unsupportedProjects.has(id))) requests.push((async () => {
+        try {
+          const values = await api.listAgentRuns!({ libraryId, projectId });
+          if (values === null) throw new Error('RUNS_UNAVAILABLE');
+          if (!disposed) for (const run of values) if (run.projectId === projectId) merge(run);
+        } catch (error) {
+          // Unsupported history cannot recover on a timer; do not poll it as a transient outage.
+          if (error instanceof Error && /\bDOCUMENT_SCHEMA_REMOVED\b/u.test(error.message)) unsupportedProjects.add(projectId);
+          else throw error;
+        }
       })());
       const results = await Promise.allSettled(requests);
       if (disposed) return;

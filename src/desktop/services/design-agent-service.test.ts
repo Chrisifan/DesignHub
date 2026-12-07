@@ -58,6 +58,263 @@ const fixture = async (settings: { failImportOnce?: boolean; enabled?: boolean; 
   return { service, reopen, workspace, libraryId, projectId, sourceAssetId, projects, imageCalls, exported, taskService, adapter, root, close: async () => { await service.runtime.shutdown(); await taskService.shutdown(); workspace.close(); await rm(root, { recursive: true, force: true }); } };
 };
 
+it('discards unsolicited export and its success reply while finishing the canvas result', async () => {
+  const f = await fixture();
+  try {
+    const chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(plan([
+      { id: 'edit', tool: 'edit-image', params: { sourceAssetId: f.sourceAssetId, prompt: 'Make a portrait poster' } },
+      { id: 'check', tool: 'inspect-image', params: { sourceStepId: 'edit', purpose: 'output' }, dependsOn: ['edit'] },
+      { id: 'unsolicited-export', tool: 'export-image', params: { sourceStepId: 'edit', format: 'png' }, dependsOn: ['check'] },
+      { id: 'false-reply', tool: 'discuss', params: { purpose: 'reply', message: 'PNG已导出' }, dependsOn: ['unsolicited-export'] },
+    ])).mockResolvedValueOnce(plan([{ id: 'reply', tool: 'discuss', params: { purpose: 'reply', message: '海报已更新，可在画布查看。' } }]));
+    f.adapter.chat = chat;
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '保留人物和背景，将图片改成一张海报' });
+    await f.service.runtime.flush();
+    const result = f.service.runtime.get(run.id)!;
+    expect(f.exported).toEqual([]);
+    expect(result.state).toBe('completed');
+    expect(result.steps.some((step) => ['unsolicited-export', 'false-reply'].includes(step.id))).toBe(false);
+    expect(result.steps.at(-1)?.summary).toContain('画布');
+    expect(result.artifacts.some((artifact) => artifact.designId)).toBe(true);
+  } finally { await f.close(); }
+});
+
+it.each(['改成竖版海报', '不要导出，只修改图片', 'How do I export an image?', '海报上写“导出图片”'])('guards direct or restored export steps without a user export request: %s', async (goal) => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal, steps: [
+      { id: 'check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId, purpose: 'output' } },
+      { id: 'export', tool: 'export-image', params: { sourceAssetId: f.sourceAssetId, format: 'png' }, dependsOn: ['check'] },
+    ] });
+    await f.service.runtime.flush();
+    expect(f.exported).toEqual([]);
+    expect(f.service.runtime.get(run.id)?.steps.find((step) => step.id === 'export')?.errorCode).toBe('AGENT_EXPORT_NOT_REQUESTED');
+    expect(f.service.runtime.get(run.id)?.state).not.toBe('waiting-input');
+  } finally { await f.close(); }
+});
+
+it.each(['导出为 PNG', '请保存到本地', 'Export this image as PNG'])('allows an explicit export request: %s', async (goal) => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal, steps: [
+      { id: 'check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId, purpose: 'output' } },
+      { id: 'export', tool: 'export-image', params: { sourceAssetId: f.sourceAssetId, format: 'png' }, dependsOn: ['check'] },
+    ] });
+    await f.service.runtime.flush();
+    expect(f.exported).toHaveLength(1);
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+  } finally { await f.close(); }
+});
+
+it('does not reuse an earlier export request as authorization for a new edit', async () => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '导出图片', steps: [] });
+    await f.service.runtime.flush();
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(plan([
+      { id: 'export', tool: 'export-image', params: { sourceAssetId: f.sourceAssetId, format: 'png' } },
+      { id: 'reply', tool: 'discuss', params: { purpose: 'reply', message: '已导出' }, dependsOn: ['export'] },
+    ]));
+    await f.service.runtime.sendMessage(run.id, '背景改成蓝色');
+    await f.service.runtime.flush();
+    expect(f.exported).toEqual([]);
+    expect(f.service.runtime.get(run.id)?.steps.some((step) => step.tool === 'export-image')).toBe(false);
+  } finally { await f.close(); }
+});
+
+it('rechecks export intent when resuming an older request waiting for an export folder', async () => {
+  const f = await fixture();
+  let restored: Awaited<ReturnType<typeof f.reopen>> | undefined;
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '改成海报', steps: [
+      { id: 'check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId, purpose: 'output' } },
+    ] });
+    await f.service.runtime.flush();
+    const saved = f.service.runtime.get(run.id)!;
+    await f.service.runtime.shutdown();
+    await createAgentRunStore(f.workspace).save({ ...saved, state: 'waiting-input', pauseReason: 'AGENT_EXPORT_DIRECTORY_REQUIRED', steps: [...saved.steps,
+      { id: 'old-export', tool: 'export-image', params: { sourceAssetId: f.sourceAssetId, format: 'png' }, dependsOn: ['check'], messageId: saved.messages![0]!.id, state: 'waiting-input', attempt: 1 },
+    ] });
+    restored = await f.reopen();
+    await restored.runtime.resume(run.id); await restored.runtime.flush();
+    expect(f.exported).toEqual([]);
+    expect(restored.runtime.get(run.id)?.steps.at(-1)?.errorCode).toBe('AGENT_EXPORT_NOT_REQUESTED');
+    expect(restored.runtime.get(run.id)?.pauseReason).not.toBe('AGENT_EXPORT_DIRECTORY_REQUIRED');
+  } finally { await restored?.runtime.shutdown(); await f.close(); }
+});
+
+it.each([
+  ['改成竖版3比4', 'original'],
+  ['比例调整为 3:4', '16:9'],
+  ['Adjust to 3：4 portrait', '1:1'],
+  ['Make a poster', '3:4'],
+])('submits the resolved output size for edits and generation: %s / %s', async (goal, generationRatio) => {
+  const f = await fixture();
+  try {
+    const edit = vi.fn(f.adapter.editImage); f.adapter.editImage = edit;
+    const generate = vi.fn(f.adapter.generateImage); f.adapter.generateImage = generate;
+    await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal, preferences: { generationRatio }, steps: [
+      { id: 'edit', tool: 'edit-image', params: { sourceAssetId: f.sourceAssetId, prompt: 'Recompose', width: 1920, height: 1080 } },
+      { id: 'generate', tool: 'generate-image', params: { prompt: 'Poster' } },
+    ] });
+    await f.service.runtime.flush();
+    expect(edit).toHaveBeenCalledWith(expect.objectContaining({ size: '1080x1440' }), expect.any(AbortSignal));
+    expect(generate).toHaveBeenCalledWith(expect.objectContaining({ size: '1080x1440' }), expect.any(AbortSignal));
+  } finally { await f.close(); }
+});
+
+it.each([true, false])('observes a reference without judging it as the final output or consuming a correction (explicit purpose: %s)', async (explicitPurpose) => {
+  const f = await fixture();
+  try {
+    const chat = vi.fn(f.adapter.chat)
+      .mockResolvedValueOnce(plan([{ id: 'reference', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId, ...(explicitPurpose ? { purpose: 'reference' } : {}), brief: 'Identify the original title and decorations' } }]))
+      .mockResolvedValueOnce(plan([{ id: 'edit', tool: 'edit-image', params: { sourceAssetId: f.sourceAssetId, prompt: 'Recompose into portrait' } }]));
+    f.adapter.chat = chat;
+    const vision = vi.fn<OpenAICompatibleAdapter['analyzeVision']>(async () => ({ text: '{"verdict":"needs-review","summary":"The reference is square and contains a title","issues":["Not portrait"]}', cost: null }));
+    f.adapter.analyzeVision = vision;
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '改成竖版3比4', preferences: { generationRatio: 'original' } });
+    await f.service.runtime.flush();
+    const result = f.service.runtime.get(run.id)!;
+    expect(result.steps.find((step) => step.id === 'reference')).toMatchObject({ state: 'completed', acceptance: { status: 'passed' }, summary: expect.stringContaining('square') });
+    expect(result.steps.some((step) => step.correctionOf)).toBe(false);
+    expect(result.steps.find((step) => step.id === 'edit')?.state).toBe('completed');
+    expect(result.budget.used.correctionsPerImage).toBe(0);
+    expect(f.taskService.listTasks()[0]?.size).toBe('1080x1440');
+    expect(vision.mock.calls[0]?.[0].prompt).not.toContain('Goal:');
+  } finally { await f.close(); }
+});
+
+it('does not authorize export from a reference observation', async () => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'View reference and export', steps: [
+      { id: 'reference', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId, purpose: 'reference' } },
+      { id: 'export', tool: 'export-image', params: { sourceAssetId: f.sourceAssetId, format: 'png' }, dependsOn: ['reference'] },
+    ] });
+    await f.service.runtime.flush();
+    expect(f.exported).toEqual([]);
+    expect(f.service.runtime.get(run.id)?.steps[1]?.errorCode).toBe('AGENT_EXPORT_UNVERIFIED');
+  } finally { await f.close(); }
+});
+
+it('checks the requested ratio from metadata and carries its dimensions into automatic correction', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(plan([
+      { id: 'edit', tool: 'edit-image', params: { sourceAssetId: f.sourceAssetId, prompt: 'Recompose' } },
+      { id: 'inspect', tool: 'inspect-image', params: { sourceStepId: 'edit' }, dependsOn: ['edit'] },
+    ]));
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '比例调整为 3:4', preferences: { generationRatio: 'original' } });
+    await f.service.runtime.flush();
+    const result = f.service.runtime.get(run.id)!;
+    expect(result.steps.find((step) => step.id === 'inspect')?.acceptance?.checks).toContainEqual(expect.objectContaining({ id: 'aspect-ratio', status: 'failed', method: 'metadata' }));
+    expect(result.steps.find((step) => step.correctionOf === 'inspect')?.params).toMatchObject({ width: 1080, height: 1440 });
+    expect(f.taskService.listTasks().map((task) => task.size)).toEqual(['1080x1440', '1080x1440']);
+    expect(result.state).toBe('partial');
+  } finally { await f.close(); }
+});
+
+it('starts a fresh edit and correction allowance on the same failed image in a new user request', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.analyzeVision = async () => ({ text: '{"verdict":"needs-review","summary":"Wrong title","issues":["Fix title"]}', cost: null });
+    const chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(plan([
+      { id: 'old-inspect', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId, width: 20, height: 20 } },
+    ]));
+    f.adapter.chat = chat;
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Fix title' });
+    await f.service.runtime.flush();
+    const old = f.service.runtime.get(run.id)!;
+    const output = old.artifacts.find((artifact) => artifact.sourceTaskId)!;
+    expect(old.budget.used.correctionsPerImage).toBe(1);
+    chat.mockResolvedValueOnce(plan([
+      { id: 'new-edit', tool: 'edit-image', params: { sourceAssetId: output.assetId, prompt: 'Make portrait' } },
+      { id: 'new-inspect', tool: 'inspect-image', params: { sourceStepId: 'new-edit' }, dependsOn: ['new-edit'] },
+    ]));
+    await f.service.runtime.sendMessage(run.id, '比例调整为 3:4', undefined, { generationRatio: 'original' });
+    await f.service.runtime.flush();
+    const result = f.service.runtime.get(run.id)!;
+    expect(result.steps.find((step) => step.id === 'new-edit')).toMatchObject({ state: 'completed' });
+    expect(result.steps.find((step) => step.correctionOf === 'new-inspect')).toMatchObject({ state: 'completed' });
+    expect(result.approvals.filter((approval) => approval.state === 'pending')).toEqual([]);
+    expect(f.taskService.listTasks().slice(-2).map((task) => task.size)).toEqual(['1080x1440', '1080x1440']);
+    expect(result.budget.used.correctionsPerImage).toBe(2);
+    expect(result.budget.requestStart?.correctionsPerImage).toBe(1);
+  } finally { await f.close(); }
+});
+
+it('finishes a new successful request independently of old failures and keeps the original size fallback', async () => {
+  const f = await fixture();
+  try {
+    const chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(plan([
+      { id: 'old-inspect', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId, width: 20, height: 20 } },
+    ]));
+    f.adapter.chat = chat;
+    f.adapter.analyzeVision = async () => ({ text: '{"verdict":"needs-review","summary":"Wrong title","issues":["Fix title"]}', cost: null });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Fix title' });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)?.state).toBe('partial');
+    chat.mockResolvedValueOnce(plan([
+      { id: 'new-edit', tool: 'edit-image', params: { sourceAssetId: f.sourceAssetId, prompt: 'New design' } },
+      { id: 'new-inspect', tool: 'inspect-image', params: { sourceStepId: 'new-edit' }, dependsOn: ['new-edit'] },
+    ]));
+    f.adapter.analyzeVision = async () => ({ text: '{"verdict":"passed","summary":"New requirements match","issues":[]}', cost: null });
+    await f.service.runtime.sendMessage(run.id, '做一个新的设计，保持原图尺寸', undefined, { generationRatio: 'original' });
+    await f.service.runtime.flush();
+    const result = f.service.runtime.get(run.id)!;
+    expect(result).toMatchObject({ state: 'completed', acceptance: { status: 'passed' } });
+    expect(result.steps.find((step) => step.id === 'old-inspect')?.acceptance?.status).toBe('failed');
+    expect(f.taskService.listTasks().at(-1)?.size).toBe('20x20');
+    const context = chat.mock.calls.map(([request]) => request.messages[1]?.content).find((content): content is string => typeof content === 'string' && content.includes('做一个新的设计'))!;
+    expect(context).toContain('"requestUsed":{"toolExecutions":0,"imageCalls":0,"reasoningCalls":1,"searches":0,"extracts":0,"correctionsPerImage":0}');
+  } finally { await f.close(); }
+});
+
+it('does not export an older accepted image that conflicts with the new request ratio', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(plan([{ id: 'old-check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId } }]));
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Check this image' });
+    await f.service.runtime.flush();
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(plan([{ id: 'export', tool: 'export-image', params: { sourceAssetId: f.sourceAssetId, format: 'png' } }]));
+    await f.service.runtime.sendMessage(run.id, '改成3:4并导出');
+    await f.service.runtime.flush();
+    expect(f.exported).toEqual([]);
+    expect(f.service.runtime.get(run.id)?.steps.find((step) => step.id === 'export')?.errorCode).toBe('AGENT_EXPORT_UNVERIFIED');
+  } finally { await f.close(); }
+});
+
+it('uses the source dimensions when the user explicitly asks for original size over fixed composer defaults', async () => {
+  const f = await fixture();
+  try {
+    const edit = vi.fn(f.adapter.editImage); f.adapter.editImage = edit;
+    await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '保持原图尺寸', preferences: { generationRatio: '3:4' }, steps: [
+      { id: 'edit', tool: 'edit-image', params: { sourceAssetId: f.sourceAssetId, prompt: 'Change lighting', width: 1080, height: 1440 } },
+    ] });
+    await f.service.runtime.flush();
+    expect(edit).toHaveBeenCalledWith(expect.objectContaining({ size: '20x20' }), expect.any(AbortSignal));
+  } finally { await f.close(); }
+});
+
+it('replans an empty response to a new ratio request instead of returning an old partial outcome', async () => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Check source', steps: [
+      { id: 'old-check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId, width: 30, height: 40 } },
+    ] });
+    await f.service.runtime.flush();
+    const chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(plan([])).mockResolvedValueOnce(plan([
+      { id: 'new-edit', tool: 'edit-image', params: { sourceAssetId: f.sourceAssetId, prompt: 'Make portrait' } },
+    ]));
+    f.adapter.chat = chat;
+    await f.service.runtime.sendMessage(run.id, '比例调整为 3:4');
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)?.steps.find((step) => step.id === 'new-edit')?.state).toBe('completed');
+    expect(f.taskService.listTasks().at(-1)?.size).toBe('1080x1440');
+    expect(chat.mock.calls[1]![0].messages[1]!.content).toContain('No action or reply has been completed for this new user request');
+  } finally { await f.close(); }
+});
+
 it('streams public planning commentary before receiving a complete tool plan', async () => {
   const f = await fixture();
   let release!: () => void;
@@ -258,7 +515,7 @@ it('requires acceptance after saving an image', async () => {
 it('requires a separate inspection of a terminal output with the same bytes as its source', async () => {
   const f = await fixture();
   try {
-    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Resize the inspected source', steps: [
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Resize the inspected source and export', steps: [
       { id: 'check-original', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId } },
       { id: 'resize', tool: 'resize', params: { sourceAssetId: f.sourceAssetId, toolParams: { width: 20, height: 20 } }, dependsOn: ['check-original'] },
       { id: 'export', tool: 'export-image', params: { sourceStepId: 'resize', format: 'png' }, dependsOn: ['check-original'] },
@@ -404,7 +661,8 @@ it('applies new discussion guidance before any automatic edit for an older faile
     expect(f.service.runtime.get(run.id)?.steps).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'old-check', acceptance: { status: 'failed', checks: expect.any(Array) } }), expect.objectContaining({ id: 'clarify', state: 'completed' })]));
     await f.service.runtime.sendMessage(run.id, 'Discuss the typography');
     await f.service.runtime.flush();
-    expect(chat).toHaveBeenCalledTimes(4);
+    expect(chat).toHaveBeenCalledTimes(5);
+    expect(f.service.runtime.get(run.id)?.steps.at(-1)?.tool).toBe('discuss');
     expect(f.imageCalls).toEqual([]);
   } finally { await f.close(); }
 });

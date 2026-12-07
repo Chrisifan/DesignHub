@@ -3,7 +3,7 @@ import type { DrawingReview } from '../../features/agent/drawing-quality';
 
 export type ImageAcceptanceCheck = { id: string; status: 'passed' | 'failed' | 'unverified'; description: string; method: 'metadata' | 'ocr' | 'vision'; evidence?: string };
 export type ImageAcceptance = { status: 'passed' | 'failed' | 'unverified'; checks: ImageAcceptanceCheck[] };
-export type AgentImageRequirements = { width?: number; height?: number; transparency?: boolean; text?: string[] };
+export type AgentImageRequirements = { width?: number; height?: number; aspectRatio?: { width: number; height: number }; transparency?: boolean; text?: string[] };
 export const inspectAgentImage = async (input: {
   bytes: Uint8Array;
   expected?: AgentImageRequirements;
@@ -15,6 +15,11 @@ export const inspectAgentImage = async (input: {
   const expected = input.expected ?? {};
   checks.push({ id: 'readable', status: metadata.width && metadata.height ? 'passed' : 'failed', description: 'Image can be decoded', method: 'metadata' });
   if (expected.width !== undefined || expected.height !== undefined) checks.push({ id: 'dimensions', status: (expected.width === undefined || metadata.width === expected.width) && (expected.height === undefined || metadata.height === expected.height) ? 'passed' : 'failed', description: 'Required pixel dimensions', method: 'metadata', evidence: `${metadata.width}x${metadata.height}` });
+  if (expected.aspectRatio) {
+    const { width, height } = expected.aspectRatio;
+    const matches = Boolean(metadata.width && metadata.height && Math.abs(metadata.width * height - metadata.height * width) <= Math.max(width, height) / 2);
+    checks.push({ id: 'aspect-ratio', status: matches ? 'passed' : 'failed', description: `Required output aspect ratio ${width}:${height}`, method: 'metadata', evidence: `${metadata.width}x${metadata.height}` });
+  }
   if (expected.transparency !== undefined) {
     const statistics = metadata.hasAlpha ? await sharp(Buffer.from(input.bytes)).ensureAlpha().stats() : undefined;
     const transparent = Boolean(statistics?.channels[3] && statistics.channels[3].min < 255);
