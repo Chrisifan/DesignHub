@@ -5,6 +5,36 @@ import { defaultAgentBudgetLimits, type AgentRun } from '../../features/agent/ru
 const original = window.designhub;
 afterEach(() => { window.designhub = original; });
 const run: AgentRun = { version: 1, id: 'run', libraryId: 'library', projectId: 'project', goal: 'Draw poster', state: 'waiting-approval', planningComplete: false, revision: 0, steps: [], artifacts: [], acceptance: { status: 'unverified', checks: [] }, approvals: [{ id: 'approval', kind: 'budget', stepId: 'planner', fingerprint: 'f', reason: 'AGENT_BUDGET_EXCEEDED', requestedLimits: { imageCalls: 9 }, state: 'pending', createdAt: '2026-12-05T00:00:00Z' }], budget: { used: { toolExecutions: 0, imageCalls: 0, reasoningCalls: 0, correctionsPerImage: 0, searches: 0, extracts: 0 }, limits: { ...defaultAgentBudgetLimits }, actualCost: null, estimatedCost: null }, createdAt: '2026-12-05T00:00:00Z', updatedAt: '2026-12-05T00:00:00Z' };
+it('shows a concrete tool conclusion outside the collapsed process, including historical turns', () => {
+  const task: AgentRun = { ...run, state: 'completed', approvals: [], steps: [{ id: 'resize', tool: 'resize', params: { width: 800, height: 600 }, dependsOn: [], state: 'completed', attempt: 1 }], artifacts: [{ id: 'output', projectId: 'project', kind: 'image', title: 'resize' }] };
+  const view = render(<ConversationRunMessage run={task} locale="zh-CN" readOnly={false} notify={vi.fn()} />);
+  expect(screen.getByText('已调整尺寸，可在画布查看结果。')).toBeVisible();
+  expect(screen.getByText('已调整尺寸，可在画布查看结果。').closest('details')).toBeNull();
+  view.rerender(<ConversationRunMessage run={task} historical locale="zh-CN" readOnly={false} notify={vi.fn()} />);
+  expect(screen.getByText('已调整尺寸，可在画布查看结果。')).toBeVisible();
+});
+
+it('opens a retained export through the desktop bridge and explains a missing file', async () => {
+  const openExportedFile = vi.fn(async () => false);
+  window.designhub = { openExportedFile };
+  const task: AgentRun = { ...run, state: 'completed', approvals: [], steps: [{ id: 'export', tool: 'export-image', params: { format: 'png' }, dependsOn: [], state: 'completed', attempt: 1 }], artifacts: [{ id: 'output', projectId: 'project', kind: 'export', exportId: 'export-1', title: '/Exports/海报 #1.png' }] };
+  render(<ConversationRunMessage run={task} historical locale="zh-CN" readOnly notify={vi.fn()} />);
+  expect(screen.getByText('已导出 1 个文件。')).toBeVisible();
+  fireEvent.click(screen.getByRole('link', { name: '海报 #1.png' }));
+  await waitFor(() => expect(openExportedFile).toHaveBeenCalledWith({ libraryId: 'library', projectId: 'project', path: '/Exports/海报 #1.png' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('无法打开文件');
+});
+
+it('changes the default folder from a finished export without restarting the completed run', async () => {
+  const chooseAgentExportDirectory = vi.fn(async () => ({ id: 'saved', label: 'New folder' }));
+  const controlAgentRun = vi.fn(async () => run);
+  const notify = vi.fn();
+  window.designhub = { chooseAgentExportDirectory, controlAgentRun };
+  render(<ConversationRunMessage run={{ ...run, state: 'completed', approvals: [], artifacts: [{ id: 'output', projectId: 'project', kind: 'export', title: '/Exports/image.png' }] }} locale="en" readOnly={false} notify={notify} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Change export folder' }));
+  await waitFor(() => expect(notify).toHaveBeenCalledWith('Export folder saved. Future exports will use it automatically.'));
+  expect(controlAgentRun).not.toHaveBeenCalled();
+});
 it.each([
   ['stopped', 'AGENT_STOPPED', '已按你的操作停止本轮处理。你可以发送新的要求。', 'This request was stopped as requested. You can send a new request.'],
   ['paused', 'AGENT_PAUSED', '本轮处理已暂停。发送“继续”可接着处理，也可以补充或调整要求。', 'This request is paused. Send “continue” to proceed, or add or change your requirements.'],
@@ -52,6 +82,18 @@ it('shows live thinking and tool calls in the existing process hierarchy with ma
   expect(screen.getByText('Your blue poster is ready.')).toBeVisible();
   expect(screen.getByText('Process').closest('details')).not.toHaveAttribute('open');
   expect(screen.getByText('Your blue poster is ready.').closest('details')).toBeNull();
+});
+it('shows elapsed time only while the current run is active', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-08T12:00:01Z'));
+  const activeRun = { ...run, createdAt: '2026-12-08T12:00:00Z', state: 'running' as const, approvals: [] };
+  const view = render(<ConversationRunMessage run={activeRun} locale="en" readOnly={false} notify={vi.fn()} />);
+  expect(screen.getByRole('timer', { name: 'Running for 0:01' })).toBeVisible();
+  view.rerender(<ConversationRunMessage run={activeRun} historical locale="en" readOnly={false} notify={vi.fn()} />);
+  expect(screen.queryByRole('timer')).toBeNull();
+  view.rerender(<ConversationRunMessage run={{ ...activeRun, state: 'completed' }} locale="en" readOnly={false} notify={vi.fn()} />);
+  expect(screen.queryByRole('timer')).toBeNull();
+  vi.useRealTimers();
 });
 it('renders a partial result as a normal reply without task management or repeated pre-action prose', () => {
   const task: AgentRun = { ...run, state: 'partial', approvals: [], steps: [

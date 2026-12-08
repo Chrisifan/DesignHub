@@ -9,7 +9,7 @@ const allowedRadii = new Set([
   'var(--radius-conversation)',
   '0',
   '50%',
-  '999px',
+  '995px',
   'inherit',
   '45% 45% 16% 16%',
   '40% 40% 30% 30%',
@@ -33,14 +33,14 @@ const expectUnifiedRadii = (paths: readonly string[]): void => {
 
 describe('application corner radius contract', () => {
   it('defines the analysis-panel radius as the shared rectangular token', () => {
-    expect(readStyle('src/app/styles/tokens.css')).toMatch(/--radius-ui:\s*10px;/u);
+    expect(readStyle('src/app/styles/tokens.css')).toMatch(/--radius-ui:\s*6px;/u);
   });
 
   it('gives only the outer conversation dock the larger shared radius', () => {
     const tokens = readStyle('src/app/styles/tokens.css');
     const conversation = readStyle('src/app/studio/conversation-dock.css');
 
-    expect(tokens).toMatch(/--radius-conversation:\s*14px;/u);
+    expect(tokens).toMatch(/--radius-conversation:\s*10px;/u);
     expect(conversation).toMatch(
       /\.conversation-dock\s*\{[^}]*border-radius:\s*var\(--radius-conversation\);/u,
     );

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron, expect, test } from 'playwright/test';
@@ -113,6 +113,35 @@ test('reads a credential after a full Electron process restart', async () => {
       (id) => (globalThis as unknown as { designhub: CredentialBridge }).designhub.deleteCredential(id),
       account,
     );
+  } finally {
+    await electronApp.close();
+    await rm(userData, { recursive: true, force: true });
+  }
+});
+
+test('keeps credentials encrypted under the previous application name readable after the rebrand', async () => {
+  const userData = await mkdtemp(join(tmpdir(), 'formelier-legacy-credentials-'));
+  const legacyMain = join(userData, 'legacy.cjs');
+  await writeFile(legacyMain, `
+    const { app, BrowserWindow } = require('electron');
+    app.setName('designhub');
+    app.setPath('userData', process.env.DESIGNHUB_TEST_USER_DATA);
+    app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('about:blank'));
+  `);
+  const account = `rebrand-smoke-${randomUUID()}`;
+  let electronApp = await _electron.launch({ args: [legacyMain], env: { ...process.env, DESIGNHUB_TEST_USER_DATA: userData } });
+  try {
+    await electronApp.firstWindow();
+    const encrypted = await electronApp.evaluate(({ safeStorage }, secret) => safeStorage.encryptString(secret).toString('base64'), randomUUID());
+    await mkdir(join(userData, 'secure'));
+    await writeFile(join(userData, 'secure', 'credentials.v2.json'), JSON.stringify({ formatVersion: 1, credentials: { [account]: encrypted } }));
+    await electronApp.close();
+    electronApp = await _electron.launch({ args: ['.'], env: { ...process.env, DESIGNHUB_TEST_USER_DATA: userData } });
+    const page = await electronApp.firstWindow();
+    await expect(page).toHaveTitle('Formelier');
+    await expect(page.getByRole('heading', { name: '设置你的资料', exact: true })).toBeVisible({ timeout: 10000 });
+    expect(await electronApp.evaluate(({ app }) => app.getPath('userData'))).toBe(userData);
+    expect(await page.evaluate((id) => window.designhub!.hasCredential!(id), account)).toBe(true);
   } finally {
     await electronApp.close();
     await rm(userData, { recursive: true, force: true });

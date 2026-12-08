@@ -710,3 +710,48 @@ it('keeps completed steps associated with their original messages across convers
   expect(isAgentRun(final)).toBe(true);
   expect(isAgentRun({ ...final, steps: final.steps.map((step) => ({ ...step, messageId: '../invalid' })) })).toBe(false);
 });
+
+
+it('correlates accepted messages, planner failures and recovery without logging conversation content', async () => {
+  const records: unknown[] = [];
+  let fail = true;
+  const f = fixture([], {
+    onDiagnostic: async (event) => { records.push(event); },
+    planner: async () => { if (fail) throw Object.assign(new Error('private gateway body'), { kind: 'http', status: 524, retryAfterSeconds: 120, requestId: 'provider-attempt' }); return []; },
+  });
+  const run = await f.runtime.submit({ ...input, goal: 'PRIVATE USER PROMPT' });
+  await f.runtime.flush();
+  const messageId = run.messages![0]!.id;
+  expect(records).toEqual(expect.arrayContaining([
+    expect.objectContaining({ event: 'message.accepted', runId: run.id, messageId }),
+    expect.objectContaining({ event: 'planner.started', runId: run.id, messageId }),
+    expect.objectContaining({ event: 'planner.failed', runId: run.id, messageId, error: expect.objectContaining({ kind: 'http', status: 524, requestId: 'provider-attempt', retryAfterSeconds: 120 }) }),
+    expect.objectContaining({ event: 'run.state', runId: run.id, state: 'paused' }),
+  ]));
+  expect(f.runtime.get(run.id)?.pauseReason).toBe('PROVIDER_HTTP_ERROR');
+  fail = false;
+  await f.runtime.sendMessage(run.id, 'PRIVATE FOLLOW UP');
+  await f.runtime.flush();
+  expect(f.runtime.get(run.id)?.state).toBe('completed');
+  expect(JSON.stringify(records)).not.toContain('PRIVATE');
+  expect(JSON.stringify(records)).not.toContain('private gateway body');
+  const nextId = f.runtime.get(run.id)!.messages!.at(-1)!.id;
+  expect(records).toContainEqual(expect.objectContaining({ event: 'planner.completed', runId: run.id, messageId: nextId }));
+});
+
+it('records tool attempts and child task links even when the diagnostic sink fails', async () => {
+  const records: unknown[] = [];
+  const f = fixture([{ ...resize, execute: async (context) => { await context.updateStep!({ taskIds: ['child-task'] }); return resize.execute(context); } }], {
+    onDiagnostic: (event) => { records.push(event); throw new Error('LOG_DISK_UNAVAILABLE'); },
+  });
+  const run = await f.runtime.submit({ ...input, steps: [{ id: 'edit', tool: 'resize', params: { private: 'PRIVATE TOOL ARGUMENT' } }] });
+  await f.runtime.flush();
+  const final = f.runtime.get(run.id)!;
+  expect(final.state).toBe('completed');
+  expect(records).toEqual(expect.arrayContaining([
+    expect.objectContaining({ event: 'tool.started', runId: run.id, stepId: 'edit', callId: final.steps[0]!.callId, attempt: 1 }),
+    expect.objectContaining({ event: 'tool.linked', runId: run.id, taskIds: ['child-task'] }),
+    expect.objectContaining({ event: 'tool.completed', runId: run.id, stepId: 'edit' }),
+  ]));
+  expect(JSON.stringify(records)).not.toContain('PRIVATE TOOL ARGUMENT');
+});

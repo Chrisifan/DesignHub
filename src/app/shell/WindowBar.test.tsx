@@ -45,7 +45,7 @@ it('keeps appearance controls in the top bar without workspace lifecycle control
 
   const bar = document.querySelector('.window-bar');
   expect(bar?.querySelector('.window-brand-mark')).toBeNull();
-  expect(bar).not.toContainElement(screen.queryByText('DesignHub'));
+  expect(bar).not.toContainElement(screen.queryByText('Formelier'));
   expect(screen.queryByRole('button', { name: '切换工作区' })).not.toBeInTheDocument();
   expect(bar).toContainElement(
     screen.getByRole('button', { name: '切换主题' }),

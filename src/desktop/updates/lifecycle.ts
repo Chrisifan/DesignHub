@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { autoUpdater, ipcMain, net, type BrowserWindow } from 'electron';
+import { app, autoUpdater, ipcMain, net, type BrowserWindow } from 'electron';
+import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { cacheUpdateDownload } from './download-cache';
 import { isTrustedProjectLibraryRequest } from '../ipc/workspace';
 import { createInstallReadiness } from './readiness';
 import { createUpdateService } from './service';
@@ -41,6 +44,8 @@ export const initializeAppUpdates = (options: {
     });
   };
   const readiness = createInstallReadiness({ ...options, prepareRenderer });
+  const cacheRoot = join(app.getPath('userData'), 'update-download-cache');
+  let clearedCache: Promise<void> | undefined;
   const service = createUpdateService({
     channel: typeof DESIGNHUB_UPDATE_CHANNEL !== 'undefined' && DESIGNHUB_UPDATE_CHANNEL === 'test' ? 'test' : 'stable',
     baseUrl: typeof DESIGNHUB_UPDATE_BASE_URL === 'undefined' ? undefined : DESIGNHUB_UPDATE_BASE_URL,
@@ -82,11 +87,21 @@ export const initializeAppUpdates = (options: {
         return Buffer.concat(chunks).toString('utf8');
       } finally { await reader.cancel().catch(() => undefined); }
     },
+    prepareDownload: async (request) => {
+      clearedCache ??= rm(cacheRoot, { recursive: true, force: true });
+      await clearedCache;
+      return cacheUpdateDownload({ ...request, cacheRoot,
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(30 * 60 * 1000)]),
+        fetch: (url, init) => net.fetch(url, init),
+      });
+    },
     prepareInstall: readiness.prepare, releaseInstall: release,
   });
   registerUpdateHandlers({ ipc: ipcMain, getWindow: options.getWindow, getTrustedUrl: options.getTrustedUrl, service });
   // Squirrel's first-run installer lock is released before this check.
   const timer = setTimeout(() => { void service.check(); }, 30000);
   timer.unref();
-  return { dispose: () => { clearTimeout(timer); service.dispose(); release(); } };
+  const interval = setInterval(() => { void service.check(); }, 30 * 60 * 1000);
+  interval.unref();
+  return { dispose: () => { clearTimeout(timer); clearInterval(interval); service.dispose(); release(); } };
 };

@@ -17,7 +17,7 @@ export const createProjectPackageService = (dependencies: ProjectPackageServiceD
     if (!window) return null;
     const result = await dependencies.showOpenDialog(window, {
       properties: ['openFile'],
-      filters: [{ name: 'DesignHub package', extensions: ['zip'] }],
+      filters: [{ name: 'Formelier package', extensions: ['zip'] }],
     });
     if (result.canceled || !result.filePaths[0]) return null;
     return dependencies.importArchive(workspace, {

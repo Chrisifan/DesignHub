@@ -33,7 +33,7 @@ const safeDesignerSnapshot = (snapshot: Record<string, unknown> | undefined): Re
 export const buildDesignContextPrompt = (context: DesignGenerationContext): string => {
   const designer = safeDesignerSnapshot(context.designerSnapshot);
   const sections = [
-    'You are the DesignHub canvas design assistant. Use this immutable project context when interpreting the request.',
+    'You are the Formelier canvas design assistant. Use this immutable project context when interpreting the request.',
     `Project brief: ${context.brief || 'Not specified'}`,
     `Canvas: ${context.canvas.width}x${context.canvas.height}px`,
     `User request: ${context.userMessage}`,

@@ -1,4 +1,4 @@
-import type { AgentRun, AgentBudgetLimits } from '../features/agent/run-model';
+import type { AgentRun, AgentBudgetLimits, AgentRunPreferences } from '../features/agent/run-model';
 import type { ProjectMemoryEntry, ProjectMemoryScope } from '../features/agent/project-memory';
 import type { EvidenceSource } from '../features/agent/evidence';
 
@@ -6,11 +6,13 @@ export type AgentContextSettings = { maxInputTokens: number; modelContextTokens:
 export const defaultAgentContext: AgentContextSettings = { maxInputTokens: 16000, modelContextTokens: 20096, reservedOutputTokens: 4096 };
 export type AgentSettings = { context?: AgentContextSettings; enabled: boolean; toolMode: 'native' | 'structured'; search: { enabled: boolean; baseUrl: string } };
 export const defaultAgentSettings: AgentSettings = { enabled: true, toolMode: 'structured', search: { enabled: false, baseUrl: 'https://api.tavily.com' } };
-export type AgentMessageInput = ProjectMemoryScope & { message: string; assetIds?: string[]; runId?: string; preferences?: { imageCount?: number; generationRatio?: string } };
+export type AgentMessageInput = ProjectMemoryScope & { message: string; traceId?: string; assetIds?: string[]; runId?: string; preferences?: AgentRunPreferences };
 export type AgentRunControl = ProjectMemoryScope & { runId: string; action: 'pause' | 'resume' | 'stop' | 'approve' | 'reject' | 'goal' | 'budget' | 'input' | 'accept'; approvalId?: string; goal?: string; budget?: Partial<AgentBudgetLimits>; stepId?: string; params?: Record<string, unknown> };
 export type AgentMemoryControl = ProjectMemoryScope & { action: 'confirm' | 'delete' | 'update'; id: string; text?: string; status?: 'active' | 'inactive' };
 export type AgentExportDirectory = { id: string; label: string };
+export type ClientAgentDiagnostic = { traceId: string; libraryId?: string; projectId: string; event: 'client.send.started' | 'client.send.rejected' | 'client.send.failed' | 'client.send.accepted'; reason?: string };
 export type AgentDesktopApi = {
+  recordAgentDiagnostic?: (input: ClientAgentDiagnostic) => Promise<boolean>;
   onAgentRunChanged?: (listener: (run: AgentRun) => void) => () => void;
   listAgentRuns?: (input: ProjectMemoryScope) => Promise<AgentRun[] | null>;
   submitAgentRun?: (input: ProjectMemoryScope & { goal: string }) => Promise<AgentRun | null>;

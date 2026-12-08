@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 
 import { getMessages, type Locale, type Messages } from './i18n';
 import { WindowBar } from './shell/WindowBar';
+import { BrandLogo } from './shell/BrandLogo';
 import { UpdatePreparationBoundary } from './updates/UpdatePreparationBoundary';
-import { AppUpdateNotice } from './updates/AppUpdateNotice';
 import { ModelStep } from './onboarding/ModelStep';
 import { ProfileStep } from './onboarding/ProfileStep';
 import { Studio } from './studio/Studio';
@@ -220,28 +220,16 @@ export const App = () => {
   return (
     <main ref={appShellRef} className={entered ? 'app-shell' : 'app-shell app-shell--startup'} aria-label={copy.appName} data-theme={theme}>
       <UpdatePreparationBoundary locale={locale} />
-      <AppUpdateNotice locale={locale} />
       {entered && <PsdExportPanel locale={locale} libraryId={library.libraryId} />}
       {phase !== 'splash' && !entered && <WindowBar copy={copy} locale={locale} theme={theme} nativeControlSide={nativeControlSide} onLocaleChange={changeLocale} onThemeChange={changeTheme} themeLabel={t(locale, '切换主题', 'Switch theme')} />}
       {phase === 'splash' ? (
         <section className="startup-splash" aria-label={copy.appName}>
           <div className="startup-splash__frame">
             <div className="startup-splash__brand">
-              <picture>
-                <img className="startup-splash__logo startup-splash__logo--light" src="./designhub-logo-light.png" alt={copy.appName} />
-                <img className="startup-splash__logo startup-splash__logo--dark" src="./designhub-logo-dark.png" alt="" aria-hidden="true" />
-              </picture>
-              <div>
-                <strong>{copy.appName}</strong>
-                <p>{copy.splashSlogan}</p>
-              </div>
+              <BrandLogo className="startup-splash__logo" alt={copy.appName} />
+              <strong>{copy.appName}</strong>
             </div>
             <div className="startup-splash__progress-panel" aria-label={copy.splashProgressLabel}>
-              <div className="startup-splash__progress-heading">
-                <span className="startup-splash__status-dot" aria-hidden="true" />
-                <span>{activeStartupLabel}</span>
-                <strong>{startupProgress}% COMPLETED</strong>
-              </div>
               <div
                 className="startup-splash__progress-track"
                 role="progressbar"
@@ -252,14 +240,6 @@ export const App = () => {
                 aria-valuetext={`${activeStartupLabel} ${startupProgress}%`}
               >
                 <span style={{ width: `${startupProgress}%` }} />
-              </div>
-              <div className="startup-splash__check-list" aria-label={copy.splashChecksLabel}>
-                {startupChecks.map((check) => (
-                  <span className={`startup-splash__check startup-splash__check--${check.status}`} key={check.id}>
-                    <span className="startup-splash__check-dot" aria-hidden="true" />
-                    <span>{startupCheckLabels[check.id]}</span>
-                  </span>
-                ))}
               </div>
             </div>
           </div>

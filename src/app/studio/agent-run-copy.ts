@@ -65,6 +65,24 @@ const checkCopy = new Map<string, [zh: string, en: string]>([
   ['Public evidence retrieved; claims require source verification', ['已获取公开来源，相关事实待核实', 'Public sources retrieved and claims await verification']],
 ]);
 
+export const agentRunCompletionCopy = (locale: Locale, run: AgentRun): string => {
+  const exports = run.artifacts.filter((artifact) => artifact.kind === 'export').length;
+  if (exports) return t(locale, `已导出 ${exports} 个文件。`, `Exported ${exports} ${exports === 1 ? 'file' : 'files'}.`);
+  const completed = run.steps.filter((step) => step.state === 'completed' && step.tool !== 'discuss');
+  const imageTools: Record<string, [string, string]> = {
+    'generate-image': ['已生成图片', 'Image generated'], 'edit-image': ['已编辑图片', 'Image edited'],
+    'remove-background': ['已移除背景', 'Background removed'], 'replace-background': ['已替换背景', 'Background replaced'],
+    inpaint: ['已完成局部重绘', 'Inpainting complete'], expand: ['已扩展画面', 'Image expanded'],
+    'smart-crop': ['已智能裁剪', 'Image cropped'], upscale: ['已放大图片', 'Image upscaled'],
+    resize: ['已调整尺寸', 'Image resized'], 'remove-watermark': ['已移除水印', 'Watermark removed'],
+  };
+  const operations = [...new Set(completed.filter((step) => Object.hasOwn(imageTools, step.tool)).map((step) => t(locale, ...imageTools[step.tool])))];
+  if (operations.length) return t(locale, `${operations.join('；')}，可在画布查看结果。`, `${operations.join('; ')}. View the result on the canvas.`);
+  const meaningful = completed.filter((step) => step.tool !== 'export-image');
+  if (meaningful.length) return t(locale, `已完成：${[...new Set(meaningful.map((step) => agentRunStepLabel(locale, step)))].join('、')}。`, `Completed: ${[...new Set(meaningful.map((step) => agentRunStepLabel(locale, step)))].join(', ')}.`);
+  return t(locale, '已完成本轮处理。', 'This request is complete.');
+};
+
 export const agentRunStepLabel = (locale: Locale, step: AgentStep): string => {
   if (step.tool === 'discuss' && step.summary) return step.summary;
   if (step.tool === 'edit-image' && step.correctionOf) return t(locale, '修正图片', 'Correct image');

@@ -29,6 +29,6 @@ export const inspectHealthDependencies = async (psdWorker: string): Promise<Heal
     }
   });
   await check('dependency:psd', 'PSD_WORKER', () => access(psdWorker, constants.R_OK));
-  findings.push({ id: 'dependency:export-grant', group: 'dependencies', code: 'EXPORT_DIRECTORY_SESSION_SCOPED', status: 'unverified' });
+  findings.push({ id: 'dependency:export-grant', group: 'dependencies', code: 'EXPORT_DIRECTORY_CHECK_ON_USE', status: 'unverified' });
   return findings;
 };

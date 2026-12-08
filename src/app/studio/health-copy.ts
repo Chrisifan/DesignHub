@@ -2,6 +2,7 @@ import type { Locale } from '../i18n';
 import type { HealthFinding, HealthGroup } from '../../features/health/model';
 import { t } from './ui';
 const labels: Record<string, [string, string]> = {
+  EXPORT_DIRECTORY_CHECK_ON_USE: ['导出前检查已保存的目录', 'Saved export folder is checked before export'],
   LIBRARY_READ_OK: ['项目库可读取', 'Library is readable'], LIBRARY_WRITE_OK: ['项目库具有写入权限', 'Library is writable'], LIBRARY_READ_ONLY: ['项目库为只读模式', 'Library is read-only'], LIBRARY_WRITE_DENIED: ['项目库缺少写入权限', 'Library write access denied'], LIBRARY_PATH_UNAVAILABLE: ['项目库路径不可访问', 'Library path unavailable'], LIBRARY_SCAN_FAILED: ['项目库检查失败', 'Library scan failed'],
   PROJECT_LIBRARY_STRUCTURE_INVALID: ['项目库目录结构异常', 'Invalid library structure'], PROJECT_DIRECTORY_UNREADABLE: ['项目目录不可读取', 'Project directory unreadable'], PROJECT_CONTAINER_INVALID: ['项目文件缺失或格式异常', 'Project files missing or invalid'], PROJECT_CONTAINER_UNREADABLE: ['项目文件无法读取或路径异常', 'Project files unreadable or unsafe'], PROJECT_DATABASE_LOCKED: ['项目数据库被占用', 'Project database locked'], PROJECT_DIRECTORY_IDENTITY_INVALID: ['项目目录与身份不一致', 'Project directory identity mismatch'], DUPLICATE_PROJECT_IDENTITY: ['发现重复项目身份', 'Duplicate project identity'], INDEX_MANIFEST_CONFLICT: ['项目索引与操作记录冲突', 'Project operation conflict'], INVALID_TRASH_PROJECT_METADATA: ['废纸篓元数据异常', 'Invalid trash metadata'],
   PROJECT_INDEX_OK: ['项目索引正常', 'Project index is healthy'], PROJECT_INDEX_MISSING: ['项目索引缺失', 'Project index missing'], PROJECT_INDEX_STALE: ['项目索引与文件不一致', 'Project index is out of date'], PROJECT_INDEX_CORRUPT: ['项目索引损坏', 'Project index is corrupt'], PROJECT_INDEX_UNAVAILABLE: ['项目索引无法访问或已被占用', 'Project index unavailable or locked'], PROJECT_CONTAINERS_OK: ['项目容器校验通过', 'Project containers validated'], PROJECT_SCAN_FAILED: ['项目检查未完成', 'Project scan incomplete'],
@@ -37,6 +38,6 @@ export const healthAdvice = (locale: Locale, finding: HealthFinding): string => 
   if (finding.code === 'TASK_STATE_REPAIR_REQUIRED') return t(locale, '打开“任务状态修复”校正异常任务；不会重发模型请求。', 'Open Task state repair to correct abnormal tasks without resubmitting requests.');
   if (finding.group === 'providers') return t(locale, '到模型连接补充配置并运行连接测试；搜索配置请打开对话与搜索设置。', 'Configure and test models in Model connections. Configure search in Conversation and search.');
   if (finding.status === 'error') return t(locale, '请保留项目库原件，检查文件访问或从备份恢复；此项无法无损自动重建。', 'Preserve the library and check access or restore from a backup. This item cannot be reconstructed automatically without data loss.');
-  if (finding.group === 'dependencies' && finding.status === 'unverified') return t(locale, '需要导出时，在项目中选择保存目录。目录授权仅在当前会话有效。', 'Choose a save directory in the project when exporting. The grant is valid only for this session.');
+  if (finding.group === 'dependencies' && finding.status === 'unverified') return t(locale, '在设置中选择导出目录；也可以在对话中快捷设置。目录会保存，导出前会检查可用性。', 'Choose an export folder in Settings or from a conversation. The folder is saved and checked before export.');
   return '';
 };

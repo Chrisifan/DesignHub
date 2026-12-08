@@ -1,5 +1,5 @@
 {
-  "appName": "Design Hub",
+  "appName": "Formelier",
   "taskRepairTitle": "检查并修复",
   "taskRepairDescription": "检查可能阻塞后续提交的任务状态异常，包括长时间无进展和状态不一致。",
   "taskRepairPolicy": "校正异常任务状态或删除异常记录，解除本地阻塞，不会重新发送模型请求。删除仅影响任务记录，保留项目与生成结果；远端请求可能仍在处理。",
@@ -48,10 +48,8 @@
   ,"textAlign": "对齐"
   ,"textApply": "应用"
   ,"textFontMissing": "预览替代"
-  ,"splashSlogan": "无需登录，离线即可进入工作区。"
   ,"splashProgressLabel": "正在检查启动环境…"
   ,"splashReadyLabel": "启动检查完成"
-  ,"splashChecksLabel": "启动检查项"
   ,"splashCheckProfile": "读取本地配置"
   ,"splashCheckLibrary": "检查项目库"
   ,"splashCheckConversation": "测试对话模型"

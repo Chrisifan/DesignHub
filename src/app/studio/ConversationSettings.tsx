@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { defaultAgentContext, defaultAgentSettings, type AgentSettings } from '../../platform/agent-contracts';
 import { getDesktopApi } from '../../platform/runtime';
 import type { Locale } from '../i18n';
-import { Button, Field, Icon, Select, t } from './ui';
+import { Button, Field, Select, t } from './ui';
+import { SettingsHeading } from './SettingsHeading';
 
 type Props = { locale: Locale; libraryId?: string; readOnly?: boolean };
 type Status = 'loading' | 'ready' | 'saving' | 'saved' | 'load-error' | 'save-error';
@@ -59,10 +60,9 @@ export const ConversationSettings = ({ locale, libraryId, readOnly = false }: Pr
     finally { if (isCurrent()) saving.current = false; }
   };
   return <section className="settings-section" aria-label={t(locale, '对话与搜索', 'Conversation and search')}>
-    <div className="settings-section-heading"><span className="settings-icon"><Icon name="message-square" size={19} /></span><div>
-      <h2>{t(locale, '对话与搜索', 'Conversation and search')}</h2>
-      <p>{t(locale, '设置对话使用的工具协议、上下文额度和联网搜索。', 'Configure tools, context limits and web search for conversations.')}</p>
-    </div></div>
+    <SettingsHeading locale={locale} icon="message-square" title={t(locale, '对话与搜索', 'Conversation and search')}>
+      {t(locale, '设置对话使用的工具协议、上下文额度和联网搜索。', 'Configure tools, context limits and web search for conversations.')}
+    </SettingsHeading>
     <form className="provider-profile-section" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <Field label={t(locale, '模型工具协议', 'Model tool protocol')}>
         <Select ariaLabel={t(locale, '模型工具协议', 'Model tool protocol')} disabled={disabled} value={settings.toolMode} onChange={(value) => { setSettings({ ...settings, toolMode: value as AgentSettings['toolMode'] }); setStatus('ready'); }} options={[
@@ -77,7 +77,7 @@ export const ConversationSettings = ({ locale, libraryId, readOnly = false }: Pr
       <Field label={t(locale, 'Tavily 服务地址', 'Tavily service URL')}>
         <input aria-label={t(locale, 'Tavily 服务地址', 'Tavily service URL')} type="url" required disabled={disabled} value={settings.search.baseUrl} onChange={(event) => { setSettings({ ...settings, search: { ...settings.search, baseUrl: event.target.value } }); setStatus('ready'); }} />
       </Field>
-      <Field label={t(locale, 'Tavily API 密钥', 'Tavily API key')} hint={t(locale, '密钥仅保存在系统凭据库；留空保留已有密钥。', 'Keys are stored only in the operating system credential store. Leave blank to keep the saved key.')}>
+      <Field label={t(locale, 'Tavily API 密钥', 'Tavily API key')} helpLabel={t(locale, 'Tavily 密钥说明', 'About the Tavily key')} help={t(locale, '密钥仅保存在系统凭据库；留空保留已有密钥。', 'Keys are stored only in the operating system credential store. Leave blank to keep the saved key.')}>
         <input aria-label={t(locale, 'Tavily API 密钥', 'Tavily API key')} type="password" autoComplete="new-password" disabled={disabled} value={secret} onChange={(event) => { setSecret(event.target.value); setStatus('ready'); }} />
       </Field>
       {(status === 'load-error' || status === 'save-error') && <p role="alert">{status === 'load-error' ? t(locale, '读取对话设置失败，请重试。', 'Could not load conversation settings. Try again.') : t(locale, '保存对话设置失败，请重试。', 'Could not save conversation settings. Try again.')}</p>}

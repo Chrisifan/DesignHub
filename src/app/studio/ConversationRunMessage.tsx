@@ -10,9 +10,11 @@ import { getDesktopApi } from '../../platform/runtime';
 import { type AgentRunControl } from '../../platform/agent-contracts';
 import type { Locale } from '../i18n';
 import { Icon, t } from './ui';
-import { agentRunArtifactTitle, agentRunInterruptionCopy, agentRunStepLabel } from './agent-run-copy';
+import { agentRunCompletionCopy, agentRunInterruptionCopy, agentRunStepLabel } from './agent-run-copy';
+import { ExportFileLink } from './ExportFileLink';
 import './conversation-run.css';
 import { useStreamedText } from './use-streamed-text';
+import { RunElapsedTime } from './RunElapsedTime';
 
 type RunPatch = Omit<AgentRunControl, 'libraryId' | 'projectId' | 'runId'>;
 type RunControl = (patch: RunPatch, onSuccess?: () => void) => Promise<void>;
@@ -23,7 +25,8 @@ const reasons: Record<string, [string, string]> = {
   AGENT_BUDGET_EXCEEDED: ['此步骤需要提高预算上限。', 'This step needs a higher budget limit.'],
   PROVIDER_RESULT_UNKNOWN: ['上次请求的结果未知。重试可能再次产生费用。', 'The previous request has an unknown result. Retrying may incur another charge.'],
   AGENT_MASK_REQUIRED: ['请为编辑选择遮罩图片。', 'Choose a mask image for this edit.'],
-  AGENT_EXPORT_DIRECTORY_REQUIRED: ['请选择导出目录。', 'Choose an export folder.'],
+  AGENT_EXPORT_DIRECTORY_REQUIRED: ['请在设置中指定导出目录，或在此快捷选择，后续导出会自动使用。', 'Set an export folder in Settings or choose one here. Future exports will use it automatically.'],
+  AGENT_EXPORT_DIRECTORY_INVALID: ['导出目录已失效或无法写入，请重新选择。', 'The export folder is unavailable or not writable. Choose it again.'],
   AGENT_EXPORT_UNVERIFIED: ['图片尚未通过检查，暂未导出。你可以继续说明需要调整的地方。', 'The image has not passed inspection and was not exported. Tell me what to adjust next.'],
   AGENT_EXPORT_NOT_REQUESTED: ['本次未要求导出，已阻止额外导出。图片仍保留在项目画布中。', 'No export was requested. The extra export was blocked; the image remains on the project canvas.'],
   AGENT_WATERMARK_RIGHTS_REQUIRED: ['仅在您有权移除水印时确认。', 'Approve only if you have the rights to remove the watermark.'],
@@ -39,7 +42,6 @@ const textFor = (locale: Locale, key: string) => {
   const copy = Object.hasOwn(states, key) ? states[key] : Object.hasOwn(reasons, key) ? reasons[key] : undefined;
   return copy ? t(locale, ...copy) : /^[A-Z][A-Z0-9_]+$/u.test(key) ? t(locale, '此步骤未能完成，请检查连接或补充要求。', 'This step could not finish. Check the connection or clarify the request.') : key;
 };
-const exportName = (path: string) => { const name = path.split(/[/\\]/u).at(-1) ?? path; return name.length > 48 ? `${name.slice(0, 25)}…${name.slice(-12)}` : name; };
 
 export const ConversationRunMessage = ({ run, locale, readOnly, otherActive = false, historical = false, waitingForPrevious = false, notify, onChanged }: { run: AgentRun; locale: Locale; readOnly: boolean; otherActive?: boolean; historical?: boolean; waitingForPrevious?: boolean; notify: (message: string) => void; onChanged?: () => void | Promise<void> }) => {
   const [busy, setBusy] = useState(false);
@@ -68,6 +70,10 @@ export const ConversationRunMessage = ({ run, locale, readOnly, otherActive = fa
     try {
       const chosen = await getDesktopApi().chooseAgentExportDirectory?.({ libraryId: run.libraryId, projectId: run.projectId });
       if (!chosen || !mounted.current) return;
+      if (run.state !== 'waiting-input' || !['AGENT_EXPORT_DIRECTORY_REQUIRED', 'AGENT_EXPORT_DIRECTORY_INVALID'].includes(run.pauseReason ?? '')) {
+        notify(t(locale, '导出目录已保存，后续导出会自动使用。', 'Export folder saved. Future exports will use it automatically.'));
+        return;
+      }
       inFlight.current = false;
       await control({ action: 'resume' });
     } catch { if (mounted.current) setError(t(locale, '无法选择导出目录。', 'Could not select an export folder.')); }
@@ -76,7 +82,8 @@ export const ConversationRunMessage = ({ run, locale, readOnly, otherActive = fa
   return <div className="conversation-run-response">
     {error && <p role="alert">{error}</p>}
     <RunResponse run={run} locale={locale} disabled={readOnly || busy} otherActive={otherActive} control={control} historical={historical} waitingForPrevious={waitingForPrevious} />
-    {!historical && run.pauseReason === 'AGENT_EXPORT_DIRECTORY_REQUIRED' && <button type="button" disabled={readOnly || busy || otherActive} onClick={() => { void chooseDirectory(); }}>{t(locale, '选择导出目录', 'Choose export folder')}</button>}
+    {!historical && ['AGENT_EXPORT_DIRECTORY_REQUIRED', 'AGENT_EXPORT_DIRECTORY_INVALID'].includes(run.pauseReason ?? '') && <button type="button" disabled={readOnly || busy || otherActive} onClick={() => { void chooseDirectory(); }}>{t(locale, '选择导出目录', 'Choose export folder')}</button>}
+    {!historical && run.state === 'completed' && run.artifacts.some((artifact) => artifact.kind === 'export') && <button type="button" disabled={readOnly || busy || otherActive} onClick={() => { void chooseDirectory(); }}>{t(locale, '更改导出目录', 'Change export folder')}</button>}
   </div>;
 };
 
@@ -103,8 +110,8 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
   const processLabel = !processLive ? t(locale, '处理过程', 'Process') : thinking ? t(locale, '思考中', 'Thinking') : runningStep?.tool === 'inspect-image' ? t(locale, '正在检查', 'Checking') : ['generate-image', 'edit-image', 'inpaint', 'replace-background'].includes(runningStep?.tool ?? '') ? t(locale, '正在作图', 'Drawing') : t(locale, '正在处理', 'Processing');
   const needsInput = !historical && run.state === 'waiting-input';
   return <article className="conversation-run__run" aria-label={run.goal}>
-    {(thinking || processSteps.length > 0) && <details className="agent-turn-process conversation-run__process" open={processOpen ?? ((live && !replyPreview) || needsInput)}>
-      <summary onClick={(event) => { event.preventDefault(); setProcessOpen((value) => !(value ?? (processLive || needsInput))); }}><span className={processLive ? 'agent-progress-text' : undefined} role={processLive ? 'status' : undefined}>{processLabel}</span><Icon name="chevron-down" size={13} /></summary>
+    {(thinking || processSteps.length > 0 || !historical && run.state === 'running') && <details className="agent-turn-process conversation-run__process" open={processOpen ?? ((live && !replyPreview) || needsInput)}>
+      <summary onClick={(event) => { event.preventDefault(); setProcessOpen((value) => !(value ?? (processLive || needsInput))); }}><span className={processLive ? 'agent-progress-text' : undefined} role={processLive ? 'status' : undefined}>{processLabel}</span><RunElapsedTime createdAt={run.createdAt} locale={locale} active={!historical && run.state === 'running'} /><Icon name="chevron-down" size={13} /></summary>
       <ol className="conversation-run__steps">
       {processSteps.map((step) => {
         if (step.tool === 'discuss') return <li key={step.id} className="conversation-run__thinking"><AnalysisMessageBody text={step.summary!} /></li>;
@@ -122,8 +129,8 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
     {needsInput && run.pauseReason && !pending.some((approval) => approval.reason === run.pauseReason) && <p>{textFor(locale, run.pauseReason)}</p>}
     {replyText && <AnalysisMessageBody key="reply" text={replyText} />}
     {!historical && replies.length === 0 && ['partial', 'failed', 'paused', 'stopped'].includes(run.state) && <p>{agentRunInterruptionCopy(locale, run)}</p>}
-    {!historical && run.state === 'completed' && replies.length === 0 && <p>{run.artifacts.some((artifact) => artifact.kind === 'image') ? t(locale, '已完成，可在画布查看结果。', 'Done. View the result on the canvas.') : t(locale, '已完成本轮处理。', 'This request is complete.')}</p>}
-    {artifacts.length > 0 && <ul className="conversation-run__artifacts">{artifacts.map((artifact) => <li key={artifact.id}>{artifact.kind === 'export' && <small>{t(locale, '已导出', 'Exported')} · </small>}<span title={artifact.title}>{artifact.kind === 'export' ? exportName(artifact.title) : agentRunArtifactTitle(locale, artifact, run.steps.find((step) => step.id === artifact.sourceStepId))}</span></li>)}</ul>}
+    {replies.length === 0 && (run.state === 'completed' || historical && steps.length > 0 && steps.every((step) => step.state === 'completed')) && <p>{agentRunCompletionCopy(locale, run)}</p>}
+    {artifacts.length > 0 && <ul className="conversation-run__artifacts">{artifacts.map((artifact) => <li key={artifact.id}><ExportFileLink libraryId={run.libraryId} projectId={run.projectId} path={artifact.title} locale={locale} /></li>)}</ul>}
     {hasEvidence && <EvidenceList run={run} locale={locale} />}
     {pending.map((approval) => <div className="conversation-run__approval" key={approval.id}>
       <p>{textFor(locale, approval.reason)}</p>

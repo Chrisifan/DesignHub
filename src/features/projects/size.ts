@@ -1,13 +1,15 @@
 export type ProjectDesignSize = { width: number; height: number };
 
 export const projectDesignSizePresets: readonly string[] = ['1080 × 1440', '1080 × 1080', '1920 × 1080'];
-export const projectGenerationRatios = ['original', '3:4', '1:1', '16:9'] as const;
+export const projectGenerationRatios = ['original', '3:4', '4:3', '1:1', '16:9', '9:16'] as const;
 export type ProjectGenerationRatio = typeof projectGenerationRatios[number];
 
 const generationRatioSizes: Record<Exclude<ProjectGenerationRatio, 'original'>, ProjectDesignSize> = {
   '3:4': { width: 1080, height: 1440 },
+  '4:3': { width: 1440, height: 1080 },
   '1:1': { width: 1080, height: 1080 },
   '16:9': { width: 1920, height: 1080 },
+  '9:16': { width: 1080, height: 1920 },
 };
 
 export const isProjectGenerationRatio = (value: unknown): value is ProjectGenerationRatio =>

@@ -76,7 +76,7 @@ it('tracks the pointer on the root application shell through an animation frame'
   vi.stubGlobal('cancelAnimationFrame', vi.fn());
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
   render(<App />);
-  const shell = screen.getByRole('main', { name: 'Design Hub' });
+  const shell = screen.getByRole('main', { name: 'Formelier' });
 
   fireEvent.pointerMove(shell, { clientX: 320, clientY: 240 });
   frame?.(0);
@@ -93,11 +93,12 @@ it('shows the branded splash before first-launch onboarding', async () => {
   } as never;
   render(<App />);
 
-  expect(screen.getByRole('img', { name: 'Design Hub' })).toBeVisible();
+  expect(screen.getByRole('img', { name: 'Formelier' })).toBeVisible();
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
   await act(async () => { await Promise.resolve(); });
-  expect(screen.getByText('检查项目库').parentElement).toHaveClass('startup-splash__check--complete');
-  expect(screen.getByText('读取本地配置')).toBeVisible();
+  expect(screen.queryByText('无需登录，离线即可进入工作区。')).toBeNull();
+  expect(screen.queryByLabelText('启动检查项')).toBeNull();
+  expect(screen.queryByText(/COMPLETED/u)).toBeNull();
   expect(screen.queryByRole('heading', { name: '设置你的资料' })).toBeNull();
   await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
@@ -175,7 +176,6 @@ it('skips the startup conversation test when its matching successful result is l
 
   expect(testConversation).not.toHaveBeenCalled();
   expect(testImageGeneration).not.toHaveBeenCalled();
-  expect(screen.getByText('测试对话模型').parentElement).toHaveClass('startup-splash__check--complete');
   expect(screen.queryByText('测试图像模型')).toBeNull();
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
 });
@@ -230,7 +230,7 @@ it('reports progress from completed startup checks while the conversation test i
   await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
   await act(async () => { await vi.advanceTimersByTimeAsync(2200); });
 
-  expect(screen.getAllByText('测试对话模型').find((element) => element.parentElement?.classList.contains('startup-splash__check'))?.parentElement).toHaveClass('startup-splash__check--active');
+  expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuetext', '测试对话模型 50%');
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
 
   await act(async () => {

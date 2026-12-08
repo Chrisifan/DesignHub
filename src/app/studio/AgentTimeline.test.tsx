@@ -5,6 +5,12 @@ import { defaultAgentBudgetLimits, type AgentRun } from '../../features/agent/ru
 import type { TaskRecord } from '../../features/tasks/state';
 const task: TaskRecord = { id: 'turn', requestId: 'request', agentTurn: true, state: 'running', cancelRequested: false, attempt: 1, capability: 'design-generation', source: { kind: 'project', id: 'project' }, requestText: '生成海报', agentEvents: [{ kind: 'planning', at: '2026-12-03T00:00:00Z', detail: '正在明确三张海报的主体' }] };
 const props = { locale: 'zh-CN' as const, tasks: [task], designs: [], projectId: 'project', selectedDesignIds: [], readOnly: false, onFocusDesign: vi.fn(), onCancel: vi.fn(), onRetry: vi.fn() };
+it('shows a conclusion for a completed manual tool instead of retaining its in-flight progress', () => {
+  const edit: TaskRecord = { ...task, agentTurn: false, capability: 'local-transform', tool: 'resize', requestText: 'Resize the image', state: 'completed', progressText: 'Still resizing…' };
+  render(<AgentTimeline {...props} tasks={[edit]} />);
+  expect(screen.getByText('调整尺寸已完成。')).toBeVisible();
+  expect(screen.queryByText('Still resizing…')).toBeNull();
+});
 it('localizes manual tool requests and links the exact source design even when assets are shared', () => {
   const source = { id: 'source', assetId: 'shared', sourceTaskId: 'old', title: '夏日海报', width: 800, height: 600, createdAt: '' };
   const duplicate = { ...source, id: 'duplicate', title: '另一张海报' };

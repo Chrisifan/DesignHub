@@ -76,10 +76,10 @@ it('moves product identity into the home body and widens the empty-state convers
     />,
   );
 
-  expect(screen.getByRole('img', { name: 'Design Hub' })).toBeVisible();
-  expect(screen.getByText('Design Hub', { selector: 'strong' })).toBeVisible();
+  expect(screen.getByRole('img', { name: 'Formelier' })).toBeVisible();
+  expect(screen.getByText('Formelier', { selector: 'strong' })).toBeVisible();
   expect(screen.queryByRole('complementary', { name: '项目列表' })).toBeNull();
-  expect(screen.getByRole('heading', { name: '欢迎使用 Design Hub' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: '欢迎使用 Formelier' })).toBeVisible();
   expect(screen.queryByText('从一个想法开始')).toBeNull();
   expect(screen.queryByText('发送你的首个需求，我们会创建项目并在画布中展开分析。')).toBeNull();
   expect(screen.queryByRole('region', { name: '设计师灵感' })).toBeNull();

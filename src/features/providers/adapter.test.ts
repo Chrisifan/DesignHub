@@ -167,7 +167,7 @@ describe('OpenAI-compatible provider adapter', () => {
       requestId: expect.stringMatching(/^[0-9a-f-]{36}$/u),
       responseHeaders: expect.objectContaining({ 'cf-ray': 'ray-123', 'x-request-id': 'provider-request-456' }),
     }));
-    const logged = JSON.stringify(onProviderRequest.mock.calls[0]?.[0]);
+    const logged = JSON.stringify(onProviderRequest.mock.calls.map(([record]) => record));
     expect(logged).not.toContain('private prompt text');
     expect(logged).not.toContain('private-image-bytes');
     expect(logged).not.toContain('private-api-key');
@@ -197,7 +197,7 @@ describe('OpenAI-compatible provider adapter', () => {
       choiceCount: 1,
       contentLength: 'private model response'.length,
     }));
-    const logged = JSON.stringify(onProviderRequest.mock.calls[0]?.[0]);
+    const logged = JSON.stringify(onProviderRequest.mock.calls.map(([record]) => record));
     expect(logged).not.toContain('private model response');
     expect(logged).not.toContain('private prompt');
     expect(logged).not.toContain('private-image');
@@ -221,7 +221,7 @@ describe('OpenAI-compatible provider adapter', () => {
       path: '/images/edits', capability: 'image-editing', model: 'edit-model', outcome: 'http_error', status: 524,
       responseHeaders: expect.objectContaining({ 'cf-ray': 'edit-ray', 'x-request-id': 'edit-provider-id' }),
     }));
-    const logged = JSON.stringify(onProviderRequest.mock.calls[0]?.[0]);
+    const logged = JSON.stringify(onProviderRequest.mock.calls.map(([record]) => record));
     expect(logged).not.toContain('private edit prompt');
     expect(logged).not.toContain('private-image-bytes');
     expect(logged).not.toContain('secret-key');
@@ -240,7 +240,7 @@ describe('OpenAI-compatible provider adapter', () => {
       providerResponseId: 'edit-response-id', imageCount: 1,
       responseHeaders: expect.objectContaining({ 'x-request-id': 'edit-header-id' }),
     }));
-    const logged = JSON.stringify(onProviderRequest.mock.calls[0]?.[0]);
+    const logged = JSON.stringify(onProviderRequest.mock.calls.map(([record]) => record));
     expect(logged).not.toContain('private edit prompt');
     expect(logged).not.toContain(pngBase64);
   });
@@ -260,6 +260,56 @@ describe('OpenAI-compatible provider adapter', () => {
     for await (const event of adapter.streamChat({ messages: [{ role: 'user', content: 'hi' }] })) deltas.push(event.text);
 
     expect(deltas).toEqual(['he', 'llo']);
+  });
+
+  it('logs streamed chat HTTP failures with request and provider correlation without prompt content', async () => {
+    const onProviderRequest = vi.fn();
+    const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get('x-client-request-id')).toMatch(/^[0-9a-f-]{36}$/u);
+      return response({ error: { message: 'private provider body' } }, 524, {
+        'cf-ray': 'stream-ray', 'x-request-id': 'stream-provider-id', 'retry-after': '90',
+      });
+    });
+    const adapter = createOpenAICompatibleAdapter({ baseUrl: 'https://example.test/v1', apiKey: 'stream-secret', fetch: fetcher, onProviderRequest });
+
+    await expect((async () => {
+      for await (const event of adapter.streamChat({ messages: [{ role: 'user', content: 'private prompt content' }] })) { expect(event).toBeDefined(); }
+    })()).rejects.toMatchObject({ status: 524, retryAfterSeconds: 90 });
+
+    expect(onProviderRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/chat/completions', capability: 'conversation', outcome: 'http_error', status: 524,
+      retryAfterSeconds: 90, requestId: expect.stringMatching(/^[0-9a-f-]{36}$/u),
+      responseHeaders: expect.objectContaining({ 'cf-ray': 'stream-ray', 'x-request-id': 'stream-provider-id' }),
+    }));
+    const logged = JSON.stringify(onProviderRequest.mock.calls.map(([record]) => record));
+    expect(logged).not.toContain('private prompt content');
+    expect(logged).not.toContain('stream-secret');
+    expect(logged).not.toContain('private provider body');
+  });
+
+  it('logs streamed chat success after consuming the stream', async () => {
+    const onProviderRequest = vi.fn();
+    const stream = new ReadableStream({ start: (controller) => {
+      controller.enqueue(new TextEncoder().encode('data: {"id":"stream-response-id","choices":[{"delta":{"content":"private response"}}]}\n\n'));
+      controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+      controller.close();
+    } });
+    const adapter = createOpenAICompatibleAdapter({
+      baseUrl: 'https://example.test/v1', apiKey: 'stream-secret', onProviderRequest,
+      fetch: async () => new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream', 'x-request-id': 'stream-success-id' } }),
+    });
+
+    for await (const event of adapter.streamChat({ messages: [{ role: 'user', content: 'private prompt' }] })) { expect(event).toBeDefined(); }
+
+    expect(onProviderRequest.mock.calls.filter(([record]) => record.outcome === 'success')).toHaveLength(1);
+    expect(onProviderRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/chat/completions', capability: 'conversation', outcome: 'success', status: 200,
+      providerResponseId: 'stream-response-id', responseHeaders: expect.objectContaining({ 'x-request-id': 'stream-success-id' }),
+    }));
+    const logged = JSON.stringify(onProviderRequest.mock.calls.map(([record]) => record));
+    expect(logged).not.toContain('private prompt');
+    expect(logged).not.toContain('private response');
+    expect(logged).not.toContain('stream-secret');
   });
 
   it('parses a non-stream JSON chat response when a provider ignores stream mode', async () => {
@@ -585,4 +635,61 @@ describe('OpenAI-compatible provider adapter', () => {
 
     await expect(adapter.chat({ messages: [{ role: 'user', content: 'hi' }] })).rejects.toMatchObject({ message: 'request failed for [redacted]' });
   });
+});
+
+
+it.each(['network', 'malformed', 'abort', 'early-return'] as const)('records one terminal streamed event for %s', async (scenario) => {
+  const records: import('./adapter').ProviderRequestLog[] = [];
+  const controller = new AbortController();
+  let bodyController!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start: (value) => { bodyController = value; } });
+  const adapter = createOpenAICompatibleAdapter({ baseUrl: 'https://example.test/v1', apiKey: 'private-key',
+    onProviderRequest: (record) => { records.push(record); },
+    fetch: async () => {
+      if (scenario === 'network') throw new TypeError('private network message');
+      bodyController.enqueue(new TextEncoder().encode(scenario === 'malformed' ? 'data: not-json\n\n' : 'data: {"choices":[{"delta":{"content":"private text"}}]}\n\n'));
+      if (scenario === 'malformed') bodyController.close();
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    },
+  });
+  const iterator = adapter.streamChat({ messages: [{ role: 'user', content: 'private prompt' }] }, controller.signal)[Symbol.asyncIterator]();
+  if (scenario === 'network' || scenario === 'malformed') await expect(iterator.next()).rejects.toMatchObject({ kind: scenario === 'malformed' ? 'invalid_response' : 'http' });
+  else {
+    await iterator.next();
+    if (scenario === 'abort') controller.abort(new Error('PROVIDER_STAGE_TIMEOUT'));
+    else await iterator.return!();
+  }
+  const terminal = records.filter((record) => !['started', 'response_received'].includes(record.outcome));
+  expect(terminal).toHaveLength(1);
+  expect(terminal[0]?.outcome).toBe(scenario === 'network' ? 'network_error' : scenario === 'malformed' ? 'invalid_response' : 'cancelled');
+  if (scenario === 'abort') expect(terminal[0]?.error?.code).toBe('PROVIDER_STAGE_TIMEOUT');
+  expect(JSON.stringify(records)).not.toContain('private');
+  if (scenario !== 'malformed' && scenario !== 'early-return') bodyController.close();
+});
+
+
+it.each(['json', 'form'] as const)('logs start and response boundaries before completing a %s request', async (transport) => {
+  const records: import('./adapter').ProviderRequestLog[] = [];
+  let resolve!: (response: Response) => void;
+  const adapter = createOpenAICompatibleAdapter({ baseUrl: 'https://example.test/v1', apiKey: 'secret',
+    onProviderRequest: (record) => { records.push(record); }, fetch: () => new Promise<Response>((done) => { resolve = done; }),
+  });
+  const pending = transport === 'json' ? adapter.chat({ messages: [{ role: 'user', content: 'private' }] })
+    : adapter.editImage({ prompt: 'private', image: new Blob(['private bytes']) });
+  await vi.waitFor(() => expect(resolve).toBeDefined());
+  expect(records[0]).toMatchObject({ outcome: 'started', requestId: expect.any(String) });
+  resolve(new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }], data: [{ b64_json: 'aW1hZ2U=' }] }), { headers: { 'content-type': 'application/json' } }));
+  await pending;
+  expect(records.map((record) => record.outcome)).toEqual(['started', 'response_received', 'success']);
+  expect(new Set(records.map((record) => record.requestId)).size).toBe(1);
+});
+
+it('records cancellation during JSON body reading as cancelled rather than malformed response', async () => {
+  const records: import('./adapter').ProviderRequestLog[] = [];
+  const controller = new AbortController();
+  const adapter = createOpenAICompatibleAdapter({ baseUrl: 'https://example.test/v1', apiKey: 'secret', onProviderRequest: (record) => { records.push(record); },
+    fetch: async () => Object.assign(new Response('{}', { headers: { 'content-type': 'application/json' } }), { text: async () => { controller.abort(new Error('PROVIDER_STAGE_TIMEOUT')); throw new DOMException('Aborted', 'AbortError'); } }),
+  });
+  await expect(adapter.chat({ messages: [] }, controller.signal)).rejects.toBeDefined();
+  expect(records.at(-1)).toMatchObject({ outcome: 'cancelled', error: { code: 'PROVIDER_STAGE_TIMEOUT' } });
 });

@@ -47,6 +47,8 @@ jobs:
           cache: pnpm
           architecture: ${{ matrix.arch }}
       - run: pnpm install --frozen-lockfile
+      - name: Generate application icons
+        run: pnpm assets:icons
       - name: Verify native runner and update configuration
         shell: bash
         run: |
@@ -111,9 +113,10 @@ jobs:
           merge-multiple: true
       - name: Require all release targets
         run: |
-          test -f updates/stable/darwin/arm64/latest.json
-          test -f updates/stable/darwin/x64/latest.json
-          test -f updates/stable/win32/x64/latest.json
+          test -f updates/darwin/arm64/latest.json
+          test -f updates/darwin/x64/latest.json
+          test -f updates/win32/x64/latest.json
+          test -f updates/formelier.ico
       - uses: actions/upload-artifact@v4
         with:
           name: designhub-self-hosted-updates

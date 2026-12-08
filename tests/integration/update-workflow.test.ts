@@ -14,9 +14,9 @@ it('retains both installer versions without modifying source metadata and sugges
   expect(await suggestedVersion(root, config)).toBe('0.1.0');
   const runBuild = vi.fn(async (env: Record<string, string | undefined>) => { expect(env.DESIGNHUB_BUILD_VERSION).toMatch(/^0\.1\.[01]$/u); });
   const prepare = async (options: { version: string }) => {
-    const directory = join(root, 'out/updates/test', platform, config.arch, 'releases', options.version);
+    const directory = join(root, 'out/updates', platform, config.arch, 'releases', options.version);
     await mkdir(directory, { recursive: true });
-    const file = platform === 'darwin' ? `DesignHubTest-darwin-arm64-${options.version}.zip` : `DesignHubTest-${options.version} Setup.exe`;
+    const file = platform === 'darwin' ? `Formelier-darwin-arm64-${options.version}.zip` : `Formelier-${options.version} Setup.exe`;
     await writeFile(join(directory, file), `installer ${options.version}`);
     await writeFile(join(directory, '../../latest.json'), JSON.stringify({ version: options.version }));
     return directory;
@@ -25,6 +25,8 @@ it('retains both installer versions without modifying source metadata and sugges
   const first = await buildUpdateRelease({ ...common, version: '0.1.0' });
   expect(await suggestedVersion(root, config)).toBe('0.1.1');
   const second = await buildUpdateRelease({ ...common, version: '0.1.1' });
+  expect(first.feed).toBe(`${config.baseUrl}${platform}/${config.arch}/latest.json`);
+  expect(second.installers).toBe(join(root, 'out/update-installers', platform, config.arch, '0.1.1'));
   expect(await readdir(first.installers)).toContain('开始验证.txt');
   expect(await readdir(second.installers)).toContain('开始验证.txt');
   expect(await readFile(join(root, 'package.json'), 'utf8')).toBe('{"version":"0.1.0"}');

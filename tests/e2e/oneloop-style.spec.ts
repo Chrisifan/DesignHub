@@ -33,7 +33,7 @@ test('OneLoop sidebar keeps project actions reachable and adapts its material to
   await page.getByRole('button', { name: '项目操作', exact: true }).click();
   await page.getByRole('menuitem', { name: '重命名项目', exact: true }).click();
   const rename = page.getByRole('dialog', { name: '重命名项目', exact: true });
-  await expect(rename).toHaveCSS('border-radius', '10px');
+  await expect(rename).toHaveCSS('border-radius', '6px');
   await expect(rename).toHaveCSS('opacity', '1');
   await page.screenshot({ path: '/tmp/designhub-oneloop-rename-dark.png' });
   await page.keyboard.press('Escape');
@@ -52,7 +52,7 @@ test('OneLoop dialogs keep fixed headings, scrollable content, and keyboard dism
     await page.getByRole('menuitem', { name: '模型连接', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: '连接配置', exact: true });
     await expect(dialog).toBeVisible();
-    await expect(dialog).toHaveCSS('border-radius', '14px');
+    await expect(dialog).toHaveCSS('border-radius', '10px');
     await expect(dialog).toHaveCSS('opacity', '1');
     await expect(dialog).toHaveCSS('background-color', theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(44, 44, 46)');
     const backdrop = page.getByTestId('drawer-backdrop');

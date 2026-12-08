@@ -337,6 +337,27 @@ it('hydrates and saves the non-secret provider connection configuration', async 
   }));
 });
 
+it('keeps a configured service address focused when clearing and replacing its value', async () => {
+  window.designhub = {
+    hasCredential: async () => true,
+    loadProviderConfigs: async () => ({ 'openai-compatible': {
+      conversation: { baseUrl: 'https://text.example.test/v1', models: { conversation: 'chat-old' } },
+      image: { baseUrl: 'https://image.example.test/v1', imageTransport: 'images', models: {} },
+    } }),
+  };
+  render(<Harness initialView="connections" libraryId="workspace-1" />);
+  await screen.findByText('模型已连接');
+  fireEvent.click(screen.getByRole('button', { name: '对话与视觉' }));
+  const input = screen.getByRole('textbox', { name: '对话服务地址' });
+  await waitFor(() => expect(input).toHaveValue('https://text.example.test/v1'));
+  input.focus();
+  fireEvent.change(input, { target: { value: '' } });
+  expect(input).toHaveFocus();
+  fireEvent.change(input, { target: { value: 'https://new.example.test/v1' } });
+  expect(input).toHaveFocus();
+  expect(input).toHaveValue('https://new.example.test/v1');
+});
+
 it('changes theme and locale through the settings controls', () => {
   render(<Harness initialView="settings" />);
   fireEvent.click(screen.getByRole('radio', { name: '深色' }));

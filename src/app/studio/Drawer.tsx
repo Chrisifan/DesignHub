@@ -40,6 +40,8 @@ export const Drawer = ({
   const panelRef = useRef<HTMLDialogElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(() => (
     document.querySelector<HTMLElement>('[data-drawer-host]') ?? document.body
   ));
@@ -68,7 +70,7 @@ export const Drawer = ({
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== 'Tab' || !panelRef.current) return;
@@ -90,7 +92,7 @@ export const Drawer = ({
       document.body.style.overflow = previousOverflow;
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [initialFocusSelector, onClose, open, portalTarget]);
+  }, [initialFocusSelector, open, portalTarget]);
 
   useLayoutEffect(() => {
     if (!open) return;

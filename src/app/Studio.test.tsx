@@ -45,17 +45,17 @@ it('opens the repair dialog from the top-right menu without leaving the current 
   navigateFromUserMenu('检查并修复');
   const dialog = await screen.findByRole('dialog', { name: '检查并修复' });
   expect(within(dialog).getByRole('alert')).toHaveTextContent('请先打开项目库');
-  expect(screen.getByRole('heading', { name: '欢迎使用 Design Hub' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: '欢迎使用 Formelier' })).toBeInTheDocument();
 });
 
 it('opens model connection settings as a dialog without leaving the current page', () => {
   enter();
   expect(screen.queryByRole('navigation', { name: '主导航' })).not.toBeInTheDocument();
   navigateFromUserMenu('模型连接');
-  expect(screen.getByRole('heading', { name: '欢迎使用 Design Hub' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: '欢迎使用 Formelier' })).toBeInTheDocument();
   const dialog = screen.getByRole('dialog', { name: '连接配置' });
   expect(dialog).toBeInTheDocument();
-  expect(screen.getByRole('heading', { name: '欢迎使用 Design Hub' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: '欢迎使用 Formelier' })).toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole('button', { name: '图片生成与编辑' }));
   expect(within(dialog).getByLabelText('图片服务地址')).toBeInTheDocument();
   expect(within(dialog).getByLabelText('生成模型')).toBeInTheDocument();
@@ -107,7 +107,7 @@ it('does not seed an unscoped studio with example projects or designers', async 
     />,
   );
 
-  expect(screen.getByRole('heading', { name: '欢迎使用 Design Hub' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: '欢迎使用 Formelier' })).toBeInTheDocument();
   expect(screen.queryByRole('complementary', { name: '项目列表' })).toBeNull();
   navigateFromUserMenu('设计师');
   await waitFor(() => expect(screen.queryByRole('button', { name: /纸感排版/ })).not.toBeInTheDocument());
@@ -285,7 +285,7 @@ it('returns from a settings destination to the project home', () => {
 
   expect(within(toolbar).getByText('设置', { selector: '.toolbar-page-title' })).toBeInTheDocument();
   fireEvent.click(within(toolbar).getByRole('button', { name: '返回项目' }));
-  expect(screen.getByRole('heading', { name: '欢迎使用 Design Hub' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: '欢迎使用 Formelier' })).toBeInTheDocument();
 });
 
 it('keeps sidebar project navigation when returning from another destination', () => {
@@ -354,7 +354,7 @@ it('keeps an empty real workspace free of example projects and designers', async
   window.designhub = { listActiveProjects, loadDesignerState };
   render(<Studio locale="zh-CN" theme="system" library={{ libraryId: 'workspace-empty', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: 'writable' }} onLocaleChange={() => undefined} onThemeChange={() => undefined} onExit={() => undefined} />);
   await waitFor(() => expect(listActiveProjects).toHaveBeenCalledWith('workspace-empty'));
-  expect(screen.getByRole('heading', { name: '欢迎使用 Design Hub' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: '欢迎使用 Formelier' })).toBeInTheDocument();
   expect(screen.queryByRole('complementary', { name: '项目列表' })).toBeNull();
   expect(screen.queryByRole('button', { name: '打开项目 春间市集' })).not.toBeInTheDocument();
   navigateFromUserMenu('设计师');

@@ -18,9 +18,9 @@ export const prepareUpdateArtifacts = async ({ input, output, platform, arch, ve
   if (typeof notes !== 'string' || notes.length > 16000) throw new Error('INVALID_RELEASE_NOTES');
   const files = await walk(resolve(input));
   const one = (predicate) => { const selected = files.filter(predicate); if (selected.length !== 1) throw new Error('EXPECTED_ONE_RELEASE_ARTIFACT'); return selected[0]; };
-  const appName = channel === 'test' ? 'DesignHubTest' : 'DesignHub';
-  const packageName = channel === 'test' ? 'designhub_test' : 'designhub';
-  const root = join(resolve(output), channel, platform, arch);
+  const appName = 'Formelier';
+  const packageName = 'formelier';
+  const root = join(resolve(output), platform, arch);
   const releaseDirectory = `releases/${version}/`;
   const destination = join(root, releaseDirectory);
   if (await stat(destination).then(() => true).catch(() => false)) throw new Error('RELEASE_ALREADY_EXISTS');
@@ -41,10 +41,13 @@ export const prepareUpdateArtifacts = async ({ input, output, platform, arch, ve
     if (lines.length !== 1 || lines[0].toLowerCase() !== expected.toLowerCase()) throw new Error('PACKAGE_HASH_MISMATCH');
     feed = `${expected}\n`;
   } else {
-    feed = JSON.stringify({ currentRelease: version, releases: [{ version, updateTo: { version, name: `${appName} ${version}`, notes, pub_date: publishedAt, url: new URL(`${channel}/${platform}/${arch}/${releaseDirectory}${basename(packagePath)}`, base).href } }] }, null, 2);
+    feed = JSON.stringify({ currentRelease: version, releases: [{ version, updateTo: { version, name: `${appName} ${version}`, notes, pub_date: publishedAt, url: new URL(`${platform}/${arch}/${releaseDirectory}${basename(packagePath)}`, base).href } }] }, null, 2);
   }
   // Verification runs before creating any publishable directory or latest pointer.
   await verifySignatures({ platform, arch, packagePath, setupPath, channel, appName, macIdentity });
+  // Squirrel fetches this URL for the Windows installed-apps icon during installation.
+  // Read it before staging so a missing branding asset cannot publish a release.
+  const icon = platform === 'win32' ? await readFile(new URL('../build/icons/formelier.ico', import.meta.url)) : undefined;
   const stage = `${destination.replace(/[\\/]$/u, '')}.staging`;
   await mkdir(stage, { recursive: true });
   try {
@@ -52,6 +55,7 @@ export const prepareUpdateArtifacts = async ({ input, output, platform, arch, ve
     await writeFile(join(stage, platform === 'darwin' ? 'RELEASES.json' : 'RELEASES'), feed);
     const checksums = await Promise.all((await readdir(stage)).map(async (name) => `${digest(await readFile(join(stage, name)), 'sha256')}  ${name}`));
     await writeFile(join(stage, 'SHA256SUMS'), `${checksums.join('\n')}\n`);
+    if (icon) await writeFile(join(resolve(output), 'formelier.ico'), icon);
     await rename(stage, destination);
     await writeFile(join(root, 'latest.json.tmp'), JSON.stringify({ schemaVersion: 1, version, publishedAt, notes, releaseDirectory }, null, 2));
     await rename(join(root, 'latest.json.tmp'), join(root, 'latest.json'));

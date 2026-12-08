@@ -6,7 +6,7 @@ import { AppEntry } from './AppEntry';
 const root = document.getElementById('root');
 
 if (!root) {
-  throw new Error('DesignHub root element is missing');
+  throw new Error('Formelier root element is missing');
 }
 
 createRoot(root).render(

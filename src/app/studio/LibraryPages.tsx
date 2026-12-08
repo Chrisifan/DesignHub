@@ -16,6 +16,7 @@ import type { PageProps, Theme, View } from './types';
 import { DesignerLibrary } from './DesignerLibrary';
 import { AppUpdateSettings } from './AppUpdateSettings';
 import { ProviderImageSettings } from './ProviderImageSettings';
+import { ExportSettings } from './ExportSettings';
 import { ConversationSettings } from './ConversationSettings';
 import { Drawer } from './Drawer';
 import { PageToolbarSlot } from './PageToolbar';
@@ -46,6 +47,7 @@ import type { WorkspaceSettings } from '../../features/workspace/settings';
 import type { BatchImageTool, ImageToolJob, ImageToolItem } from '../../features/image-tools/jobs';
 import { TaskResultDrawer } from './TaskResultDrawer';
 import { taskFailureMessage, taskLoadErrorMessage } from './task-errors';
+import { SettingsHeading, SettingsHelp } from './SettingsHeading';
 import './library.css';
 
 const ImageToolsPage = lazy(async () => {
@@ -1304,10 +1306,7 @@ const ThemeChoice = ({
         <Icon name={icon} size={19} />
         {label}
       </span>
-      <Icon
-        name={current === value ? 'circle-check' : 'circle-help'}
-        size={16}
-      />
+      {current === value && <Icon name="circle-check" size={16} />}
     </label>
   );
 };
@@ -1363,23 +1362,12 @@ const SettingsPage = ({
     />
     <div className="settings-layout">
       <AppUpdateSettings locale={locale} />
+      <ExportSettings locale={locale} />
       <ProviderImageSettings key={libraryId} locale={locale} libraryId={libraryId} readOnly={readOnly} />
       <section className="settings-section">
-        <div className="settings-section-heading">
-          <span className="settings-icon">
-            <Icon name="palette" size={19} />
-          </span>
-          <div>
-            <h2>{t(locale, '外观', 'Appearance')}</h2>
-            <p>
-              {t(
-                locale,
-                '主题不改变布局、字号或图像颜色。',
-                'Theme does not change layout, typography or artwork color.',
-              )}
-            </p>
-          </div>
-        </div>
+        <SettingsHeading locale={locale} icon="palette" title={t(locale, '外观', 'Appearance')}>
+          {t(locale, '主题不改变布局、字号或图像颜色。', 'Theme does not change layout, typography or artwork color.')}
+        </SettingsHeading>
         <div className="theme-grid">
           <ThemeChoice
             locale={locale}
@@ -1405,13 +1393,9 @@ const SettingsPage = ({
         </div>
       </section>
       <section className="settings-section">
-        <div className="settings-section-heading">
-          <span className="settings-icon"><Icon name="user" size={19} /></span>
-          <div>
-            <h2>{t(locale, '本机操作者', 'Local operator')}</h2>
-            <p>{t(locale, '仅用于版本与时间线署名，不创建账号。', 'Used only for revision attribution; no account is created.')}</p>
-          </div>
-        </div>
+        <SettingsHeading locale={locale} icon="user" title={t(locale, '本机操作者', 'Local operator')}>
+          {t(locale, '仅用于版本与时间线署名，不创建账号。', 'Used only for revision attribution; no account is created.')}
+        </SettingsHeading>
         <div className="settings-control">
           <Field label={t(locale, '本机操作者', 'Local operator')}>
             <input aria-label={t(locale, '本机操作者', 'Local operator')} value={operatorName} onChange={(event) => onOperatorNameChange?.(event.target.value)} />
@@ -1419,50 +1403,19 @@ const SettingsPage = ({
         </div>
       </section>
       <section className="settings-section">
-        <div className="settings-section-heading">
-          <span className="settings-icon">
-            <Icon name="type" size={19} />
-          </span>
-          <div>
-            <h2>{t(locale, '语言与地区', 'Language and region')}</h2>
-            <p>
-              {t(
-                locale,
-                '切换会立即更新本次会话界面。',
-                'Changes update this session immediately.',
-              )}
-            </p>
-          </div>
-        </div>
+        <SettingsHeading locale={locale} icon="type" title={t(locale, '语言与地区', 'Language and region')}>
+          {t(locale, '切换会立即更新本次会话界面，日期与数字跟随所选语言。', 'Changes update this session immediately. Dates and numbers follow the selected language.')}
+        </SettingsHeading>
         <div className="settings-control">
           <Field label={t(locale, '语言', 'Language')}>
             <Select ariaLabel={t(locale, '语言', 'Language')} value={locale} onChange={(value) => onLocaleChange(value as Locale)} options={[{ value: 'zh-CN', label: t(locale, '简体中文', 'Simplified Chinese') }, { value: 'en', label: t(locale, 'English', 'English') }]} />
           </Field>
-          <span>
-            {t(
-              locale,
-              '日期与数字跟随所选语言。',
-              'Dates and numbers follow the selected language.',
-            )}
-          </span>
         </div>
       </section>
       <section className="settings-section">
-        <div className="settings-section-heading">
-          <span className="settings-icon">
-            <Icon name="plug" size={19} />
-          </span>
-          <div>
-            <h2>{t(locale, '模型与诊断', 'Models and diagnostics')}</h2>
-            <p>
-              {t(
-                locale,
-                '检查连接入口与本地诊断包范围。',
-                'Review connection entry points and the local diagnostic package scope.',
-              )}
-            </p>
-          </div>
-        </div>
+        <SettingsHeading locale={locale} icon="plug" title={t(locale, '模型与诊断', 'Models and diagnostics')}>
+          {t(locale, '检查连接入口与本地诊断包范围。', 'Review connection entry points and the local diagnostic package scope.')}
+        </SettingsHeading>
         <div className="settings-actions">
           <button
             type="button"
@@ -1483,16 +1436,12 @@ const SettingsPage = ({
           </button>
           <div className="settings-disabled-row">
             <span>
-              <strong>
-                {t(locale, '本地诊断包', 'Local diagnostic package')}
-              </strong>
-              <small>
-                {t(
-                  locale,
-                  '需先接入内容预览与保存位置选择。',
-                  'Requires content preview and destination selection support.',
-                )}
-              </small>
+              <span className="settings-action-title">
+                <strong>{t(locale, '本地诊断包', 'Local diagnostic package')}</strong>
+                <SettingsHelp locale={locale} title={t(locale, '本地诊断包', 'Local diagnostic package')}>
+                  {t(locale, '导出本机运行诊断信息，保存前可选择文件位置。', 'Export local runtime diagnostics and choose where to save the file.')}
+                </SettingsHelp>
+              </span>
             </span>
             <Button icon="download" onClick={() => { void exportDiagnostics(); }}>{t(locale, '导出', 'Export')}</Button>
           </div>

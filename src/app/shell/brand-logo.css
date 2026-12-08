@@ -1,0 +1,9 @@
+.brand-logo { display: block; flex: none; width: 32px; height: 32px; overflow: hidden; }
+.brand-logo img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.brand-logo .brand-logo__dark { display: none; }
+:root[data-theme='dark'] .brand-logo .brand-logo__light { display: none; }
+:root[data-theme='dark'] .brand-logo .brand-logo__dark { display: block; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .brand-logo .brand-logo__light { display: none; }
+  :root:not([data-theme='light']) .brand-logo .brand-logo__dark { display: block; }
+}

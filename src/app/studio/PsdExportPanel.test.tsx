@@ -24,6 +24,7 @@ it('keeps other controls usable, supports collapsing and preserves completion th
   await act(async () => finish({ path: '/tmp/second.psd', sha256: 'test', layerCount: 3, warnings: ['字体为近似匹配'] }));
   render(<PsdExportPanel locale="zh-CN" libraryId="library" store={store} />);
   expect(screen.getByText('已导出 3 个可编辑图层')).toBeVisible();
+  expect(screen.getByRole('link', { name: 'second.psd' })).toBeVisible();
   fireEvent.click(screen.getByText('检查与调整提示'));
   expect(screen.getByText('字体为近似匹配')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '完成' }));

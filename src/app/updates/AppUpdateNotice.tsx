@@ -1,36 +1,36 @@
-import { useEffect, useState } from 'react';
-import type { UpdateStatus } from '../../features/updates/model';
-import { getDesktopApi } from '../../platform/runtime';
+import { useState } from 'react';
+import { newerVersion } from '../../features/updates/model';
 import type { Locale } from '../i18n';
-import { AppUpdateSettings } from '../studio/AppUpdateSettings';
-import { Drawer } from '../studio/Drawer';
-import { Button, t } from '../studio/ui';
+import { Icon, t } from '../studio/ui';
+import { Tooltip } from '../studio/Tooltip';
+import { updateStatusLabel } from './update-copy';
+import { useAppUpdate } from './use-app-update';
+import { AppUpdateDialog } from './AppUpdateDialog';
 import './updates.css';
 
 export const AppUpdateNotice = ({ locale }: { locale: Locale }) => {
-  const [status, setStatus] = useState<UpdateStatus | null>(null);
-  const [dismissed, setDismissed] = useState('');
+  const { status, busy, act } = useAppUpdate();
   const [opened, setOpened] = useState(false);
-  useEffect(() => {
-    let active = true;
-    const refresh = async () => {
-      try { const next = await getDesktopApi().getAppUpdateStatus?.(); if (active && next) setStatus(next); } catch { /* Retry on the next poll. */ }
-    };
-    void refresh();
-    const timer = window.setInterval(() => { void refresh(); }, 15000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, []);
-  const identity = `${status?.version}:${status?.state}`;
-  if (!status || (!opened && (!['available', 'downloaded'].includes(status.state) || dismissed === identity))) return null;
-  const close = (): void => { setOpened(false); setDismissed(identity); };
-  return <>
-    {!opened && <aside className="app-update-notice" aria-label={t(locale, '版本更新提示', 'Update available')}>
-      <span>{status.state === 'downloaded' ? t(locale, `版本 ${status.version} 已就绪`, `Version ${status.version} is ready`) : t(locale, `发现新版本 ${status.version}`, `Version ${status.version} is available`)}</span>
-      <Button onClick={() => setOpened(true)}>{t(locale, '查看更新', 'View update')}</Button>
-      <Button variant="ghost" onClick={() => setDismissed(identity)}>{t(locale, '稍后', 'Later')}</Button>
-    </aside>}
-    <Drawer open={opened} title={t(locale, '应用更新', 'Application updates')} onClose={close} locale={locale} footer={<Button onClick={close}>{t(locale, '稍后', 'Later')}</Button>}>
-      <AppUpdateSettings locale={locale} />
-    </Drawer>
-  </>;
+  if (!status || !status.version || !newerVersion(status.version, status.currentVersion)
+    || !['available', 'downloading', 'downloaded', 'installing', 'error', 'checking'].includes(status.state)) return null;
+  const transferring = status.state === 'downloading' && status.downloadStage !== 'verify';
+  const verifying = status.state === 'downloading' && status.downloadStage === 'verify';
+  const progress = status.progress;
+  const ready = status.state === 'downloaded';
+  const label = updateStatusLabel(locale, status);
+  return <div className="app-update-entry">
+    <Tooltip content={label} asChild placement="right">
+      <button type="button" className="app-update-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={opened} onClick={() => setOpened(true)}>
+        <span className={`app-update-trigger__disc${transferring ? ' is-downloading' : ''}`}>
+          {transferring && progress !== undefined ? <span className="app-update-trigger__percent">{progress}%</span> : <Icon name={ready ? 'check' : status.error ? 'circle-alert' : 'download'} size={19} />}
+        </span>
+        {(transferring || verifying) && <span className={`app-update-trigger__ring${progress === undefined || verifying ? ' is-verifying' : ''}`}
+          role="progressbar" aria-label={t(locale, '更新下载进度', 'Update download progress')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}
+          aria-valuetext={verifying ? t(locale, '下载完成，正在验证', 'Download complete, verifying') : progress === undefined ? t(locale, '正在连接', 'Connecting') : `${progress}%`}>
+          <svg viewBox="0 0 40 40" aria-hidden="true"><circle className="app-update-trigger__track" cx="20" cy="20" r="18" /><circle className="app-update-trigger__fill" cx="20" cy="20" r="18" pathLength="100" strokeDasharray={`${progress === undefined || verifying ? 24 : progress} 100`} /></svg>
+        </span>}
+      </button>
+    </Tooltip>
+    {opened && <AppUpdateDialog locale={locale} status={status} busy={busy} onClose={() => setOpened(false)} onDownload={() => { setOpened(false); void act('download', true); }} onInstall={() => { void act('install'); }} />}
+  </div>;
 };

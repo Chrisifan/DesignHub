@@ -7,6 +7,8 @@ export const isPsdExportActive = (job: PsdExportJob): boolean => !['completed', 
 export const psdExportError = (error: unknown, english = false): string => {
   const code = error instanceof Error ? error.message : String(error);
   const messages: Array<[string, string, string]> = [
+    ['AGENT_EXPORT_DIRECTORY_REQUIRED', '请先在设置中选择导出目录。', 'Choose an export folder in Settings first.'],
+    ['AGENT_EXPORT_DIRECTORY_INVALID', '导出目录无法使用，请在设置中重新选择。', 'The export folder is unavailable. Choose it again in Settings.'],
     ['PSD_CANCELLED', '已取消 PSD 导出。', 'PSD export cancelled.'],
     ['PSD_PLAN_INVALID', '无法可靠识别图片图层，请重试。', 'Could not identify the image layers. Try again.'],
     ['PSD_NO_LAYERS', '没有识别出可拆分的元素，未导出单图层文件。', 'No separable elements found; no flattened file was exported.'],

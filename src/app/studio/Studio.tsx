@@ -1,6 +1,7 @@
 import { readDefaultImageCount, saveDefaultImageCount } from './drawing-preferences';
 import type { DrawingImageCount } from '../../features/agent/drawing-count';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { isAgentRun } from '../../features/agent/run-model';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { type Locale } from '../i18n';
 import { LibraryPages } from './LibraryPages';
 import { NewProjectForm } from './NewDesignPage';
@@ -139,6 +140,24 @@ export const Studio = ({
   const [surface, setSurface] = useState<StudioSurface>('projects');
   const [transitionDirection, setTransitionDirection] = useState<'forward' | 'backward'>('forward');
   const [projects, setProjects] = useState<Project[]>(initialProjects);
+  const renameProjectFromRun = useCallback((run: import('../../features/agent/run-model').AgentRun) => {
+    if (!isAgentRun(run) || !run.generatedProjectName || run.messages?.length !== 1 || run.libraryId !== workspace?.libraryId) return;
+    const fallbackName = run.preferences?.automaticProjectName;
+    if (!fallbackName) return;
+    const rename = (project: Project): Project => project.id === run.projectId && project.name === fallbackName
+      ? { ...project, name: run.generatedProjectName!, enName: run.generatedProjectName! }
+      : project;
+    setProjects((current) => {
+      const next = current.map(rename);
+      return next.some((project, index) => project !== current[index]) ? next : current;
+    });
+    setSelected((current) => {
+      if (!current) return current;
+      const next = rename(current);
+      return next === current ? current : next;
+    });
+  }, [workspace?.libraryId]);
+  useEffect(() => getDesktopApi().onAgentRunChanged?.(renameProjectFromRun), [renameProjectFromRun]);
   const projectActivity = useProjectActivity(workspace?.libraryId, projects.map((project) => project.id));
   const [projectsLoadFailed, setProjectsLoadFailed] = useState(false);
   const [projectsReloadKey, setProjectsReloadKey] = useState(0);
@@ -518,7 +537,7 @@ export const Studio = ({
       setTransitionDirection('forward');
       setView('projects');
       setSurface('projects');
-      if (submitConversation) void submitProjectConversation(project, request.message, request.attachments, { defaultImageCount: request.defaultImageCount ?? defaultImageCount });
+      if (submitConversation) void submitProjectConversation(project, request.message, request.attachments, { defaultImageCount: request.defaultImageCount ?? defaultImageCount, automaticProjectName: name });
       else setHomeCreationBusy(false);
       return true;
     } catch {
@@ -644,17 +663,18 @@ export const Studio = ({
       ),
     );
   };
-  const submitProjectConversation = async (project: Project, message: string, attachments: import('../../features/agent/task-service').ConversationImageAttachment[] = [], context: { analysisThreadId?: string; conversationParentTaskId?: string; referencedAssetIds?: string[]; defaultImageCount?: DrawingImageCount } = {}): Promise<import('../../features/tasks/state').TaskRecord | null> => {
+  const submitProjectConversation = async (project: Project, message: string, attachments: import('../../features/agent/task-service').ConversationImageAttachment[] = [], context: { analysisThreadId?: string; conversationParentTaskId?: string; referencedAssetIds?: string[]; defaultImageCount?: DrawingImageCount; automaticProjectName?: string } = {}): Promise<import('../../features/tasks/state').TaskRecord | null> => {
     if (!workspace || workspace.openMode !== 'writable' || !project.libraryId) {
       notify(t(locale, '请先打开可写工作区。', 'Open a writable workspace first.'));
       return null;
     }
+    const { automaticProjectName, ...conversationContext } = context;
     if (getDesktopApi().sendAgentMessage) {
       try {
         const fresh = attachments.length ? await getDesktopApi().importAssets?.({ libraryId: workspace.libraryId, projectId: project.id, items: attachments.map(({ name, mimeType, bytes }) => ({ name, mimeType, data: bytes })) }) : [];
         if (!fresh || fresh.length !== attachments.length || fresh.some((item) => item.status !== 'success')) throw new Error('CONVERSATION_ATTACHMENT_FAILED');
         if (activeWorkspaceRef.current?.libraryId !== workspace.libraryId) return null;
-        const result = await getDesktopApi().sendAgentMessage!({ libraryId: workspace.libraryId, projectId: project.id, message, assetIds: [...new Set([...(context.referencedAssetIds ?? []), ...fresh.flatMap((item) => item.status === 'success' ? [item.asset.id] : [])])], preferences: { imageCount: context.defaultImageCount ?? defaultImageCount, generationRatio: project.generationRatio ?? 'original' } });
+        const result = await getDesktopApi().sendAgentMessage!({ libraryId: workspace.libraryId, projectId: project.id, message, assetIds: [...new Set([...(conversationContext.referencedAssetIds ?? []), ...fresh.flatMap((item) => item.status === 'success' ? [item.asset.id] : [])])], preferences: { imageCount: conversationContext.defaultImageCount ?? defaultImageCount, generationRatio: project.generationRatio ?? 'original', ...(automaticProjectName ? { automaticProjectName } : {}) } });
         if (!result) throw new Error('CONVERSATION_SEND_FAILED');
       } catch (error) { notify(taskSubmissionErrorMessage(locale, error)); }
       finally { setHomeCreationBusy(false); }
@@ -673,7 +693,7 @@ export const Studio = ({
         defaultImageCount,
         generationRatio: project.generationRatio ?? 'original',
         message,
-        ...context,
+        ...conversationContext,
         ...(attachments.length ? { attachments } : {}),
       });
       if (!task) {

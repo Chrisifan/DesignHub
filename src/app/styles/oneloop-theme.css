@@ -1,4 +1,4 @@
-/* OneLoop's neutral palette and component roles, mapped to DesignHub tokens.
+/* OneLoop's neutral palette and component roles, mapped to Formelier tokens.
  * Reference: OneLoop/packages/client-loop/src/styles/index.css. */
 :root {
   --loop-canvas: light-dark(#fff, #151517);
@@ -53,7 +53,7 @@
   --canvas-bg: var(--loop-sidebar); --surface-base: var(--loop-raised); --surface-subdued: var(--loop-sidebar);
   --accent-tint: var(--loop-selected); --border-subtle: var(--loop-border-subtle); --border-strong: var(--loop-control-border);
   --text-primary: var(--loop-text); --text-secondary: var(--loop-secondary); --text-muted: var(--loop-tertiary);
-  --radius-ui: 8px; --radius-conversation: 12px;
+  --radius-ui: 4px; --radius-conversation: 8px;
   --shadow-overlay: 0 18px 56px rgb(15 17 21 / 20%);
   font-family: var(--font-ui);
 }

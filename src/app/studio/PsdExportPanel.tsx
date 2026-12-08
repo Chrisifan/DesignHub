@@ -3,6 +3,7 @@ import { isPsdExportActive, psdExportError, type PsdExportJob } from '../../feat
 import type { Locale } from '../i18n';
 import { psdExportStore } from './psd-export-store';
 import { t } from './ui';
+import { ExportFileLink } from './ExportFileLink';
 import './psd-export.css';
 
 const Progress = ({ job, locale, store }: { job: PsdExportJob; locale: Locale; store: typeof psdExportStore }) => {
@@ -12,7 +13,7 @@ const Progress = ({ job, locale, store }: { job: PsdExportJob; locale: Locale; s
   const [dismissError, setDismissError] = useState(false);
   const busy = isPsdExportActive(job);
   const labels = {
-    choosing: t(locale, '选择 PSD 保存位置', 'Choose where to save the PSD'),
+    choosing: t(locale, '准备 PSD 导出', 'Preparing PSD export'),
     analysis: t(locale, '识别背景、主体和文字', 'Identifying background, subjects and text'),
     layers: t(locale, `正在制作图层：${job.progress.layerName ?? ''}`, `Building layer: ${job.progress.layerName ?? ''}`),
     review: t(locale, '对照原图检查合成结果', 'Comparing the reconstruction with the original'),
@@ -26,7 +27,7 @@ const Progress = ({ job, locale, store }: { job: PsdExportJob; locale: Locale; s
     <div className="psd-export-status" role={job.progress.stage === 'failed' ? 'alert' : 'status'} aria-live="polite">{busy && <span className="psd-export-spinner" aria-hidden="true" />}<span>{busy && cancelling ? t(locale, '正在停止处理…', 'Stopping…') : labels[job.progress.stage]}</span></div>
     {busy && job.progress.stage === 'layers' && <progress aria-label={t(locale, '图层制作进度', 'Layer progress')} max={job.progress.total} value={job.progress.completed} />}
     {busy && <p>{t(locale, '正在后台处理，你可以继续操作画布、对话或切换项目。', 'Processing in the background. Continue editing, chatting or switching projects.')}</p>}
-    {job.result && <><p className="psd-export-path">{job.result.path}</p>{Boolean(job.result.warnings?.length) && <details><summary>{t(locale, '检查与调整提示', 'Review notes')}</summary><ul>{job.result.warnings!.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}</>}
+    {job.result && <><div className="psd-export-path"><ExportFileLink libraryId={job.libraryId} projectId={job.projectId} path={job.result.path} locale={locale} /></div>{Boolean(job.result.warnings?.length) && <details><summary>{t(locale, '检查与调整提示', 'Review notes')}</summary><ul>{job.result.warnings!.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}</>}
     {cancelError && <p role="alert">{t(locale, '未能取消，请重试。', 'Could not cancel. Try again.')}</p>}
     {dismissError && <p role="alert">{t(locale, '未能关闭，请重试。', 'Could not close. Try again.')}</p>}
     <div className="psd-export-actions">{busy ? <button className="ui-button" type="button" disabled={cancelling} onClick={() => {

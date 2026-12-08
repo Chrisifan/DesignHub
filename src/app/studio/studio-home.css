@@ -11,17 +11,8 @@
 
 .studio-home--empty { grid-template-columns: minmax(0, 1fr); }
 .studio-home__brand { position: absolute; top: 20px; left: var(--page-content-padding-inline); display: inline-flex; align-items: center; gap: 10px; color: var(--on-surface); }
-.studio-home__brand picture { display: block; width: 38px; height: 38px; }
-.studio-home__brand-mark { display: block; width: 38px; height: 38px; object-fit: contain; }
-.studio-home__brand-mark--dark { display: none; }
+.studio-home__brand .brand-logo { width: 38px; height: 38px; }
 .studio-home__brand strong { font-size: 18px; letter-spacing: -.03em; }
-
-:root[data-theme='dark'] .studio-home__brand-mark--light { display: none; }
-:root[data-theme='dark'] .studio-home__brand-mark--dark { display: block; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) .studio-home__brand-mark--light { display: none; }
-  :root:not([data-theme='light']) .studio-home__brand-mark--dark { display: block; }
-}
 
 .studio-home-projects {
   border: 1px solid var(--shell-glass-border);

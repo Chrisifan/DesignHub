@@ -81,7 +81,14 @@ export const useDesignConversation = ({ libraryId, projectId, readOnly, notify }
     return () => { disposed = true; clearTimeout(timer); };
   }, [running, refresh]);
   const send = async (message: string, attachments: ConversationDockAttachment[], referenced: string[], preferences: AgentRunPreferences): Promise<boolean> => {
-    if (!available || !libraryId || readOnly || !ready || operation.current || !message.trim()) return false;
+    const traceId = `message-${crypto.randomUUID()}`;
+    const record = (event: import('../../platform/agent-contracts').ClientAgentDiagnostic['event'], reason?: string) => {
+      try { void getDesktopApi().recordAgentDiagnostic?.({ traceId, libraryId, projectId, event, ...(reason ? { reason } : {}) }).catch(() => undefined); } catch { /* Diagnostics cannot block sending. */ }
+    };
+    const blocked = !available || !libraryId ? 'API_UNAVAILABLE' : readOnly ? 'WORKSPACE_READ_ONLY' : !ready ? 'HISTORY_NOT_READY' : operation.current ? 'SEND_IN_PROGRESS' : !message.trim() ? 'MESSAGE_EMPTY' : undefined;
+    if (blocked) { record('client.send.rejected', blocked); return false; }
+    if (!libraryId) return false;
+    record('client.send.started');
     const token = `${scope}:${crypto.randomUUID()}`;
     const submittedGeneration = generation.current;
     operation.current = token; setSending(true);
@@ -90,18 +97,19 @@ export const useDesignConversation = ({ libraryId, projectId, readOnly, notify }
       const fresh = attachments.filter((attachment) => !attachment.assetId);
       if (fresh.length) {
         const imported = await getDesktopApi().importAssets?.({ libraryId, projectId, items: fresh.map(({ name, mimeType, bytes }) => ({ name, mimeType, data: bytes })) });
-        if (!mounted.current || current.current !== scope || generation.current !== submittedGeneration) return false;
+        if (!mounted.current || current.current !== scope || generation.current !== submittedGeneration) { record('client.send.rejected', 'PROJECT_SCOPE_CHANGED'); return false; }
         if (!imported || imported.length !== fresh.length || imported.some((item) => item.status !== 'success')) throw new Error('CONVERSATION_ATTACHMENT_FAILED');
         assetIds = [...new Set([...assetIds, ...imported.flatMap((item) => item.status === 'success' ? [item.asset.id] : [])])];
       }
       const latest = [...runsRef.current].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       const target = latest.find(active) ?? (latest[0]?.state !== 'stopped' ? latest[0] : undefined);
-      const result = await getDesktopApi().sendAgentMessage?.({ libraryId, projectId, message: message.trim(), assetIds, preferences, ...(target ? { runId: target.id } : {}) });
-      if (!mounted.current || current.current !== scope || generation.current !== submittedGeneration) return false;
+      const result = await getDesktopApi().sendAgentMessage?.({ libraryId, projectId, traceId, message: message.trim(), assetIds, preferences, ...(target ? { runId: target.id } : {}) });
+      if (!mounted.current || current.current !== scope || generation.current !== submittedGeneration) { record('client.send.rejected', 'PROJECT_SCOPE_CHANGED'); return false; }
       if (!result || result.libraryId !== libraryId || result.projectId !== projectId) throw new Error('CONVERSATION_SEND_FAILED');
       setRuns((prior) => [...prior.filter((run) => run.id !== result.id), newerRun(prior.find((run) => run.id === result.id), result)]);
+      record('client.send.accepted');
       return true;
-    } catch { if (mounted.current && current.current === scope && generation.current === submittedGeneration) notifyRef.current('消息未发送，请重试。 / Could not send the message. Try again.'); return false; }
+    } catch (error) { record('client.send.failed', error instanceof Error && /^[A-Z][A-Z0-9_]{2,100}$/u.test(error.message) ? error.message : 'SEND_FAILED'); if (mounted.current && current.current === scope && generation.current === submittedGeneration) notifyRef.current('消息未发送，请重试。 / Could not send the message. Try again.'); return false; }
     finally { if (operation.current === token) { operation.current = undefined; if (mounted.current && current.current === scope && generation.current === submittedGeneration) setSending(false); } }
   };
   const stop = async () => {

@@ -10,10 +10,10 @@ export const buildUpdateRelease = async ({ root, config, version, notes = '', en
   if (issues.length) throw new Error(issues.join('\n'));
   if (config.platform === 'darwin') await verifyIdentity(config.macIdentity);
   const output = join(root, 'out', 'updates');
-  const installers = join(root, 'out', 'update-installers', config.channel, config.platform, config.arch, version);
-  const destination = join(output, config.channel, config.platform, config.arch, 'releases', version);
+  const installers = join(root, 'out', 'update-installers', config.platform, config.arch, version);
+  const destination = join(output, config.platform, config.arch, 'releases', version);
   for (const path of [installers, destination]) if (await stat(path).then(() => true).catch(() => false)) throw new Error(`版本 ${version} 已存在，请提高版本号；已有安装包不会覆盖。`);
-  const appName = config.channel === 'test' ? 'DesignHubTest' : 'DesignHub';
+  const appName = 'Formelier';
   const buildEnv = { ...buildEnvironment(config, version, env), DESIGNHUB_RELEASE_NOTES: notes };
   await runBuild(buildEnv, config);
   const makeRoot = join(root, 'out', 'make');
@@ -35,7 +35,7 @@ export const buildUpdateRelease = async ({ root, config, version, notes = '', en
   } finally { await rm(stage, { recursive: true, force: true }); }
   await mkdir(join(root, '.designhub-updates'), { recursive: true });
   await writeFile(join(root, '.designhub-updates/last-build.json'), JSON.stringify({ version, channel: config.channel, installers, release }, null, 2));
-  return { version, installers, release, feed: `${config.baseUrl}${config.channel}/${config.platform}/${config.arch}/latest.json` };
+  return { version, installers, release, feed: `${config.baseUrl}${config.platform}/${config.arch}/latest.json` };
 };
 
 export const nextPatchVersion = (version) => {
@@ -47,7 +47,7 @@ export const nextPatchVersion = (version) => {
 };
 
 export const suggestedVersion = async (root, config) => {
-  const latest = join(root, 'out/updates', config.channel, config.platform, config.arch, 'latest.json');
+  const latest = join(root, 'out/updates', config.platform, config.arch, 'latest.json');
   try { return nextPatchVersion(JSON.parse(await readFile(latest, 'utf8')).version); }
   catch {
     const value = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;

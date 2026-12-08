@@ -3,7 +3,7 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-export const verifyUpdateSignatures = async ({ platform, arch, packagePath, setupPath, channel = 'stable', appName = 'DesignHub', macIdentity }) => {
+export const verifyUpdateSignatures = async ({ platform, arch, packagePath, setupPath, channel = 'stable', appName = 'Formelier', macIdentity }) => {
   if (!['test', 'stable'].includes(channel)) throw new Error('INVALID_UPDATE_CHANNEL');
   if (platform !== process.platform) throw new Error('SIGNATURE_VERIFICATION_REQUIRES_NATIVE_HOST');
   if (channel === 'test' && platform === 'win32') return;
@@ -36,7 +36,7 @@ export const verifyUpdateSignatures = async ({ platform, arch, packagePath, setu
         $ErrorActionPreference = 'Stop'
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [System.IO.Compression.ZipFile]::ExtractToDirectory($env:DESIGNHUB_VERIFY_PACKAGE, $env:DESIGNHUB_VERIFY_DIRECTORY)
-        $apps = @(Get-ChildItem -LiteralPath $env:DESIGNHUB_VERIFY_DIRECTORY -Recurse -Filter DesignHub.exe)
+        $apps = @(Get-ChildItem -LiteralPath $env:DESIGNHUB_VERIFY_DIRECTORY -Recurse -Filter Formelier.exe)
         if ($apps.Count -ne 1) { throw 'EXPECTED_ONE_APPLICATION' }
         foreach ($file in @($apps[0].FullName, $env:DESIGNHUB_VERIFY_SETUP)) {
           $signature = Get-AuthenticodeSignature -LiteralPath $file
@@ -47,7 +47,7 @@ export const verifyUpdateSignatures = async ({ platform, arch, packagePath, setu
         for (const entry of await readdir(root, { withFileTypes: true })) {
           const path = join(root, entry.name);
           if (entry.isDirectory()) { const found = await findApplication(path); if (found) return found; }
-          else if (entry.name === 'DesignHub.exe') return path;
+          else if (entry.name === 'Formelier.exe') return path;
         }
       };
       const application = await findApplication(directory);

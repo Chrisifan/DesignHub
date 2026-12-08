@@ -338,7 +338,7 @@ export const ProviderSettings = ({
           </div>
           <span className="provider-profile-capabilities">{isImage ? t(locale, '图片生成、图片编辑', 'Image generation and editing') : t(locale, '对话、视觉分析', 'Conversation and vision analysis')}</span>
         </div>
-        <Field label={isImage ? t(locale, '图片服务地址', 'Image base URL') : t(locale, '对话服务地址', 'Conversation base URL')} hint={t(locale, '仅支持 HTTPS，或本机 HTTP 服务。', 'HTTPS is required except for a local HTTP service.')}>
+        <Field label={isImage ? t(locale, '图片服务地址', 'Image base URL') : t(locale, '对话服务地址', 'Conversation base URL')} helpLabel={t(locale, '服务地址说明', 'About the service URL')} help={t(locale, '仅支持 HTTPS，或本机 HTTP 服务。', 'HTTPS is required except for a local HTTP service.')}>
           <input id={isImage ? 'provider-image-base-url' : undefined} aria-label={isImage ? t(locale, '图片服务地址', 'Image base URL') : t(locale, '对话服务地址', 'Conversation base URL')} type="url" autoComplete="off" placeholder="https://api.example.com/v1" value={profileDraft.baseUrl} onChange={(event) => setConfigDraft((current) => ({ ...current, [profile]: { ...current[profile], baseUrl: event.target.value } }))} />
         </Field>
         {isImage && locale === 'zh-CN' && <label className="sr-only" aria-hidden="true" htmlFor="provider-image-base-url">Image base URL</label>}
@@ -367,7 +367,7 @@ export const ProviderSettings = ({
           <Field label={<span className="provider-key-label">
             {t(locale, 'API 密钥', 'API key')}
             <Badge tone={configured[profile] ? 'success' : ''}>{configured[profile] ? t(locale, '密钥已保存', 'Key saved') : t(locale, '未保存密钥', 'No key saved')}</Badge>
-          </span>} hint={t(locale, '输入后仅发送到桌面主进程并立即清空。', 'Sent to the desktop host and cleared immediately after saving.')}>
+          </span>} helpLabel={t(locale, 'API 密钥说明', 'About the API key')} help={t(locale, '输入后仅发送到桌面主进程并立即清空。', 'Sent to the desktop host and cleared immediately after saving.')}>
             <div className="provider-key-row">
               <input
                 aria-label={`${profileTitle(locale, profile)} ${t(locale, 'API 密钥', 'API key')}`}

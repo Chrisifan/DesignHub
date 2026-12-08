@@ -11,6 +11,9 @@ it('shows available release notes and downloads only after the user asks', async
   expect(screen.getByText('<script>plain text</script>')).toBeVisible();
   expect(download).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '下载更新' }));
+  expect(screen.getByRole('dialog')).toBeVisible();
+  expect(download).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '下载并更新' }));
   await waitFor(() => expect(screen.getByRole('button', { name: '正在下载…' })).toBeDisabled());
 });
 it('keeps a downloaded release visible when restart is blocked by work', async () => {

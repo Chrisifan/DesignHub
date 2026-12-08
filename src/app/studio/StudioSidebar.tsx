@@ -1,3 +1,5 @@
+import { AppUpdateNotice } from '../updates/AppUpdateNotice';
+import { BrandLogo } from '../shell/BrandLogo';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Locale } from '../i18n';
 import type { Project, View } from './types';
@@ -67,7 +69,7 @@ export const StudioSidebar = ({ activities = {}, locale, projects, selected, vie
     <nav className="studio-sidebar" aria-label={t(locale, '项目导航', 'Project navigation')} data-collapsed={collapsed}>
       {mac && <div className="studio-sidebar__titlebar">{collapsed && history}{toggle}</div>}
       <div className="studio-sidebar__head">
-        <button className="studio-sidebar__brand" type="button" aria-label={t(locale, '返回首页', 'Home')} onClick={onHome}><img src="./designhub-logo-light.png" alt="" /><span>Design Hub</span></button>
+        <button className="studio-sidebar__brand" type="button" aria-label={t(locale, '返回首页', 'Home')} onClick={onHome}><BrandLogo alt="" /><span>Formelier</span></button>
         {!mac && !collapsed && <>{history}{toggle}</>}
       </div>
       {!mac && collapsed && <div className="studio-sidebar__titlebar studio-sidebar__titlebar--floating">{history}</div>}
@@ -95,7 +97,7 @@ export const StudioSidebar = ({ activities = {}, locale, projects, selected, vie
         {selected && collapsed && <button type="button" className="studio-sidebar__project-new" aria-label={t(locale, '新建空白项目', 'New blank project')} title={t(locale, '新建空白项目', 'New blank project')} disabled={readOnly} onClick={onNewProject}><Icon name="plus" size={16} /></button>}
       </section>
       <div className="studio-sidebar__spacer" />
-      <div className="studio-sidebar__footer">{selected && collapsed && searchButton}{accountMenu}</div>
+      <div className="studio-sidebar__footer">{selected && collapsed && searchButton}<AppUpdateNotice locale={locale} />{accountMenu}</div>
       {!collapsed && <div className="workspace-resizer studio-sidebar__resizer" role="separator" tabIndex={0} aria-label={t(locale, '调整侧栏宽度', 'Resize sidebar')} aria-orientation="vertical" aria-valuemin={200} aria-valuemax={360} aria-valuenow={width} {...resize} />}
     </nav>
     {searchOpen && <Modal title={t(locale, '搜索', 'Search')} locale={locale} initialFocusSelector="input[type='search']" onClose={() => setSearchOpen(false)}>

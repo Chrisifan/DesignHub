@@ -16,14 +16,15 @@ export const startUpdateServer = async ({ root, port = 18765, prefix = '/', host
       try { path = decodeURIComponent(encodedPath); } catch { respond(404); return; }
       if (!path.startsWith(prefix) || path.includes('\\') || path.includes('\0') || path.split('/').some((part) => part.startsWith('.'))) { respond(404); return; }
       const relative = path.slice(prefix.length);
-      const allowed = /^(stable|test)\/(darwin\/(arm64|x64)|win32\/x64)\/(latest\.json|releases\/\d+\.\d+\.\d+\/[^/]+)$/u.test(relative);
-      if (!allowed || !['.json', '.zip', '.nupkg', '.exe'].includes(extname(relative)) && !relative.endsWith('/RELEASES') && !relative.endsWith('/SHA256SUMS')) { respond(404); return; }
+      const isIcon = relative === 'formelier.ico';
+      const allowed = /^(darwin\/(arm64|x64)|win32\/x64)\/(latest\.json|releases\/\d+\.\d+\.\d+\/[^/]+)$/u.test(relative);
+      if (!isIcon && (!allowed || !['.json', '.zip', '.nupkg', '.exe'].includes(extname(relative)) && !relative.endsWith('/RELEASES') && !relative.endsWith('/SHA256SUMS'))) { respond(404); return; }
       const file = await realpath(resolve(directory, relative)).catch(() => null);
       if (!file || !file.startsWith(`${directory}${sep}`)) { respond(404); return; }
       const info = await stat(file);
       if (!info.isFile()) { respond(404); return; }
-      const type = relative.endsWith('.json') ? 'application/json' : relative.endsWith('/RELEASES') || relative.endsWith('/SHA256SUMS') ? 'text/plain' : 'application/octet-stream';
-      response.writeHead(200, { 'Content-Type': type, 'Content-Length': info.size, 'Cache-Control': relative.endsWith('/latest.json') ? 'no-store' : 'public, max-age=31536000, immutable' });
+      const type = isIcon ? 'image/x-icon' : relative.endsWith('.json') ? 'application/json' : relative.endsWith('/RELEASES') || relative.endsWith('/SHA256SUMS') ? 'text/plain' : 'application/octet-stream';
+      response.writeHead(200, { 'Content-Type': type, 'Content-Length': info.size, 'Cache-Control': isIcon || relative.endsWith('/latest.json') ? 'no-store' : 'public, max-age=31536000, immutable' });
       if (request.method === 'HEAD') response.end();
       else await pipeline(createReadStream(file), response);
     })().catch(() => { if (!response.headersSent) respond(500); else response.destroy(); });

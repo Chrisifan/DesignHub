@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import type { ConversationImageAttachment } from '../../features/agent/task-service';
 import type { Locale } from '../i18n';
 import { HomeConversationComposer } from './HomeConversationComposer';
+import { BrandLogo } from '../shell/BrandLogo';
 import { HomeDesignerRail } from './HomeDesignerRail';
 import { Drawer } from './Drawer';
 import { PersonaInspector } from './PersonaInspector';
@@ -65,16 +66,13 @@ export const StudioHome = ({
 
   return (
     <main className={`studio-home studio-view-enter studio-view-enter-${transitionDirection}`}>
-      <div className="studio-home__brand" aria-label="Design Hub">
-        <picture>
-          <img className="studio-home__brand-mark studio-home__brand-mark--light" src="./designhub-logo-light.png" alt="Design Hub" />
-          <img className="studio-home__brand-mark studio-home__brand-mark--dark" src="./designhub-logo-dark.png" alt="" aria-hidden="true" />
-        </picture>
-        <strong>Design Hub</strong>
+      <div className="studio-home__brand" aria-label="Formelier">
+        <BrandLogo className="studio-home__brand-mark" />
+        <strong>Formelier</strong>
       </div>
       <section className="studio-home-create" aria-label={t(locale, '创建项目', 'Create project')}>
         <header className="studio-home-create__hero">
-          <h1>{t(locale, '欢迎使用 Design Hub', 'Welcome to Design Hub')}</h1>
+          <h1>{t(locale, '欢迎使用 Formelier', 'Welcome to Formelier')}</h1>
         </header>
         <HomeConversationComposer
           defaultImageCount={defaultImageCount}

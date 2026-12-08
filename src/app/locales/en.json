@@ -1,5 +1,5 @@
 {
-  "appName": "Design Hub",
+  "appName": "Formelier",
   "taskRepairTitle": "Check and repair",
   "taskRepairDescription": "Check this project library for abnormal task states that may block later submissions, including long-running or inconsistent tasks.",
   "taskRepairPolicy": "Correct abnormal task states or delete abnormal records to release local blockers. No model requests are resubmitted. Deletion preserves projects and generated results; remote requests may still be processing.",
@@ -48,10 +48,8 @@
   ,"textAlign": "Align"
   ,"textApply": "Apply"
   ,"textFontMissing": "Preview substitution"
-  ,"splashSlogan": "Enter your workspace offline without signing in."
   ,"splashProgressLabel": "Checking startup environment…"
   ,"splashReadyLabel": "Startup checks complete"
-  ,"splashChecksLabel": "Startup checks"
   ,"splashCheckProfile": "Read local configuration"
   ,"splashCheckLibrary": "Check project library"
   ,"splashCheckConversation": "Test conversation model"

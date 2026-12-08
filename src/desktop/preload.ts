@@ -1,6 +1,7 @@
 import { environmentHealthChannel } from './ipc/environment-health';
 import { contextBridge, ipcRenderer } from 'electron';
 import { designAgentChannels } from './ipc/design-agent-channels';
+import { exportPreferenceChannels } from './ipc/register-export-preferences';
 import { providerStatusLoadChannel, providerStatusSaveChannel } from './ipc/providers';
 
 import type { DesktopApi } from '../platform/contracts';
@@ -31,6 +32,7 @@ const api: DesktopApi = {
     const unsubscribe = () => { ipcRenderer.removeListener(designAgentChannels.changed, receive); };
     return unsubscribe;
   },
+  recordAgentDiagnostic: (input) => ipcRenderer.invoke(designAgentChannels.diagnostic, input),
   listAgentRuns: (input) => ipcRenderer.invoke(designAgentChannels.list, input),
   submitAgentRun: (input) => ipcRenderer.invoke(designAgentChannels.submit, input),
   sendAgentMessage: (input) => ipcRenderer.invoke(designAgentChannels.message, input),
@@ -42,9 +44,12 @@ const api: DesktopApi = {
   loadAgentSettings: () => ipcRenderer.invoke(designAgentChannels.settingsLoad),
   saveAgentSettings: (input) => ipcRenderer.invoke(designAgentChannels.settingsSave, input),
   chooseAgentExportDirectory: (input) => ipcRenderer.invoke(designAgentChannels.chooseExport, input),
+  loadExportDirectory: () => ipcRenderer.invoke(exportPreferenceChannels.load),
+  chooseExportDirectory: () => ipcRenderer.invoke(exportPreferenceChannels.choose),
+  openExportedFile: (input) => ipcRenderer.invoke(exportPreferenceChannels.open, input),
   getAppUpdateStatus: () => ipcRenderer.invoke('app-update:status'),
   checkAppUpdate: () => ipcRenderer.invoke('app-update:check'),
-  downloadAppUpdate: () => ipcRenderer.invoke('app-update:download'),
+  downloadAppUpdate: (installAfterDownload) => ipcRenderer.invoke('app-update:download', installAfterDownload === true),
   installAppUpdate: () => ipcRenderer.invoke('app-update:install'),
   onPrepareAppUpdate: (prepare, release) => {
     const listener = (_event: unknown, token: string) => {

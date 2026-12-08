@@ -11,13 +11,13 @@
 
 助手菜单有首次配置、环境检查、构建、启动本机更新服务、打开安装包目录、Mac 签名指引。一次选择执行一个操作，结束后重新打开助手执行下一项。配置保存在 `.designhub-updates/config.json`，不提交 Git，不保存账号密码。
 
-## 推荐：先验证本机测试通道
+## 推荐：先验证本机构建
 
 1. 选择“首次配置”，通道选 **1 本机测试**，地址保留 `http://127.0.0.1:18765/`。Mac 原生架构通常直接接受默认值；Windows 选择 x64。
 2. Mac 填写钥匙串中的代码签名身份；没有时运行下面的签名指引。Windows 测试通道不需要签名证书。
 3. 选择“环境检查”，按提示补齐依赖或签名。
-4. 选择“构建”，首次默认版本取源码版本，例如 `0.1.0`。完成后保存的安装包在 `out/update-installers/test/<平台>/<架构>/0.1.0/`。
-5. **安装旧版**：Mac 解压 ZIP，将 `DesignHubTest.app` 放进 `/Applications` 后运行；Windows 双击 `DesignHubTest-0.1.0 Setup.exe`，不要用便携 ZIP。
+4. 选择“构建”，首次默认版本取源码版本，例如 `0.1.0`。完成后保存的安装包在 `out/update-installers/<平台>/<架构>/0.1.0/`。
+5. **安装旧版**：Mac 解压 ZIP，将 `Formelier.app` 放进 `/Applications` 后运行；Windows 双击 `Formelier-0.1.0 Setup.exe`，不要用便携 ZIP。
 6. 打开测试版，使用一个新的测试项目库，导入图片并保存画布位置。
 7. 再选择“构建”，自动建议 `0.1.1`。保留旧版安装，不要手动安装新生成的安装包。
 8. 再开一个终端或助手窗口，选择“启动本机更新服务”，保持窗口运行。
@@ -56,50 +56,51 @@ pnpm updates:signing
 
 ## 指定 HTTP 服务器的升级实验
 
-当前测试通道允许 `http://118.25.196.78/designhub/`。完整的 0.1.6 → 0.1.7 服务端部署、Windows 操作和排查步骤见 [HTTP 升级实验](HTTP-UPGRADE-EXPERIMENT.md)。旧的 0.1.3 包仍指向 localhost，必须先手动安装新地址的 0.1.6。HTTP 和未签名包仅用于测试，正式分发继续使用 HTTPS 和签名。
+当前测试通道允许 `http://118.25.196.78/designhub/`。完整的服务端部署、Windows 操作和排查步骤见 [HTTP 升级实验](HTTP-UPGRADE-EXPERIMENT.md)。此前已发出的 DesignHubTest 包仍使用旧地址和身份，需要手动安装一次新的 Formelier；不能靠更改服务器目录直接切换。HTTP 和未签名包仅用于测试，正式分发继续使用 HTTPS 和签名。
 
 ## GitHub Actions 生成 Windows 测试安装包
 
-将代码和 `.github/workflows/windows-test-build.yml` 提交并推送到 GitHub。推送 `codex/windows-installer-*` 分支会同时构建 0.1.6 和 0.1.7。手动入口只构建指定版本，且需要该文件存在于默认分支。在仓库 **Actions → Windows test installer → Run workflow** 中填写：
+将代码和 `.github/workflows/windows-test-build.yml` 提交并推送到 GitHub。推送 `codex/windows-installer-*` 分支会同时构建 0.1.8 和 0.1.9。手动入口只构建指定版本，且需要该文件存在于默认分支。在仓库 **Actions → Windows installer → Run workflow** 中填写：
 
 - `version`：第一次 `0.1.0`，第二次 `0.1.1`。
 - `update_base_url`：本机验证保留 `http://127.0.0.1:18765/`；当前默认使用 `http://118.25.196.78/designhub/` 实验服务器；也可填写直接返回文件的 HTTPS 根地址。两次构建必须一致。
 
-无需 GitHub Secrets、签名证书或 `release` Environment。该工作流只生成独立的 DesignHubTest 测试版，不能替代正式签名发布。
+无需 GitHub Secrets、签名证书或 `release` Environment。该工作流生成名为 Formelier 的内部验证包，不能替代正式签名发布。
 
-构建完成后，在该次运行的 **Artifacts** 下载 `DesignHubTest-windows-x64-<版本>` 并解压，目录内包含：
+构建完成后，在该次运行的 **Artifacts** 下载 `Formelier-windows-x64-<版本>` 并解压，目录内包含：
 
 ```text
-test/win32/x64/latest.json
-test/win32/x64/releases/<版本>/DesignHubTest-<版本> Setup.exe
-test/win32/x64/releases/<版本>/designhub_test-<版本>-full.nupkg
-test/win32/x64/releases/<版本>/RELEASES
-test/win32/x64/releases/<版本>/SHA256SUMS
+formelier.ico
+win32/x64/latest.json
+win32/x64/releases/<版本>/Formelier-<版本> Setup.exe
+win32/x64/releases/<版本>/formelier-<版本>-full.nupkg
+win32/x64/releases/<版本>/RELEASES
+win32/x64/releases/<版本>/SHA256SUMS
 ```
 
-先用 `0.1.0` 的 Setup 安装；再下载 `0.1.1` 的 Artifact，将里面的 `test/` 合并到 Windows 仓库的 `out/updates/` 下。在同一 Windows 电脑运行 `pnpm updates:setup`（测试通道、相同地址、x64），再运行 `pnpm updates:serve`。保持服务开启，回到已安装的 `0.1.0` 检查并安装更新。仅下载 GitHub Artifact 不会自动提供更新服务；loopback 地址指向运行应用的 Windows 电脑，不是 GitHub runner 或你的 Mac。
+先用 `0.1.0` 的 Setup 安装；再下载 `0.1.1` 的 Artifact，将里面的 `win32/` 和 `formelier.ico` 合并到 Windows 仓库的 `out/updates/` 下。在同一 Windows 电脑运行 `pnpm updates:setup`（测试通道、相同地址、x64），再运行 `pnpm updates:serve`。保持服务开启，回到已安装的 `0.1.0` 检查并安装更新。仅下载 GitHub Artifact 不会自动提供更新服务；loopback 地址指向运行应用的 Windows 电脑，不是 GitHub runner 或你的 Mac。
 
 若选择服务器地址，则先上传版本目录，再更新清单，不需要本机运行服务。Artifact 只是下载文件，工作流不会发布 GitHub Release 或上传自有服务器。正式签名三平台发布继续使用 `release-check`。
 
-## 通道隔离
+## 构建模式与应用身份
 
 | 项目 | 本机测试 test | 正式 stable |
 | --- | --- | --- |
-| 应用/可执行文件 | DesignHubTest | DesignHub |
-| Mac Bundle ID | com.chrisifan.designhub.test | com.chrisifan.designhub |
-| Windows Squirrel 包 | designhub_test | designhub |
-| 清单路径 | test/<平台>/<架构>/latest.json | stable/<平台>/<架构>/latest.json |
+| 应用/可执行文件 | Formelier | Formelier |
+| Mac Bundle ID | com.chrisifan.designhub | com.chrisifan.designhub |
+| Windows Squirrel 包 | formelier | formelier |
+| 清单路径 | <平台>/<架构>/latest.json | <平台>/<架构>/latest.json |
 | HTTP | 允许 localhost、127.0.0.1、::1，以及指定实验 IP 118.25.196.78 | 禁止，只接受 HTTPS |
 | Mac 验证 | 指定证书签名、架构 | Developer ID 团队签名、Gatekeeper、公证流程 |
 | Windows 签名 | 允许未签名，仅内部验证 | 必须通过正式签名校验 |
 
-测试应用有独立应用身份及默认用户数据位置，但用户仍能手动选中真实项目库。请使用专门的测试库。测试版设置页显示本机测试通道。测试编译模式不会继承 Apple 公证账号或 Windows 正式签名文件配置。
+两种构建模式使用同一个应用身份和发布路径；不要同时发布到同一根地址，也不要同时安装验证包和正式包。需要隔离时，配置不同更新根地址，并使用专门的测试项目库。为保留历史数据，内部验证构建仍沿用旧测试版的用户配置目录；正式构建沿用原 designhub 配置目录。测试版设置页显示本机测试通道。测试编译模式不会继承 Apple 公证账号或 Windows 正式签名文件配置。
 
 ## 改成服务器分发
 
-配置时可以为任一通道填写真实 HTTPS 地址，例如 `https://download.example.com/designhub/`。构建后将 `out/updates/` 中对应通道的文件上传到该路径。Mac 和 Windows 使用相同根地址，并分别在原生平台构建；合并两端目录时保留各自的平台子目录。
+配置时可以为任一通道填写真实 HTTPS 地址，例如 `https://download.example.com/designhub/`。构建后将 `out/updates/` 中的平台目录及 `formelier.ico` 上传到该路径。Mac 和 Windows 使用相同根地址，并分别在原生平台构建；合并两端目录时保留各自的平台子目录。
 
-先上传 `releases/<版本>/` 的所有文件并核对 `SHA256SUMS`，最后原子替换 `latest.json`。助手不会上传。`updates:serve` 只启动本机 HTTP 文件服务；它不会自动把 HTTPS 域名转发到本机。
+先上传 `formelier.ico`（Windows 安装列表图标）和 `<平台>/<架构>/releases/<版本>/` 的所有文件并核对 `SHA256SUMS`，最后原子替换 `latest.json`。助手不会上传。`updates:serve` 只启动本机 HTTP 文件服务；它不会自动把 HTTPS 域名转发到本机。
 
 正式通道需要签名环境变量，详见 [正式发布配置](ONLINE-UPDATES.md)。选择“2 正式发布”后仍可用同一个构建命令；缺少凭据时会在构建前提示。凭据仅通过环境变量提供，不写入助手配置。
 

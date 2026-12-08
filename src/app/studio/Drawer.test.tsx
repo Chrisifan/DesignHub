@@ -112,6 +112,19 @@ it('focuses the requested field when the drawer opens', () => {
   expect(screen.getByRole('textbox', { name: '项目名称' })).toHaveFocus();
 });
 
+it('keeps editing focus across parent updates and uses the latest close callback', () => {
+  const previousClose = vi.fn();
+  const nextClose = vi.fn();
+  const { rerender } = render(<Drawer open title="连接配置" onClose={previousClose}><input aria-label="模型" defaultValue="existing-model" /></Drawer>);
+  const input = screen.getByRole('textbox', { name: '模型' });
+  input.focus();
+  rerender(<Drawer open title="连接配置" onClose={nextClose}><input aria-label="模型" defaultValue="existing-model" /></Drawer>);
+  expect(input).toHaveFocus();
+  fireEvent.keyDown(input, { key: 'Escape' });
+  expect(nextClose).toHaveBeenCalledOnce();
+  expect(previousClose).not.toHaveBeenCalled();
+});
+
 it('restores focus after a closed drawer opens inside a portal host', () => {
   const Harness = () => {
     const [open, setOpen] = useState(false);

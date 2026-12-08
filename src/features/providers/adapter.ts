@@ -1,3 +1,4 @@
+import { diagnosticError, type TraceContext } from '../agent/diagnostics';
 import { defaultProviderToolCapabilities, normalizeProviderToolCapabilities, providerCapabilities, validateProviderToolCapability, type ImageTransport, type ProviderCapability, type ProviderModelConfig, type ProviderToolCapability } from './config';
 import type { ImageTool, ToolParams } from '../image-tools/target';
 
@@ -46,12 +47,13 @@ export type ImageResponseLog = {
   outputTypes?: string[];
 };
 
-export type ProviderRequestLog = {
+export type ProviderRequestLog = TraceContext & {
   requestId: string;
   path: string;
   capability: 'conversation' | 'vision-analysis' | 'image-generation' | 'image-editing';
   model?: string;
-  outcome: 'success' | 'http_error' | 'network_error' | 'invalid_response' | 'cancelled';
+  endpointHost?: string;
+  outcome: 'started' | 'response_received' | 'success' | 'http_error' | 'network_error' | 'invalid_response' | 'cancelled';
   durationMs: number;
   status?: number;
   retryAfterSeconds?: number;
@@ -62,6 +64,10 @@ export type ProviderRequestLog = {
   contentLength?: number;
   imageCount?: number;
   responseHeaders?: Record<string, string>;
+  stream?: boolean;
+  error?: ReturnType<typeof diagnosticError>;
+  firstResponseMs?: number;
+  eventCount?: number;
 };
 
 export type ProviderAdapterErrorKind = 'http' | 'rate_limited' | 'invalid_response' | 'cancelled' | 'capability';
@@ -70,6 +76,7 @@ export type ProviderAdapterError = Error & {
   status?: number;
   retryAfterSeconds?: number;
   providerCode?: string;
+  requestId?: string;
 };
 
 export type MainOnlyAdapterOptions = {
@@ -82,6 +89,7 @@ export type MainOnlyAdapterOptions = {
   toolCapabilities?: readonly ProviderToolCapability[];
   onImageResponse?: (record: ImageResponseLog) => void | Promise<void>;
   onProviderRequest?: (record: ProviderRequestLog) => void | Promise<void>;
+  getDiagnosticContext?: () => TraceContext;
 };
 
 export type OpenAICompatibleAdapter = {
@@ -221,7 +229,7 @@ const networkError = (cause: unknown, redact: (value: string) => string): Provid
     return toError(`PROVIDER_TLS_ERROR: ${description}${code ? ` (${code})` : ''}`, 'http', { providerCode: code });
   }
   const message = cause instanceof Error ? redact(cause.message) : 'Provider network request failed.';
-  return toError(message || 'Provider network request failed.', 'http');
+  return toError(message || 'Provider network request failed.', 'http', { ...(code && /^[A-Z0-9_]{1,100}$/u.test(code) ? { providerCode: code } : {}) });
 };
 
 const blobBytes = async (blob: Blob): Promise<ArrayBuffer> => {
@@ -347,7 +355,7 @@ const chatStreamEvent = (payload: unknown, redact: (value: string) => string): C
   return { text, finishReason: typeof choice.finish_reason === 'string' ? choice.finish_reason : null, ...(usage ? { usage } : {}) };
 };
 
-const sseIterable = (response: Response, signal: AbortSignal | undefined, redact: (value: string) => string, request: ChatRequest): AsyncIterable<ChatStreamEvent> => {
+const sseIterable = (response: Response, signal: AbortSignal | undefined, redact: (value: string) => string, request: ChatRequest, onPayload?: (payload: unknown) => void): AsyncIterable<ChatStreamEvent> => {
   const reader = response.body?.getReader();
   if (!reader) throw toError('Provider returned no stream body.', 'invalid_response', { status: response.status });
   let buffer = '';
@@ -358,6 +366,7 @@ const sseIterable = (response: Response, signal: AbortSignal | undefined, redact
   let structuredText = '';
   let protocolFinished = false;
   const parsePayload = (payload: unknown): ChatStreamEvent | undefined => {
+    onPayload?.(payload);
     const event = chatStreamEvent(payload, redact);
     if (!request.toolMode || !protocolRecord(payload)) return event;
     const choice = Array.isArray(payload.choices) && protocolRecord(payload.choices[0]) ? payload.choices[0] : {};
@@ -470,7 +479,7 @@ const sseIterable = (response: Response, signal: AbortSignal | undefined, redact
     return { done: true, value: undefined } as IteratorResult<ChatStreamEvent>;
   };
 
-  return { [Symbol.asyncIterator]: (): AsyncIterator<ChatStreamEvent> => ({ next }) };
+  return { [Symbol.asyncIterator]: (): AsyncIterator<ChatStreamEvent> => ({ next, return: async () => { done = true; await reader.cancel().catch(() => undefined); return { done: true, value: undefined }; } }) };
 };
 
 export const createLocalCancellation = (): LocalCancellation => {
@@ -491,7 +500,11 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
   const fetcher = options.fetch ?? options.fetchImpl ?? ((input: string, init?: RequestInit): Promise<Response> => globalThis.fetch(input, init));
   const redact = (value: string): string => apiKey ? value.replaceAll(apiKey, '[redacted]') : value;
   const logProviderRequest = async (record: ProviderRequestLog): Promise<void> => {
-    try { await options.onProviderRequest?.(record); } catch { /* Diagnostics must not affect provider requests. */ }
+    try {
+      let endpointHost: string | undefined;
+      try { endpointHost = new URL(baseUrl).host; } catch { /* Invalid endpoints fail at the request boundary. */ }
+      await options.onProviderRequest?.({ ...record, ...(endpointHost ? { endpointHost } : {}) });
+    } catch { /* Diagnostics must not affect provider requests. */ }
   };
   const requestHeaders = (response: Response): Record<string, string> => {
     const names = ['cf-ray', 'content-type', 'retry-after', 'server-timing', 'traceparent', 'via', 'x-correlation-id', 'x-request-id'];
@@ -507,11 +520,13 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     logImageResponse = false,
     requestContext?: { capability: ProviderRequestLog['capability']; model?: string },
   ): Promise<Record<string, unknown>> => {
+    const traceContext = options.getDiagnosticContext?.() ?? {};
     const requestId = globalThis.crypto.randomUUID();
     const startedAt = Date.now();
     const logRequest = (details: Omit<ProviderRequestLog, 'requestId' | 'path' | 'capability' | 'model' | 'durationMs'>): Promise<void> => {
       if (!requestContext) return Promise.resolve();
       return logProviderRequest({
+        ...traceContext,
         requestId,
         path,
         ...requestContext,
@@ -519,6 +534,7 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
         ...details,
       });
     };
+    await logRequest({ outcome: 'started' });
     let response: Response;
     try {
       response = await fetcher(`${baseUrl}${path}`, {
@@ -534,13 +550,16 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     } catch (cause) {
       const cancelled = signal?.aborted || (cause instanceof DOMException && cause.name === 'AbortError');
       const error = cancelled ? toError('Provider request cancelled locally.', 'cancelled') : networkError(cause, redact);
-      await logRequest({ outcome: cancelled ? 'cancelled' : 'network_error', ...(error.providerCode ? { providerCode: error.providerCode } : {}) });
+      error.requestId = requestId;
+      await logRequest({ outcome: cancelled ? 'cancelled' : 'network_error', error: diagnosticError(error), ...(error.providerCode ? { providerCode: error.providerCode } : {}) });
       throw error;
     }
+    await logRequest({ outcome: 'response_received', status: response.status, responseHeaders: requestHeaders(response) });
     if (!response.ok) {
       const error = await createHttpError(response, redact);
+      error.requestId = requestId;
       await logRequest({
-        outcome: 'http_error',
+        outcome: 'http_error', error: diagnosticError(error),
         status: response.status,
         ...(error.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: error.retryAfterSeconds }),
         ...(error.providerCode ? { providerCode: error.providerCode } : {}),
@@ -552,7 +571,9 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     try {
       payload = await readJson(response);
     } catch (error) {
-      await logRequest({ outcome: 'invalid_response', status: response.status, responseHeaders: requestHeaders(response) });
+      if (error && typeof error === 'object') Object.assign(error, { requestId });
+      const cancelled = signal?.aborted || error instanceof DOMException && error.name === 'AbortError';
+      await logRequest({ outcome: cancelled ? 'cancelled' : 'invalid_response', status: response.status, error: diagnosticError(cancelled ? signal?.reason ?? error : error), responseHeaders: requestHeaders(response) });
       throw error;
     }
     const choices = Array.isArray(payload.choices) ? payload.choices : [];
@@ -618,10 +639,12 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     model: string | undefined,
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> => {
+    const traceContext = options.getDiagnosticContext?.() ?? {};
     const requestId = globalThis.crypto.randomUUID();
     const startedAt = Date.now();
     const logRequest = (details: Omit<ProviderRequestLog, 'requestId' | 'path' | 'capability' | 'model' | 'durationMs'>): Promise<void> =>
-      logProviderRequest({ requestId, path, capability, ...(model ? { model } : {}), durationMs: Math.max(0, Date.now() - startedAt), ...details });
+      logProviderRequest({ ...traceContext, requestId, path, capability, ...(model ? { model } : {}), durationMs: Math.max(0, Date.now() - startedAt), ...details });
+    await logRequest({ outcome: 'started' });
     let response: Response;
     try {
       response = await fetcher(`${baseUrl}${path}`, {
@@ -633,13 +656,16 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     } catch (cause) {
       const cancelled = signal?.aborted || (cause instanceof DOMException && cause.name === 'AbortError');
       const error = cancelled ? toError('Provider request cancelled locally.', 'cancelled') : networkError(cause, redact);
-      await logRequest({ outcome: cancelled ? 'cancelled' : 'network_error', ...(error.providerCode ? { providerCode: error.providerCode } : {}) });
+      error.requestId = requestId;
+      await logRequest({ outcome: cancelled ? 'cancelled' : 'network_error', error: diagnosticError(error), ...(error.providerCode ? { providerCode: error.providerCode } : {}) });
       throw error;
     }
+    await logRequest({ outcome: 'response_received', status: response.status, responseHeaders: requestHeaders(response) });
     if (!response.ok) {
       const error = await createHttpError(response, redact);
+      error.requestId = requestId;
       await logRequest({
-        outcome: 'http_error', status: response.status,
+        outcome: 'http_error', error: diagnosticError(error), status: response.status,
         ...(error.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: error.retryAfterSeconds }),
         ...(error.providerCode ? { providerCode: error.providerCode } : {}),
         responseHeaders: requestHeaders(response),
@@ -650,7 +676,9 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     try {
       payload = await readJson(response);
     } catch (error) {
-      await logRequest({ outcome: 'invalid_response', status: response.status, responseHeaders: requestHeaders(response) });
+      if (error && typeof error === 'object') Object.assign(error, { requestId });
+      const cancelled = signal?.aborted || error instanceof DOMException && error.name === 'AbortError';
+      await logRequest({ outcome: cancelled ? 'cancelled' : 'invalid_response', status: response.status, error: diagnosticError(cancelled ? signal?.reason ?? error : error), responseHeaders: requestHeaders(response) });
       throw error;
     }
     const data = Array.isArray(payload.data) ? payload.data : [];
@@ -681,43 +709,79 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
   };
   const chat = async (request: ChatRequest, signal?: AbortSignal): Promise<ChatResponse> => chatFor('conversation', request, signal);
   const streamChat = (request: ChatRequest, signal?: AbortSignal): AsyncIterable<ChatStreamEvent> => {
+    const traceContext = options.getDiagnosticContext?.() ?? {};
+    const requestId = globalThis.crypto.randomUUID();
+    let startedAt = 0;
+    let started = false;
+    let finished = false;
+    let response: Response | undefined;
+    let iterator: AsyncIterator<ChatStreamEvent> | undefined;
     let responsePromise: Promise<Response> | undefined;
-    const getResponse = async (): Promise<Response> => {
-      if (!responsePromise) {
-        responsePromise = (async () => {
-          try {
-            const response = await fetcher(`${baseUrl}/chat/completions`, {
-              method: 'POST',
-              headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
-              body: JSON.stringify({
-                ...toolRequestFields(request),
-                ...(configuredModel('conversation', request.model) ? { model: configuredModel('conversation', request.model) } : {}),
-                ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
-                ...(request.maxTokens === undefined ? {} : { max_tokens: request.maxTokens }),
-                stream: true,
-                ...(request.toolMode ? { stream_options: { include_usage: true } } : {}),
-              }),
-              signal,
-            });
-            if (!response.ok) throw await createHttpError(response, redact);
-            return response;
-          } catch (cause) {
-            if (signal?.aborted || (cause instanceof DOMException && cause.name === 'AbortError')) throw toError('Provider request cancelled locally.', 'cancelled');
-            if (cause && typeof cause === 'object' && 'kind' in cause) throw cause as ProviderAdapterError;
-            throw networkError(cause, redact);
-          }
-        })();
-      }
+    let providerResponseId: string | undefined;
+    let firstResponseMs: number | undefined;
+    let eventCount = 0;
+    const log = async (outcome: ProviderRequestLog['outcome'], error?: unknown) => {
+      await logProviderRequest({ ...traceContext, requestId, path: '/chat/completions', capability: 'conversation', stream: true,
+        ...(configuredModel('conversation', request.model) ? { model: configuredModel('conversation', request.model) } : {}),
+        outcome, durationMs: Math.max(0, Date.now() - startedAt),
+        ...(response ? { status: response.status, responseHeaders: requestHeaders(response) } : {}),
+        ...(providerResponseId ? { providerResponseId } : {}), ...(firstResponseMs === undefined ? {} : { firstResponseMs }), eventCount,
+        ...(error ? { error: diagnosticError(error), ...(typeof (error as ProviderAdapterError).retryAfterSeconds === 'number' ? { retryAfterSeconds: (error as ProviderAdapterError).retryAfterSeconds } : {}), ...((error as ProviderAdapterError).providerCode ? { providerCode: (error as ProviderAdapterError).providerCode } : {}) } : {}),
+      });
+    };
+    const finish = async (outcome: ProviderRequestLog['outcome'], error?: unknown) => {
+      if (finished || !started) return;
+      finished = true;
+      signal?.removeEventListener('abort', abort);
+      await log(outcome, error);
+    };
+    const abort = () => { void finish('cancelled', signal?.reason ?? toError('CANCELLED', 'cancelled')); };
+    const getResponse = (): Promise<Response> => {
+      responsePromise ??= (async () => {
+        started = true; startedAt = Date.now();
+        await log('started');
+        signal?.addEventListener('abort', abort, { once: true });
+        signal?.throwIfAborted();
+        response = await fetcher(`${baseUrl}/chat/completions`, {
+          method: 'POST', headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json', 'x-client-request-id': requestId },
+          body: JSON.stringify({ ...toolRequestFields(request),
+            ...(configuredModel('conversation', request.model) ? { model: configuredModel('conversation', request.model) } : {}),
+            ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+            ...(request.maxTokens === undefined ? {} : { max_tokens: request.maxTokens }),
+            stream: true, ...(request.toolMode ? { stream_options: { include_usage: true } } : {}),
+          }), signal,
+        });
+        firstResponseMs = Date.now() - startedAt;
+        await log('response_received');
+        if (!response.ok) throw await createHttpError(response, redact);
+        return response;
+      })();
       return responsePromise;
     };
-    let iterable: AsyncIterable<ChatStreamEvent> | undefined;
-    let iterator: AsyncIterator<ChatStreamEvent> | undefined;
     const next = async (): Promise<IteratorResult<ChatStreamEvent>> => {
-      if (!iterable) iterable = sseIterable(await getResponse(), signal, redact, request);
-      if (!iterator) iterator = iterable[Symbol.asyncIterator]();
-      return iterator.next();
+      if (finished) return { done: true, value: undefined };
+      try {
+        if (!iterator) iterator = sseIterable(await getResponse(), signal, redact, request, (payload) => {
+          if (protocolRecord(payload) && typeof payload.id === 'string') providerResponseId = redact(payload.id).slice(0, 256);
+        })[Symbol.asyncIterator]();
+        const entry = await iterator.next();
+        if (entry.done) await finish('success');
+        else eventCount++;
+        return entry;
+      } catch (cause) {
+        const cancelled = signal?.aborted || cause instanceof DOMException && cause.name === 'AbortError';
+        const error = cancelled ? toError('Provider request cancelled locally.', 'cancelled')
+          : cause && typeof cause === 'object' && 'kind' in cause ? cause as ProviderAdapterError : networkError(cause, redact);
+        error.requestId = requestId;
+        await finish(cancelled ? 'cancelled' : error.kind === 'invalid_response' ? 'invalid_response' : error.status ? 'http_error' : 'network_error', error);
+        throw error;
+      }
     };
-    return { [Symbol.asyncIterator]: (): AsyncIterator<ChatStreamEvent> => ({ next }) };
+    return { [Symbol.asyncIterator]: (): AsyncIterator<ChatStreamEvent> => ({ next, return: async () => {
+      await finish('cancelled', toError('CANCELLED', 'cancelled'));
+      await iterator?.return?.();
+      return { done: true, value: undefined };
+    } }) };
   };
   const analyzeVision = async (request: VisionRequest, signal?: AbortSignal): Promise<ChatResponse> => {
     if (request.images.length === 0) throw toError('Vision analysis requires at least one image.', 'invalid_response');

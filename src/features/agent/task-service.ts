@@ -309,7 +309,7 @@ const containsSourceData = (value: unknown, sources: readonly string[]): boolean
 };
 
 const generationPrompt = (context: DesignGenerationContext, assistantBrief?: string): string => [
-  'Generate a polished design draft for the current DesignHub canvas.',
+  'Generate a polished design draft for the current Formelier canvas.',
   buildDesignContextPrompt({ ...context, ...(assistantBrief ? { assistantBrief } : {}) }),
   context.designerSnapshot && Object.keys(context.designerSnapshot).length > 0 ? 'The result must follow the designer profile and avoid every negative rule.' : '',
   `Required output: ${context.canvas.width}x${context.canvas.height}px. This is the authoritative output size and overrides any conflicting dimensions or orientation in the earlier brief or reference images. Preserve this aspect ratio; do not stretch the composition.`,
@@ -1376,7 +1376,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
             const response = await adapter.chat({
               ...(parent.model ? { model: parent.model } : {}),
               messages: [
-                { role: 'system', content: 'Recover the output size reference for this existing DesignHub analysis. Return JSON only: {"sizeReferenceAssetId":"one supplied asset ID"}. Follow explicit user size instructions even if a different image is the edit target. Otherwise use the edit target for edits or layout/composition reference for new compositions. Subject/color sources do not define composition size. Return null for sizeReferenceAssetId if the conversation leaves the size reference ambiguous. Image numbers follow the supplied original attachment order.' },
+                { role: 'system', content: 'Recover the output size reference for this existing Formelier analysis. Return JSON only: {"sizeReferenceAssetId":"one supplied asset ID"}. Follow explicit user size instructions even if a different image is the edit target. Otherwise use the edit target for edits or layout/composition reference for new compositions. Subject/color sources do not define composition size. Return null for sizeReferenceAssetId if the conversation leaves the size reference ambiguous. Image numbers follow the supplied original attachment order.' },
                 { role: 'user', content: JSON.stringify({ conversation: threadCandidates.map((candidate) => ({ message: candidate.requestText, attachmentAssetIds: candidate.contextAssetIds ?? [] })), analysis: parent.result?.text, images: dimensions }) },
               ],
             }, signal);

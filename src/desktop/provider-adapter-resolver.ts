@@ -1,3 +1,4 @@
+import { currentTraceContext } from './agent-diagnostics';
 import { createOpenAICompatibleAdapter, providerCapabilities, type ChatStreamEvent, type ImageResponseLog, type MainOnlyAdapterOptions, type OpenAICompatibleAdapter, type ProviderRequestLog } from '../features/providers/adapter';
 import { defaultProviderToolCapabilities, type ProviderConfig, type ProviderProfile } from '../features/providers/config';
 import { resolveProviderCredential } from './security/keyring-credentials';
@@ -21,7 +22,10 @@ const forwardConversationStream = (adapterPromise: Promise<OpenAICompatibleAdapt
       iteratorPromise ??= adapterPromise.then((adapter) => adapter.streamChat(request, signal)[Symbol.asyncIterator]());
       return iteratorPromise;
     };
-    return { next: () => getIterator().then((iterator) => iterator.next()) };
+    return { next: () => getIterator().then((iterator) => iterator.next()), return: async () => {
+      if (iteratorPromise) await (await iteratorPromise).return?.();
+      return { done: true, value: undefined };
+    } };
   },
 });
 
@@ -41,6 +45,7 @@ export const createProviderAdapterResolver = (options: ProviderAdapterResolverOp
       models: configured?.models,
       toolCapabilities: options.config?.toolCapabilities,
       ...(profile === 'image' && options.onImageResponse ? { onImageResponse: options.onImageResponse } : {}),
+      getDiagnosticContext: currentTraceContext,
       ...(options.onProviderRequest ? { onProviderRequest: options.onProviderRequest } : {}),
       ...(profile === 'image' ? { imageTransport: configured && 'imageTransport' in configured ? configured.imageTransport : 'images' } : {}),
     };

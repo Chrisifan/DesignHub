@@ -287,7 +287,7 @@ export const orderedVisualContextItems = (plan: VisualContextPlan): VisualContex
   ));
 
 export const imageContextLabel = (item: VisualContextItem, origin: string): string =>
-  `[DesignHub image: assetId=${item.assetId}; origin=${origin}; roles=${item.roles.join(',')}]`;
+  `[Formelier image: assetId=${item.assetId}; origin=${origin}; roles=${item.roles.join(',')}]`;
 
 export const buildGenerationVisualManifest = (items: readonly VisualContextItem[]): string => [
   'Visual input manifest:',

@@ -16,19 +16,19 @@ export type MockupTemplateManifest = {
 
 export const builtInMockupTemplates: readonly MockupTemplateManifest[] = [
   {
-    id: 'builtin-phone-screen', category: 'phone-screen', version: '1.0.0', source: 'DesignHub built-in', license: 'DesignHub built-in assets', previewAsset: 'mockup-phone-screen-preview',
+    id: 'builtin-phone-screen', category: 'phone-screen', version: '1.0.0', source: 'Formelier built-in', license: 'Formelier built-in assets', previewAsset: 'mockup-phone-screen-preview',
     input: { minWidth: 640, minHeight: 640, requiresTransparency: false },
     placement: { x: 0.18, y: 0.12, width: 0.64, height: 0.76, perspective: [0, 0, 0, 0], crop: 'cover' }, occlusion: 'top-layer',
     output: { width: 1600, height: 2000, supportsTransparency: false }, colors: ['black', 'white', 'graphite'],
   },
   {
-    id: 'builtin-poster-frame', category: 'poster-frame', version: '1.0.0', source: 'DesignHub built-in', license: 'DesignHub built-in assets', previewAsset: 'mockup-poster-frame-preview',
+    id: 'builtin-poster-frame', category: 'poster-frame', version: '1.0.0', source: 'Formelier built-in', license: 'Formelier built-in assets', previewAsset: 'mockup-poster-frame-preview',
     input: { minWidth: 800, minHeight: 1000, requiresTransparency: false },
     placement: { x: 0.24, y: 0.18, width: 0.52, height: 0.64, perspective: [0, 0, 0, 0], crop: 'contain' }, occlusion: 'foreground',
     output: { width: 1800, height: 1800, supportsTransparency: false }, colors: ['oak', 'black', 'white'],
   },
   {
-    id: 'builtin-packaging-bag', category: 'packaging-bag', version: '1.0.0', source: 'DesignHub built-in', license: 'DesignHub built-in assets', previewAsset: 'mockup-packaging-bag-preview',
+    id: 'builtin-packaging-bag', category: 'packaging-bag', version: '1.0.0', source: 'Formelier built-in', license: 'Formelier built-in assets', previewAsset: 'mockup-packaging-bag-preview',
     input: { minWidth: 800, minHeight: 800, requiresTransparency: false },
     placement: { x: 0.2, y: 0.2, width: 0.6, height: 0.58, perspective: [0, 0, 0, 0], crop: 'contain' }, occlusion: 'top-layer',
     output: { width: 1800, height: 1800, supportsTransparency: true }, colors: ['kraft', 'white', 'black'],

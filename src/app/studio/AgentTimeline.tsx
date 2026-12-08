@@ -65,7 +65,7 @@ export const AgentTimeline = ({ locale, tasks, designs, libraryId, projectId, se
         const outputs = designs.filter((design) => design.kind !== 'reference' && outputIds.has(design.assetId));
         return <article key={entry.id} data-turn-id={entry.id} className="project-chat-turn">
           <div className="project-chat-user">{message.text}{Boolean(message.assetIds?.length) && <div className="agent-turn-inputs">{message.assetIds!.map((assetId, index) => <ProjectCoverImage key={assetId} libraryId={libraryId} projectId={projectId} coverAssetId={assetId} alt={t(locale, `参考图片 ${index + 1}`, `Reference image ${index + 1}`)} />)}</div>}</div>
-          {(last || relevantSteps.length > 0 || outputs.length > 0) && <div className="project-chat-assistant"><span className="project-chat-author">Design Hub</span>
+          {(last || relevantSteps.length > 0 || outputs.length > 0) && <div className="project-chat-assistant"><span className="project-chat-author">Formelier</span>
             <ConversationRunMessage key={`${libraryId}:${projectId}:${run.id}`} run={displayRun} historical={!last} waitingForPrevious={last && run.steps.some((step) => step.state === 'running' && !stepIds.has(step.id))} locale={locale} readOnly={readOnly} notify={notify} onChanged={onChanged} otherActive={runs.some((other) => other.id !== run.id && ['running', 'paused', 'waiting-input', 'waiting-approval'].includes(other.state))} />
             {outputs.length > 0 && <div className="agent-turn-results">{outputs.map((design) => { const artifact = relevantArtifacts.find((artifact) => artifact.assetId === design.assetId && artifact.kind === 'image'); const title = artifact ? agentRunArtifactTitle(locale, artifact, relevantSteps.find((step) => step.id === artifact.sourceStepId)) : design.title; return <AgentOutputCard key={design.id} locale={locale} design={{ ...design, title }} libraryId={libraryId} projectId={projectId} selected={selectedDesignIds.includes(design.id)} onFocus={() => onFocusDesign(design)} onContextMenu={(point) => onImageContextMenu?.(design, point)} />; })}</div>}
           </div>}
@@ -90,7 +90,9 @@ export const AgentTimeline = ({ locale, tasks, designs, libraryId, projectId, se
         task.requestText?.trim() !== toolCopy.prompt ? task.requestText?.trim() : undefined,
         typeof task.toolParams?.prompt === 'string' ? task.toolParams.prompt.trim() : undefined,
       ].filter((text): text is string => Boolean(text)))].join('\n') : undefined;
-      const resultText = task.agentTurn ? (task.result?.assetIds?.length && savedText ? omitDrawingRequestText(savedText) : savedText) || drawingResultText(task, locale) : task.progressText || savedText;
+      const toolConclusion = toolCopy && !active && failed.length === 0 && task.state === 'completed'
+        ? t(locale, `${toolCopy.zh}已完成。${outputs.length ? '结果已保存在画布中。' : ''}`, `${toolCopy.en} completed.${outputs.length ? ' The result is saved on the canvas.' : ''}`) : undefined;
+      const resultText = task.agentTurn ? (task.result?.assetIds?.length && savedText ? omitDrawingRequestText(savedText) : savedText) || drawingResultText(task, locale) : toolConclusion ? savedText || toolConclusion : task.progressText || savedText;
       return <article key={task.id} data-turn-id={task.id} className={`project-chat-turn${highlighted ? ' is-linked-selected' : ''}`}>
         <div className="project-chat-user">{toolCopy ? <>
           <span>{t(locale, toolCopy.zh, toolCopy.en)}</span>
@@ -106,7 +108,7 @@ export const AgentTimeline = ({ locale, tasks, designs, libraryId, projectId, se
         </> : task.requestText}
           {Boolean(inputAssetIds.length) && <div className="agent-turn-inputs">{inputAssetIds.map((assetId, index) => <ProjectCoverImage key={assetId} libraryId={libraryId} projectId={projectId} coverAssetId={assetId} alt={t(locale, `参考图片 ${index + 1}`, `Reference image ${index + 1}`)} />)}</div>}
         </div>
-        <div className="project-chat-assistant"><span className="project-chat-author">Design Hub</span>
+        <div className="project-chat-assistant"><span className="project-chat-author">Formelier</span>
           {task.agentTurn && <details className="agent-turn-process" open={active || undefined}>
             <summary><span className={active ? 'agent-progress-text' : undefined}>{active ? task.agentEvents?.some((event) => event.kind === 'generation') ? t(locale, '正在作图', 'Drawing') : t(locale, '思考中', 'Thinking') : t(locale, '处理过程', 'Process')}</span>{active ? <span className="agent-process-spinner" aria-hidden="true" /> : <Icon name="chevron-down" size={13} />}</summary>
             <ol>{task.agentEvents?.map((event, index) => <li key={`${event.at}-${index}`}>{active && index === task.agentEvents!.length - 1 ? <span className="agent-process-spinner" aria-hidden="true" /> : <Icon name={event.kind === 'failed' ? 'circle-alert' : 'check'} size={12} />}<span className={active && index === task.agentEvents!.length - 1 ? 'agent-progress-text' : undefined}>{event.kind === 'checking' && (event.detail?.length ?? 0) > 64 ? eventLabels.checking[locale === 'zh-CN' ? 0 : 1] : event.detail ?? eventLabels[event.kind][locale === 'zh-CN' ? 0 : 1]}</span></li>)}</ol>

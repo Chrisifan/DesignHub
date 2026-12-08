@@ -44,7 +44,7 @@ export const EnvironmentRepairDialog = ({ locale, libraryId, readOnly = false, i
     if (!report) return;
     const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob); const anchor = document.createElement('a');
-    anchor.href = url; anchor.download = 'designhub-environment-health.json'; anchor.click();
+    anchor.href = url; anchor.download = 'formelier-environment-health.json'; anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   if (view === 'tasks') return <TaskRepairDialog locale={locale} libraryId={libraryId} readOnly={readOnly} repairTasks={repairTasks} onClose={onClose} onRepaired={onRepaired} onViewTasks={onViewTasks} onEnvironment={() => setView('environment')} />;

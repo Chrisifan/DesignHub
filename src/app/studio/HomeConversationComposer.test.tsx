@@ -61,16 +61,16 @@ it('uses the expanded shared dock without prompt suggestions', () => {
   expect(screen.getByText('未设置设计师')).toBeVisible();
 });
 
-it('submits the selected generation ratio for the new project', async () => {
+it.each(['16:9', '4:3', '9:16'])('submits the selected generation ratio %s for the new project', async (ratio) => {
   const onSubmit = vi.fn(async () => true);
   render(<HomeConversationComposer locale="zh-CN" readOnly={false} conversationConnected designer={null} onSubmit={onSubmit} notify={vi.fn()} />);
 
   fireEvent.click(screen.getByRole('combobox', { name: '设计稿比例' }));
-  fireEvent.click(screen.getByRole('option', { name: '16 : 9' }));
+  fireEvent.click(screen.getByRole('option', { name: ratio.replace(':', ' : ') }));
   fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: '设计横版主视觉' } });
   fireEvent.click(screen.getByRole('button', { name: '发送并创建项目' }));
 
-  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ message: '设计横版主视觉', attachments: [], generationRatio: '16:9', defaultImageCount: 1 }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ message: '设计横版主视觉', attachments: [], generationRatio: ratio, defaultImageCount: 1 }));
 });
 
 it('keeps text and attachments when project creation fails', async () => {

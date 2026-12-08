@@ -1,4 +1,4 @@
-export type UpdateError = 'UPDATE_DISCOVERY_FAILED' | 'UPDATE_DOWNLOAD_FAILED' | 'UPDATE_WORK_ACTIVE' | 'UPDATE_SAVE_FAILED' | 'UPDATE_INSTALL_FAILED';
+export type UpdateError = 'UPDATE_DISCOVERY_FAILED' | 'UPDATE_DOWNLOAD_FAILED' | 'UPDATE_SIZE_UNAVAILABLE' | 'UPDATE_WORK_ACTIVE' | 'UPDATE_SAVE_FAILED' | 'UPDATE_INSTALL_FAILED';
 export type UpdateStatus = {
   channel?: 'stable' | 'test';
   state: 'unconfigured' | 'unsupported' | 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'error';
@@ -6,6 +6,10 @@ export type UpdateStatus = {
   version?: string;
   notes?: string;
   error?: UpdateError;
+  progress?: number;
+  transferred?: number;
+  total?: number;
+  downloadStage?: 'transfer' | 'verify';
 };
 
 export type UpdateRelease = { schemaVersion: 1; version: string; publishedAt: string; notes: string; releaseDirectory: string };

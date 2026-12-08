@@ -4,7 +4,7 @@ import { designAgentChannels } from './design-agent-channels';
 
 // Acceptance: trusted writable scope, validated references, serialized durable posts,
 // explicit run ownership, and conversation availability with legacy enabled=false.
-const messageFixture = () => {
+const messageFixture = (onDiagnostic?: (event: unknown) => void | Promise<void>) => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const sender = { mainFrame: { url: 'http://localhost:5173/' }, getURL: () => 'http://localhost:5173/' };
   const library = { library: { libraryId: 'library', openMode: 'writable' } };
@@ -13,7 +13,7 @@ const messageFixture = () => {
   const sendMessage = vi.fn(async (id, message, assetIds) => ({ id, message, assetIds }));
   const validateAssets = vi.fn(async (_library, _scope, ids: string[]) => ids.every((id) => id === 'asset'));
   const resolveService = vi.fn(async () => ({ runtime: { list: () => runs, get: (id: string) => runs.find((run) => run.id === id), submit, sendMessage } }));
-  registerDesignAgentHandlers({ ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, projectExists: async (_library: unknown, id: string) => id === 'project', resolveService, validateAssets, loadSettings: async () => ({ enabled: false }), saveSettings: vi.fn(), chooseExport: vi.fn() } as never);
+  registerDesignAgentHandlers({ onDiagnostic, ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, projectExists: async (_library: unknown, id: string) => id === 'project', resolveService, validateAssets, loadSettings: async () => ({ enabled: false }), saveSettings: vi.fn(), chooseExport: vi.fn() } as never);
   const event = { sender, senderFrame: sender.mainFrame };
   const scope = { libraryId: 'library', projectId: 'project' };
   const post = (input: unknown, request = event) => handlers.get('design-agent:message')!(request, input);
@@ -30,7 +30,7 @@ it('accepts ordinary conversation with a disabled legacy flag and validates atta
 it('rejects untrusted, read-only, foreign, malformed and duplicate-reference messages', async () => {
   const f = messageFixture();
   expect(await f.post({ ...f.scope, message: 'Draw' }, { ...f.event, senderFrame: {} } as never)).toBeNull();
-  for (const input of [{ projectId: 'foreign' }, { libraryId: 'foreign' }, { message: ' ' }, { message: 'x'.repeat(12001) }, { assetIds: ['foreign'] }, { assetIds: ['asset', 'asset'] }, { assetIds: Array.from({ length: 9 }, (_, index) => `asset-${index}`) }, { assetIds: ['/tmp/image'] }, { runId: 'foreign' }, { unexpected: true }, { preferences: { imageCount: 9 } }, { preferences: { generationRatio: '2:7' } }, { preferences: { surprise: true } }]) {
+  for (const input of [{ projectId: 'foreign' }, { libraryId: 'foreign' }, { message: ' ' }, { message: 'x'.repeat(12001) }, { assetIds: ['foreign'] }, { assetIds: ['asset', 'asset'] }, { assetIds: Array.from({ length: 9 }, (_, index) => `asset-${index}`) }, { assetIds: ['/tmp/image'] }, { runId: 'foreign' }, { unexpected: true }, { preferences: { imageCount: 9 } }, { preferences: { generationRatio: '2:7' } }, { preferences: { automaticProjectName: '' } }, { preferences: { automaticProjectName: 'x'.repeat(81) } }, { preferences: { surprise: true } }]) {
     expect(await f.post({ ...f.scope, message: 'Draw', ...input })).toBeNull();
   }
   f.library.library.openMode = 'read-only';
@@ -40,7 +40,7 @@ it('rejects untrusted, read-only, foreign, malformed and duplicate-reference mes
 
 it('carries validated composer defaults separately from visible conversation text', async () => {
   const f = messageFixture();
-  const preferences = { imageCount: 2, generationRatio: '16:9' };
+  const preferences = { imageCount: 2, generationRatio: '16:9', automaticProjectName: 'Untitled project' };
   await f.post({ ...f.scope, message: 'Draw', preferences });
   expect(f.submit).toHaveBeenCalledWith({ ...f.scope, goal: 'Draw', preferences });
   await f.post({ ...f.scope, message: 'Use blue', preferences: { imageCount: 1 } });
@@ -120,4 +120,32 @@ it('returns no activity for unsupported old project metadata without starting an
   resolveService.mockRejectedValueOnce(new Error('DOCUMENT_SCHEMA_REMOVED'));
   await expect(list('project')).rejects.toThrow('DOCUMENT_SCHEMA_REMOVED');
   expect(await handlers.get(designAgentChannels.list)!({ sender, senderFrame: {} }, scope)).toBeNull();
+});
+
+
+it('logs message admission, rejection and dispatch failures without recording user text', async () => {
+  const events: Array<Record<string, unknown>> = [];
+  const f = messageFixture((event) => { events.push(event as Record<string, unknown>); });
+  await f.post({ ...f.scope, message: 'PRIVATE MESSAGE', assetIds: ['asset'] });
+  await f.post({ ...f.scope, message: 'PRIVATE MESSAGE', assetIds: ['foreign'] });
+  f.resolveService.mockRejectedValueOnce(Object.assign(new Error('PRIVATE PROVIDER ERROR'), { kind: 'http', status: 503 }));
+  await expect(f.post({ ...f.scope, message: 'PRIVATE MESSAGE' })).rejects.toThrow('PRIVATE PROVIDER ERROR');
+  expect(events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ event: 'ipc.message.received', traceId: expect.any(String), projectId: 'project' }),
+    expect.objectContaining({ event: 'ipc.message.dispatched', traceId: expect.any(String) }),
+    expect.objectContaining({ event: 'ipc.message.accepted', runId: 'run' }),
+    expect.objectContaining({ event: 'ipc.message.rejected', reason: 'ASSETS_INVALID' }),
+    expect.objectContaining({ event: 'ipc.message.failed', error: expect.objectContaining({ code: 'PROVIDER_HTTP_ERROR', status: 503 }) }),
+  ]));
+  expect(JSON.stringify(events)).not.toContain('PRIVATE');
+});
+
+it('validates client diagnostic events and preserves a supplied trace as the task message identity', async () => {
+  const records: unknown[] = [];
+  const f = messageFixture((event) => { records.push(event); });
+  await f.post({ ...f.scope, traceId: 'message-from-client', message: 'PRIVATE' });
+  expect(f.submit).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'message-from-client' }));
+  await f.post({ ...f.scope, traceId: 'message-follow-up', runId: 'run', message: 'PRIVATE' });
+  expect(f.sendMessage).toHaveBeenCalledWith('run', 'PRIVATE', undefined, undefined, 'message-follow-up');
+  expect(JSON.stringify(records)).not.toContain('PRIVATE');
 });

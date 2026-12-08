@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { defaultProviderImageCompressionThresholdMb, isProviderImageCompressionThresholdMb } from '../../features/workspace/settings';
 import { getDesktopApi } from '../../platform/runtime';
 import type { Locale } from '../i18n';
-import { Field, Icon, t } from './ui';
+import { Field, t } from './ui';
+import { SettingsHeading } from './SettingsHeading';
 
 export const ProviderImageSettings = ({ locale, libraryId, readOnly = false }: { locale: Locale; libraryId?: string; readOnly?: boolean }) => {
   const [value, setValue] = useState(String(defaultProviderImageCompressionThresholdMb));
@@ -52,14 +53,12 @@ export const ProviderImageSettings = ({ locale, libraryId, readOnly = false }: {
     });
   };
   return <section className="settings-section" aria-label={t(locale, '模型图片', 'Model images')}>
-    <div className="settings-section-heading"><span className="settings-icon"><Icon name="image" size={19} /></span><div>
-      <h2>{t(locale, '模型图片', 'Model images')}</h2>
-      <p>{t(locale, '设置发送给模型前触发图片压缩的文件大小，默认 20 MB。', 'Set the file size that triggers image compression before model requests. Default: 20 MB.')}</p>
-    </div></div>
-    <div><div className="settings-control"><Field label={t(locale, '模型图片压缩阈值（MB）', 'Model image compression threshold (MB)')}>
+    <SettingsHeading locale={locale} icon="image" title={t(locale, '模型图片', 'Model images')}>
+      {t(locale, '设置发送给模型前触发图片压缩的文件大小，默认 20 MB。', 'Set the file size that triggers image compression before model requests. Default: 20 MB.')}
+    </SettingsHeading>
+    <div><div className="settings-control"><Field label={t(locale, '模型图片压缩阈值（MB）', 'Model image compression threshold (MB)')} helpLabel={t(locale, '压缩阈值说明', 'About the compression threshold')} help={t(locale, '仅在文件大小超过阈值时压缩，保留图片分辨率。该值不是压缩后的大小上限；PSD 拆层还会适配模型画布。更改会自动保存，用于后续请求。', 'Compression runs only when the file exceeds this threshold, preserving image resolution. This is not an output size cap; PSD extraction also fits a model canvas. Changes save automatically and apply to subsequent requests.')}>
       <input type="number" min="1" step="1" aria-label={t(locale, '模型图片压缩阈值（MB）', 'Model image compression threshold (MB)')} aria-invalid={message === 'invalid'} value={value} disabled={!ready || readOnly} onChange={(event) => { setValue(event.target.value); save(event.target.value); }} onBlur={() => save(value)} onKeyDown={(event) => { if (event.key === 'Enter') save(value); }} />
-    </Field><span role="status">{message === 'saving' ? t(locale, '正在保存…', 'Saving…') : message === 'saved' ? t(locale, '已保存', 'Saved') : t(locale, '更改会自动保存', 'Changes save automatically')}</span></div>
-    <p>{t(locale, '仅在文件大小超过阈值时压缩，保留图片分辨率。该值不是压缩后的大小上限；PSD 拆层还会适配模型画布。更改会自动保存，用于后续请求。', 'Compression runs only when the file exceeds this threshold, preserving image resolution. This is not an output size cap; PSD extraction also fits a model canvas. Changes save automatically and apply to subsequent requests.')}</p>
+    </Field><span role="status">{message === 'saving' ? t(locale, '正在保存…', 'Saving…') : message === 'saved' ? t(locale, '已保存', 'Saved') : ''}</span></div>
     {message === 'invalid' && <p role="alert">{t(locale, '请输入大于 0 的整数。', 'Enter a whole number greater than 0.')}</p>}
     {(message === 'error' || message === 'load-error') && <p role="alert">{message === 'load-error' ? t(locale, '读取设置失败，请重新打开设置。', 'Could not load settings. Reopen settings to retry.') : t(locale, '保存失败，按 Enter 或移出输入框可重试。', 'Save failed. Press Enter or leave the field to retry.')}</p>}
     </div>

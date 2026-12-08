@@ -821,7 +821,7 @@ export const NeuralPresencePreview = (): ReactElement => {
       <header className="neural-preview__header">
         <div className="neural-preview__identity">
           <span className="neural-preview__mark" aria-hidden="true">D</span>
-          <span><strong>DesignHub</strong><small>NEURAL PRESENCE / STUDY 02</small></span>
+          <span><strong>Formelier</strong><small>NEURAL PRESENCE / STUDY 02</small></span>
         </div>
         <div className="neural-preview__actions">
           <button type="button" onClick={() => setTheme(nextTheme)} aria-label={`切换至${nextTheme === 'light' ? '浅色' : '深色'}模式`}>

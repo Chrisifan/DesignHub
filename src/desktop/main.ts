@@ -1,3 +1,4 @@
+import { createAgentDiagnosticWriter, withTraceContext } from './agent-diagnostics';
 import { createHealthMaintenanceGate } from './services/health-maintenance';
 import { createEnvironmentHealthService } from './services/environment-health';
 import { inspectHealthDependencies } from './services/health-dependencies';
@@ -6,12 +7,13 @@ import { publishAgentRunChanged } from './ipc/agent-run-events';
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 import { createUpdateWorkGate } from './updates/work-gate';
 import { initializeAppUpdates } from './updates/lifecycle';
 import { handleSquirrelStartup } from './updates/squirrel-startup';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { access, appendFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, appendFile, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createContentSecurityPolicy } from './csp';
 import { createDesignerArtworkProtocolHandler, designerArtworkScheme } from './artwork-protocol';
 import { registerCredentialHandlers } from './ipc/register-credentials';
@@ -73,6 +75,9 @@ import { createAgentCheckpointStore } from './storage/agent-checkpoints';
 import { createAgentExportService } from './services/agent-export';
 import { recognizeAgentText } from './services/agent-ocr';
 import { registerDesignAgentHandlers } from './ipc/register-design-agent';
+import { registerExportPreferences } from './ipc/register-export-preferences';
+import { createExportDirectoryStore } from './storage/export-directory';
+import { createAgentRunStore } from './storage/agent-runs';
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -82,7 +87,15 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const testUserDataDirectory = process.env.DESIGNHUB_TEST_USER_DATA;
-if (testUserDataDirectory) app.setPath('userData', testUserDataDirectory);
+declare const DESIGNHUB_UPDATE_CHANNEL: string | undefined;
+const packagedTestBuild = app.isPackaged && typeof DESIGNHUB_UPDATE_CHANNEL !== 'undefined' && DESIGNHUB_UPDATE_CHANNEL === 'test';
+// Keep existing profiles, encrypted credentials and Chromium preferences across the rebrand.
+const userDataDirectory = testUserDataDirectory ?? join(app.getPath('appData'), packagedTestBuild ? 'DesignHubTest' : 'designhub');
+mkdirSync(userDataDirectory, { recursive: true });
+app.setPath('userData', userDataDirectory);
+app.setName('Formelier');
+// Match the AppUserModelID assigned to Squirrel's Formelier.exe shortcuts.
+if (process.platform === 'win32') app.setAppUserModelId('com.squirrel.formelier.Formelier');
 const squirrelStartup = handleSquirrelStartup(process.platform, process.argv, process.execPath, (path, args) => {
   const child = spawn(path, args, { detached: true, stdio: 'ignore' });
   child.on('error', () => app.quit());
@@ -116,6 +129,11 @@ let credentialBoundary: CredentialBoundary = createCredentialBoundary(credential
 const portfolioSourceInspector = createPortfolioSourceInspector();
 
 const providerConfigPath = (): string => join(app.getPath('userData'), 'provider-connections.json');
+let agentDiagnosticWriter: ReturnType<typeof createAgentDiagnosticWriter> | undefined;
+const logAgentDiagnostic = (event: import('../features/agent/diagnostics').AgentDiagnostic): Promise<void> => {
+  agentDiagnosticWriter ??= createAgentDiagnosticWriter(join(app.getPath('userData'), 'logs'));
+  return agentDiagnosticWriter(event);
+};
 const imageGenerationLogDirectory = (): string => join(app.getPath('userData'), 'logs');
 const logImageResponse = (record: import('../features/providers/adapter').ImageResponseLog): Promise<void> => appendImageResponseLog(
   imageGenerationLogDirectory(),
@@ -211,7 +229,9 @@ const devServerUrl = typeof MAIN_WINDOW_VITE_DEV_SERVER_URL === 'undefined' ? un
 
 const createWindow = (): { window: BrowserWindow; trustedUrl: string } => {
   const options = createWindowOptions(process.platform);
-  const window = new BrowserWindow({ ...options, webPreferences: { ...options.webPreferences, preload: join(__dirname, 'preload.cjs') } });
+  const icon = join(__dirname, devServerUrl ? '../../public/formelier-icon.png' : '../renderer/formelier-icon.png');
+  const window = new BrowserWindow({ ...options, title: 'Formelier', icon, webPreferences: { ...options.webPreferences, preload: join(__dirname, 'preload.cjs') } });
+  if (process.platform === 'darwin') app.dock?.setIcon(icon);
   const trustedUrl = devServerUrl ?? pathToFileURL(join(__dirname, '../renderer/index.html')).toString();
   const contentSecurityPolicy = createContentSecurityPolicy(Boolean(devServerUrl));
   window.webContents.session.webRequest.onHeadersReceived((details, callback) => {
@@ -265,13 +285,14 @@ const getDesignAgentService = async (workspace: ProjectLibraryHandle): Promise<D
   const settings = createAgentSettingsStore(app.getPath('userData'));
   const checkpoints = createAgentCheckpointStore(workspace);
   const exports = createAgentExportService({
+    getDirectory: () => createExportDirectoryStore(app.getPath('userData')).resolve(),
     loadImage: (projectId, assetId) => createAssetStore(workspace).readAsset({ libraryId: workspace.library.libraryId, projectId, assetId }),
     saveReceipt: checkpoints.save, loadReceipt: checkpoints.load,
     encodePsd: (psd, signal) => encodePsdInWorker(psd, signal, join(__dirname, 'psd-writer.cjs')),
   });
   agentExportService = exports;
   const pending = getAgentTaskService().then((taskService) => createDesignAgentService({
-    workspace, taskService, loadSettings: settings.load,
+    workspace, taskService, loadSettings: settings.load, onDiagnostic: logAgentDiagnostic, withDiagnosticContext: withTraceContext,
     onChanged: (run) => { if (workspace === activeProjectLibraryHandle) publishAgentRunChanged(activeWindow, activeTrustedUrl, workspace.library.libraryId, run); },
     getCredential: async (account) => credentialStore.getCredential?.(account) ?? null,
     recognize: recognizeAgentText,
@@ -340,6 +361,31 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
   });
   app.once('will-quit', updates.dispose);
   const agentSettings = createAgentSettingsStore(app.getPath('userData'));
+  const exportDirectory = createExportDirectoryStore(app.getPath('userData'));
+  const chooseExportDirectory = async () => {
+    const window = activeWindow;
+    if (!window) return null;
+    const chosen = await dialog.showOpenDialog(window, { properties: ['openDirectory', 'createDirectory'], defaultPath: await exportDirectory.load().catch(() => null) ?? undefined });
+    if (chosen.canceled || !chosen.filePaths[0]) return null;
+    return exportDirectory.save(chosen.filePaths[0]);
+  };
+  const sessionExports = new Set<string>();
+  const exportKey = (workspace: ProjectLibraryHandle, projectId: string, path: string) => JSON.stringify([workspace.library.directory, workspace.library.libraryId, projectId, path]);
+  registerExportPreferences({
+    ipc: guardedIpc, getWindow: () => activeWindow, getTrustedUrl: () => activeTrustedUrl, getLibrary: () => activeProjectLibraryHandle,
+    loadDirectory: exportDirectory.load, chooseDirectory: chooseExportDirectory,
+    canOpen: async (workspace, input) => {
+      if (sessionExports.has(exportKey(workspace, input.projectId, input.path))) return true;
+      const history = await loadWorkspaceExportHistory(workspace, input.libraryId, input.projectId).catch(() => []);
+      if (history.some((record) => record.status === 'success' && record.targetPath === input.path)) return true;
+      const runs = await createAgentRunStore(workspace).load();
+      return runs.some((run) => run.libraryId === input.libraryId && run.projectId === input.projectId && run.artifacts.some((artifact) => artifact.projectId === input.projectId && artifact.kind === 'export' && artifact.exportId && artifact.title === input.path));
+    },
+    openFile: async (path) => {
+      const status = await lstat(path);
+      return status.isFile() && !status.isSymbolicLink() && await shell.openPath(path) === '';
+    },
+  });
   registerDesignAgentHandlers({
     ipc: guardedIpc, getWindow: () => activeWindow, getTrustedUrl: () => activeTrustedUrl,
     getLibrary: () => activeProjectLibraryHandle,
@@ -348,15 +394,12 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
       const assets = createAssetStore(workspace);
       return (await Promise.all(assetIds.map(async (assetId) => Boolean(await assets.readAsset({ ...scope, assetId, includeContextAssets: true }))))).every(Boolean);
     },
+    onDiagnostic: logAgentDiagnostic, withDiagnosticContext: withTraceContext,
     resolveService: getDesignAgentService, loadSettings: agentSettings.load, saveSettings: agentSettings.save,
     openExternal: (url) => shell.openExternal(url),
-    chooseExport: async (workspace, projectId) => {
-      await getDesignAgentService(workspace);
-      const exports = agentExportService;
-      if (!activeWindow || !exports || activeProjectLibraryHandle !== workspace) return null;
-      const chosen = await dialog.showOpenDialog(activeWindow, { properties: ['openDirectory', 'createDirectory'] });
-      if (chosen.canceled || !chosen.filePaths[0] || activeProjectLibraryHandle !== workspace) return null;
-      return exports.selectDirectory(projectId, chosen.filePaths[0]);
+    chooseExport: async () => {
+      const directory = await chooseExportDirectory();
+      return directory ? { id: 'saved-export-directory', label: basename(directory) } : null;
     },
   });
   const createProjectLibraryHandlers = () => createProjectLibraryLifecycleHandlers({
@@ -549,7 +592,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     },
     testConversation: async (_workspace, testInput) => {
       const service = await getAgentTaskService();
-      return service.testConversation(testInput);
+      return withTraceContext({ purpose: 'connection-test', traceId: `test-${randomUUID()}`, libraryId: _workspace.library.libraryId }, () => service.testConversation(testInput));
     },
     submitImageGeneration: async (_workspace, imageInput) => {
       const service = await getAgentTaskService();
@@ -557,7 +600,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     },
     testImageGeneration: async (_workspace, testInput) => {
       const service = await getAgentTaskService();
-      const result = await service.testImageGeneration(testInput);
+      const result = await withTraceContext({ purpose: 'connection-test', traceId: `test-${randomUUID()}`, libraryId: _workspace.library.libraryId }, () => service.testImageGeneration(testInput));
       if (!result.image.url) return result;
       const generated = await loadGeneratedImageBytes(result.image);
       return {
@@ -603,8 +646,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
       return (await createProjectStore(workspace).getProjectMetadata(input.projectId))?.designs?.find((design) => design.id === input.designId)?.title ?? input.designId;
     },
     choosePath: async (designId) => {
-      const result = await dialog.showSaveDialog(activeWindow!, { defaultPath: `designhub-${designId}.psd`, filters: [{ name: 'Photoshop PSD', extensions: ['psd'] }] });
-      return result.canceled ? null : result.filePath ?? null;
+      return exportDirectory.targetPath(`formelier-${designId}.psd`);
     },
     loadSource: async (input) => {
       const workspace = activeProjectLibraryHandle;
@@ -626,6 +668,8 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     recordExport: async (input, result) => {
       const workspace = activeProjectLibraryHandle;
       if (!workspace || workspace.library.libraryId !== input.libraryId) return;
+      sessionExports.add(exportKey(workspace, input.projectId, result.path));
+      if (workspace.library.openMode !== 'writable') return;
       await appendWorkspaceExportHistory(workspace, input.libraryId, { id: `export-${randomUUID()}`, projectId: input.projectId, designId: input.designId, revisionId: input.designId, format: 'psd', targetPath: result.path, sha256: result.sha256, status: 'success', archived: false, createdAt: new Date().toISOString() });
     },
   });
@@ -641,11 +685,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     exportProjectDesign: async (_workspace, exportInput) => {
       if (exportInput.format === 'psd') return psdExporter.export({ libraryId: exportInput.libraryId, projectId: exportInput.projectId, designId: exportInput.designId, requestId: exportInput.requestId! });
       const extension = exportInput.format === 'jpeg' ? 'jpg' : exportInput.format;
-      const result = await dialog.showSaveDialog(activeWindow!, {
-        defaultPath: `designhub-${exportInput.designId}.${extension}`,
-        filters: [{ name: exportInput.format.toUpperCase(), extensions: [extension] }],
-      });
-      if (result.canceled || !result.filePath) return null;
+      const result = { filePath: await exportDirectory.targetPath(`formelier-${exportInput.designId}.${extension}`) };
       try {
         const assetStore = createAssetStore(_workspace);
         const assetsById = new Map((await assetStore.listAssets({
@@ -680,6 +720,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
             },
           } : {}),
         });
+        sessionExports.add(exportKey(_workspace, exportInput.projectId, exported.path));
         await appendWorkspaceExportHistory(_workspace, exportInput.libraryId, {
           id: `export-${randomUUID()}`,
           projectId: exportInput.projectId,
@@ -725,7 +766,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     },
     writeDiagnostics: async (diagnostic) => {
       const result = await dialog.showSaveDialog(activeWindow!, {
-        defaultPath: 'designhub-diagnostics.json',
+        defaultPath: 'formelier-diagnostics.json',
         filters: [{ name: 'JSON', extensions: ['json'] }],
       });
       if (result.canceled || !result.filePath) return null;

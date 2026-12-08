@@ -55,7 +55,7 @@ const setup = () => withPrompt(async (ask) => {
   }
   const config = normalizeUpdateConfig({ channel, baseUrl, arch, macIdentity });
   await saveUpdateConfig(root, config);
-  stdout.write(`\n已保存到 .designhub-updates/config.json\n通道：${channel}\n更新源：${config.baseUrl}${channel}/${config.platform}/${arch}/latest.json\n`);
+  stdout.write(`\n已保存到 .designhub-updates/config.json\n通道：${channel}\n更新源：${config.baseUrl}${config.platform}/${arch}/latest.json\n`);
   for (const issue of checkUpdatePrerequisites(config)) stdout.write(`待准备：${issue}\n`);
 });
 const readConfig = async () => {
@@ -82,7 +82,7 @@ const build = async () => {
   const versionArg = process.argv.find((arg) => arg.startsWith('--version='))?.slice('--version='.length);
   const suggestion = await suggestedVersion(root, config);
   const version = versionArg || await withPrompt((ask) => ask('构建版本号', suggestion));
-  const result = await buildUpdateRelease({ root, config, version, notes: process.env.DESIGNHUB_RELEASE_NOTES || `${config.channel === 'test' ? '本机升级验证' : 'DesignHub 更新'} ${version}`, verifyIdentity,
+  const result = await buildUpdateRelease({ root, config, version, notes: process.env.DESIGNHUB_RELEASE_NOTES || `${config.channel === 'test' ? '本机升级验证' : 'Formelier 更新'} ${version}`, verifyIdentity,
     runBuild: async (env, target) => pnpm(['make', `--arch=${target.arch}`, '--targets', target.platform === 'darwin' ? '@electron-forge/maker-zip' : '@electron-forge/maker-squirrel'], env),
   });
   stdout.write(`\n构建完成。\n旧版/首装包：${result.installers}\n上传目录：${join(root, 'out/updates')}\n发现清单：${result.feed}\n\n首次：打开首装目录中的安装包，安装旧版。\n然后：构建更高版本，运行 pnpm updates:serve，在旧版设置中检查更新。\n服务器托管：先上传版本目录，再原子替换 latest.json。此脚本不会上传。\n`);
@@ -107,7 +107,7 @@ const openInstallers = async () => {
   else { const child = spawn('explorer.exe', [folder], { detached: true, stdio: 'ignore' }); child.on('error', () => stdout.write(`${folder}\n`)); child.unref(); }
 };
 const menu = async () => {
-  stdout.write('\nDesignHub 更新助手\n1. 首次配置\n2. 环境检查\n3. 构建旧版/新版\n4. 启动本机更新服务\n5. 打开上次首装包目录\n6. Mac 测试签名指引\n0. 退出\n');
+  stdout.write('\nFormelier 更新助手\n1. 首次配置\n2. 环境检查\n3. 构建旧版/新版\n4. 启动本机更新服务\n5. 打开上次首装包目录\n6. Mac 测试签名指引\n0. 退出\n');
   const choice = await withPrompt((ask) => ask('请选择', '1'));
   const action = { '1': setup, '2': doctor, '3': build, '4': serve, '5': openInstallers, '6': signingHelp, '0': () => undefined }[choice];
   if (!action) throw new Error('请选择菜单中的编号。');

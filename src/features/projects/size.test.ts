@@ -19,7 +19,11 @@ it('resolves the supported project generation ratios to stable pixel sizes', () 
   expect(resolveGenerationRatioSize('3:4')).toEqual({ width: 1080, height: 1440 });
   expect(resolveGenerationRatioSize('1:1')).toEqual({ width: 1080, height: 1080 });
   expect(resolveGenerationRatioSize('16:9')).toEqual({ width: 1920, height: 1080 });
+  expect(resolveGenerationRatioSize('4:3')).toEqual({ width: 1440, height: 1080 });
+  expect(resolveGenerationRatioSize('9:16')).toEqual({ width: 1080, height: 1920 });
   expect(isProjectGenerationRatio('original')).toBe(true);
   expect(isProjectGenerationRatio('3:4')).toBe(true);
+  expect(isProjectGenerationRatio('4:3')).toBe(true);
+  expect(isProjectGenerationRatio('9:16')).toBe(true);
   expect(isProjectGenerationRatio('4:5')).toBe(false);
 });

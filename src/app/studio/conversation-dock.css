@@ -8,7 +8,7 @@
   gap: 7px;
   padding: 14px 14px 10px;
   border: 1px solid var(--loop-border-subtle);
-  border-radius: 24px;
+  border-radius: 20px;
   background: var(--loop-raised);
   color: var(--loop-text);
   box-shadow: 0 8px 24px rgb(31 38 48 / 9%);
@@ -16,7 +16,7 @@
 }
 .conversation-dock:focus-within { border-color: var(--loop-border); box-shadow: 0 10px 30px rgb(31 38 48 / 13%); }
 @supports (corner-shape: superellipse(1.6)) {
-  .conversation-dock { border-radius: 38px; corner-shape: superellipse(1.6); }
+  .conversation-dock { border-radius: 34px; corner-shape: superellipse(1.6); }
 }
 
 .conversation-dock--compact {
@@ -60,7 +60,7 @@
 
 .conversation-dock__attachments { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 7px; }
 .conversation-dock__attachment { position: relative; flex: 0 1 148px; width: 148px; max-width: 100%; height: 42px; }
-.conversation-dock__attachment-preview { display: flex; align-items: center; gap: 6px; width: 100%; height: 42px; padding: 6px 26px 6px 7px; overflow: hidden; border: 1px solid var(--loop-border-subtle); border-radius: 8px; color: var(--loop-text); background: var(--loop-muted); font-size: 11px; text-align: left; }
+.conversation-dock__attachment-preview { display: flex; align-items: center; gap: 6px; width: 100%; height: 42px; padding: 6px 26px 6px 7px; overflow: hidden; border: 1px solid var(--loop-border-subtle); border-radius: 4px; color: var(--loop-text); background: var(--loop-muted); font-size: 11px; text-align: left; }
 .conversation-dock__attachment-preview img { flex: 0 0 28px; width: 28px; height: 28px; border-radius: 5px; object-fit: cover; }
 .conversation-dock__attachment-preview span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-dock__attachment > .icon-button { position: absolute; top: 4px; right: 4px; width: 18px; height: 18px; min-height: 18px; padding: 0; border: 0; border-radius: 50%; color: var(--loop-text); background: var(--loop-raised); }
@@ -69,7 +69,7 @@
 .conversation-dock__toolbar { display: flex; align-items: center; justify-content: space-between; gap: 7px; min-width: 0; }
 .conversation-dock__toolbar-leading,
 .conversation-dock__toolbar-actions { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.conversation-dock .conversation-dock__toolbar .icon-button:not(.conversation-dock__send-control) { flex: 0 0 auto; width: 32px; height: 32px; min-height: 32px; padding: 0; border-radius: 18px; color: var(--loop-secondary); }
+.conversation-dock .conversation-dock__toolbar .icon-button:not(.conversation-dock__send-control) { flex: 0 0 auto; width: 32px; height: 32px; min-height: 32px; padding: 0; border-radius: 14px; color: var(--loop-secondary); }
 .conversation-dock .conversation-dock__toolbar .icon-button:not(.conversation-dock__send-control):hover:not(:disabled) { background: var(--loop-muted); color: var(--loop-text); }
 .conversation-dock__ratio-select.ui-select,
 .conversation-dock__designer-select.ui-select {
@@ -86,7 +86,7 @@
   min-height: 32px;
   padding: 0;
   border: 0;
-  border-radius: 18px;
+  border-radius: 14px;
   background: var(--loop-muted);
 }
 .conversation-dock :is(.conversation-dock__ratio-select, .conversation-dock__designer-select) .ui-select__trigger:hover:not(:disabled) {
@@ -140,12 +140,12 @@
 }
 
 @media (max-width: 560px) {
-  .conversation-dock { border-radius: 20px; padding: 12px 11px 9px; }
+  .conversation-dock { border-radius: 16px; padding: 12px 11px 9px; }
   .conversation-dock__toolbar, .conversation-dock__toolbar-leading, .conversation-dock__toolbar-actions { gap: 4px; }
 }
 @media (prefers-reduced-motion: reduce) { .conversation-dock { transition: none; } }
 .conversation-dock__count-select { flex: 0 0 52px; width: 52px; }
-.conversation-dock .conversation-dock__count-select .ui-select__trigger { height: 32px; min-height: 32px; padding: 0; border: 0; border-radius: 18px; background: var(--loop-muted); }
+.conversation-dock .conversation-dock__count-select .ui-select__trigger { height: 32px; min-height: 32px; padding: 0; border: 0; border-radius: 14px; background: var(--loop-muted); }
 .conversation-dock .conversation-dock__count-select .ui-select__trigger:hover:not(:disabled) { background: color-mix(in srgb, var(--on-surface) 7%, transparent); }
 .conversation-dock__count-select .ui-select__value { left: 4px; right: 16px; font-size: 12px; font-weight: 500; text-align: center; }
 .conversation-dock__count-select > .ui-icon { right: 1px; width: 12px !important; height: 12px !important; }

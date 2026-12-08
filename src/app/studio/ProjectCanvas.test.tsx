@@ -1661,6 +1661,8 @@ describe('ProjectCanvas design references', () => {
 
     await waitFor(() => expect(exportProjectDesign).toHaveBeenCalledTimes(1));
     expect(exportProjectDesign.mock.calls.map(([input]) => input.designId)).toEqual(['design-1']);
+    expect(screen.getByRole('status', { name: '导出结果' })).toHaveTextContent('已导出 1 个文件');
+    expect(screen.getByRole('link', { name: 'design-1.png' })).toBeVisible();
   });
 
   it('shows a quiet ready status before the first analysis', async () => {

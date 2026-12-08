@@ -92,7 +92,7 @@ export type DesktopApi = import('./agent-contracts').AgentDesktopApi & {
   [key: string]: unknown;
   getAppUpdateStatus?: () => Promise<import('../features/updates/model').UpdateStatus | null>;
   checkAppUpdate?: () => Promise<import('../features/updates/model').UpdateStatus | null>;
-  downloadAppUpdate?: () => Promise<import('../features/updates/model').UpdateStatus | null>;
+  downloadAppUpdate?: (installAfterDownload?: boolean) => Promise<import('../features/updates/model').UpdateStatus | null>;
   installAppUpdate?: () => Promise<import('../features/updates/model').UpdateStatus | null>;
   onPrepareAppUpdate?: (prepare: () => Promise<void>, release: () => void) => () => void;
   loadProfile?: () => Promise<AppProfile | null>;
@@ -150,6 +150,9 @@ export type DesktopApi = import('./agent-contracts').AgentDesktopApi & {
   cancelTask?: (libraryId: string, taskId: string) => Promise<boolean>;
   retryTask?: (libraryId: string, taskId: string) => Promise<TaskRecord | null>;
   exportProjectDesign?: (input: ExportProjectDesignInput) => Promise<import('../features/delivery/psd-export').PsdExportResult | null>;
+  loadExportDirectory?: () => Promise<string | null>;
+  chooseExportDirectory?: () => Promise<string | null>;
+  openExportedFile?: (input: { libraryId: string; projectId: string; path: string }) => Promise<boolean>;
   getPsdExportProgress?: (input: import('../features/delivery/psd-export').PsdExportScope) => Promise<import('../features/delivery/psd-export').PsdExportProgress | null>;
   listPsdExports?: (libraryId: string) => Promise<import('../features/delivery/psd-export').PsdExportJob[] | null>;
   cancelPsdExport?: (input: import('../features/delivery/psd-export').PsdExportScope) => Promise<boolean>;

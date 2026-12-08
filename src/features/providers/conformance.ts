@@ -44,12 +44,12 @@ const createProviderConformanceHarness = (
   const run = async (): Promise<ProviderConformanceReport> => {
     const checks = await Promise.all([
       runCheck('conversation', async () => {
-        const result = await adapter.chat({ messages: [{ role: 'user', content: 'DesignHub conformance check' }] });
+        const result = await adapter.chat({ messages: [{ role: 'user', content: 'Formelier conformance check' }] });
         if (!result.text.trim()) throw new Error('EMPTY_CONVERSATION_RESULT');
       }),
       runCheck('stream', async () => {
         let text = '';
-        for await (const event of adapter.streamChat({ messages: [{ role: 'user', content: 'DesignHub stream check' }] })) text += event.text;
+        for await (const event of adapter.streamChat({ messages: [{ role: 'user', content: 'Formelier stream check' }] })) text += event.text;
         if (!text.trim()) throw new Error('EMPTY_STREAM_RESULT');
       }),
       runCheck('vision-analysis', async () => {

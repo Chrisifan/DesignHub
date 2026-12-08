@@ -1,4 +1,5 @@
 import { ImageContextMenu, type ImageMenuAction } from './ImageContextMenu';
+import { ExportFileLink } from './ExportFileLink';
 import { updatePreparation } from '../updates/preparation';
 import { psdExportStore } from './psd-export-store';
 import { mergeLiveTaskSnapshots } from './task-polling';
@@ -221,6 +222,8 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
   const [dismissedQuestionId, setDismissedQuestionId] = useState<string>();
   const [focusedTurnId, setFocusedTurnId] = useState<string>();
   const [panelLayout, setPanelLayout] = useState<'split' | 'chat' | 'canvas'>('split');
+  const [canvasExports, setCanvasExports] = useState<Array<{ libraryId: string; projectId: string; path: string }>>([]);
+  const visibleExports = canvasExports.filter((entry) => entry.libraryId === libraryId && entry.projectId === project.id);
   const [chatWidth, setChatWidth] = useState(() => readPaneWidth('designhub.chat.width', 380, 300, 650));
   const panelsRef = useRef<HTMLDivElement>(null);
   const [chatMaxWidth, setChatMaxWidth] = useState(650);
@@ -949,7 +952,7 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
   }, [importImages, readOnly]);
   const exportSelected = async (targets = selectedDesigns): Promise<void> => {
     if (targets.length === 0 || !libraryId) return;
-    let exported = 0;
+    const exported: Array<{ libraryId: string; projectId: string; path: string }> = [];
     for (const design of targets) {
       const result = await getDesktopApi().exportProjectDesign?.({
         libraryId,
@@ -958,9 +961,9 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
         format: 'png',
         scene: { version: 1, id: design.id, width: design.width, height: design.height, layers: [{ id: design.id, type: 'image', assetId: design.assetId, x: 0, y: 0, width: design.width, height: design.height, rotation: 0, opacity: 1, visible: true, locked: false }] },
       });
-      if (result) exported += 1;
+      if (result) { exported.push({ libraryId, projectId: project.id, path: result.path }); setCanvasExports([...exported]); }
     }
-    if (exported > 0) notify(t(locale, '设计稿已导出。', 'Design exported.'));
+    if (exported.length > 0) notify(t(locale, '设计稿已导出。', 'Design exported.'));
   };
 
   const addDesignToConversation = async (designId: string): Promise<void> => {
@@ -1004,7 +1007,7 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
   const menuDesign = designs.find((design) => design.id === imageMenu?.designId);
   const imageMenuActions: ImageMenuAction[] = menuDesign ? [
     { id: 'reference', label: t(locale, '添加到对话', 'Add to conversation'), icon: 'message-square', disabled: readOnly || attachments.some((attachment) => attachment.assetId === menuDesign.assetId), run: () => { void addDesignToConversation(menuDesign.id).catch(() => notify(t(locale, '添加图片失败，请重试。', 'Could not add the image. Try again.'))); } },
-    { id: 'export', label: t(locale, '导出图片', 'Export image'), icon: 'canvas-export', disabled: !libraryId, run: () => { void exportSelected([menuDesign]).catch(() => notify(t(locale, '导出失败，请重试。', 'Export failed. Try again.'))); } },
+    { id: 'export', label: t(locale, '导出图片', 'Export image'), icon: 'canvas-export', disabled: !libraryId, run: () => { void exportSelected([menuDesign]).catch((error: unknown) => notify(error instanceof Error && /AGENT_EXPORT_DIRECTORY_(REQUIRED|INVALID)/u.test(error.message) ? t(locale, '请在设置中选择可用的导出目录。', 'Choose an available export folder in Settings.') : t(locale, '导出失败，请重试。', 'Export failed. Try again.'))); } },
     { id: 'export-psd', label: t(locale, '导出分层 PSD', 'Export layered PSD'), icon: 'canvas-export', disabled: !libraryId, run: () => { if (libraryId) psdExportStore.start({ libraryId, projectId: project.id, design: menuDesign }); } },
     ...imageTools.map((tool, index) => ({ id: tool, label: t(locale, imageToolCopy[tool].zh, imageToolCopy[tool].en), icon: imageToolCopy[tool].icon, separator: index === 0, disabled: readOnly || imageToolSubmitting || Boolean(detectingWatermark), run: () => configureImageTool(tool, menuDesign) })),
     ...(menuDesign.kind === 'reference' ? [{ id: 'remove-reference', label: t(locale, '移除参考图层', 'Remove reference layer'), icon: 'canvas-remove-reference', separator: true, destructive: true, disabled: readOnly || removingReference, run: () => { void removeSelectedReferences([menuDesign]); } }] : []),
@@ -1103,6 +1106,7 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
         <section className="project-image-pane workspace-pane" aria-label={t(locale, '图片画布', 'Image canvas')} hidden={panelLayout === 'chat'}>
           <header className="workspace-pane__header"><span className="workspace-pane__tab"><Icon name="image" size={15} />{t(locale, '画布', 'Canvas')}</span><span className="workspace-pane__count">{designs.length}</span><div className="workspace-pane__spacer" /><span className="workspace-pane__hint">{t(locale, '右键图片使用工具 · 双击添加到对话', 'Right-click for tools · Double-click to reference')}</span></header>
           <div className="project-image-pane__stage">
+          {visibleExports.length > 0 && <div className="canvas-export-results" role="status" aria-label={t(locale, '导出结果', 'Export results')}><span>{t(locale, `已导出 ${visibleExports.length} 个文件`, `Exported ${visibleExports.length} ${visibleExports.length === 1 ? 'file' : 'files'}`)}</span><ul>{visibleExports.map((entry) => <li key={entry.path}><ExportFileLink {...entry} locale={locale} /></li>)}</ul><IconButton name="x" label={t(locale, '关闭导出结果', 'Dismiss export results')} onClick={() => setCanvasExports([])} /></div>}
       {detectingWatermark && <div className="project-canvas-tool-panel__heading" role="status" aria-label={t(locale, '正在识别水印', 'Detecting watermarks')}><span>{stoppingWatermark ? t(locale, '正在停止…', 'Stopping…') : t(locale, '正在识别水印…', 'Detecting watermarks…')}</span><Button disabled={stoppingWatermark} onClick={() => { void stopWatermarkDetection(); }}>{stoppingWatermark ? t(locale, '正在停止…', 'Stopping…') : t(locale, '停止识别', 'Stop detection')}</Button></div>}
       {activeTool && selectedDesigns.length === 1 && <div className="project-canvas-tool-panel" role="dialog" aria-label={t(locale, imageToolCopy[activeTool].zh, imageToolCopy[activeTool].en)}>
         <header className="project-canvas-tool-panel__heading">

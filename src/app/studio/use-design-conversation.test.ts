@@ -31,7 +31,7 @@ it('sends a regular composer message as scoped guidance to the running conversat
   const { result } = renderHook(() => useDesignConversation({ ...scope, readOnly: false, notify: vi.fn() }));
   await waitFor(() => expect(result.current.runs).toHaveLength(1));
   await act(async () => { expect(await result.current.send('Make it blue', [], ['reference'], { imageCount: 1, generationRatio: 'original' })).toBe(true); });
-  expect(sendAgentMessage).toHaveBeenCalledWith({ ...scope, runId: 'run', message: 'Make it blue', assetIds: ['reference'], preferences: { imageCount: 1, generationRatio: 'original' } });
+  expect(sendAgentMessage).toHaveBeenCalledWith({ ...scope, traceId: expect.stringMatching(/^message-/u), runId: 'run', message: 'Make it blue', assetIds: ['reference'], preferences: { imageCount: 1, generationRatio: 'original' } });
   expect(result.current.runs[0]?.pendingGuidance).toBe(true);
 });
 
@@ -155,4 +155,24 @@ it('ignores a delayed message acknowledgment after leaving and reopening the sam
   await waitFor(() => expect(result.current.ready).toBe(true));
   await act(async () => { finishSend(run()); expect(await sending).toBe(false); });
   expect(result.current.runs).toEqual([]);
+});
+
+
+it('records local blocking reasons and carries one trace identity into an accepted send', async () => {
+  const diagnostics: Array<Record<string, unknown>> = [];
+  const sendAgentMessage = vi.fn<(input: import('../../platform/agent-contracts').AgentMessageInput) => Promise<AgentRun>>(async () => run());
+  window.designhub = { listAgentRuns: async () => [], sendAgentMessage,
+    recordAgentDiagnostic: async (event) => { diagnostics.push(event); return true; },
+  };
+  const { result, rerender } = renderHook(({ readOnly }) => useDesignConversation({ ...scope, readOnly, notify: vi.fn() }), { initialProps: { readOnly: true } });
+  await waitFor(() => expect(result.current.ready).toBe(true));
+  await act(async () => { expect(await result.current.send('PRIVATE PROMPT', [], [], {})).toBe(false); });
+  expect(diagnostics).toContainEqual(expect.objectContaining({ event: 'client.send.rejected', reason: 'WORKSPACE_READ_ONLY', traceId: expect.any(String) }));
+  expect(sendAgentMessage).not.toHaveBeenCalled();
+  rerender({ readOnly: false });
+  await act(async () => { expect(await result.current.send('PRIVATE PROMPT', [], [], {})).toBe(true); });
+  const posted = sendAgentMessage.mock.calls[0]![0];
+  expect(diagnostics).toContainEqual(expect.objectContaining({ event: 'client.send.started', traceId: posted.traceId }));
+  expect(diagnostics).toContainEqual(expect.objectContaining({ event: 'client.send.accepted', traceId: posted.traceId }));
+  expect(JSON.stringify(diagnostics)).not.toContain('PRIVATE PROMPT');
 });

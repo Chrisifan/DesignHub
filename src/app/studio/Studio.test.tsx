@@ -10,6 +10,7 @@ import { defaultAgentBudgetLimits, type AgentRun } from '../../features/agent/ru
 vi.mock('./ProjectCanvas', () => ({
   ProjectCanvas: ({ project, onBack, onGenerationRatioChange }: { project: Project; onBack: () => void; onGenerationRatioChange: (ratio: '1:1') => void }) => (
     <div>
+      <output aria-label="Project name">{project.name}</output>
       <output aria-label="Project update time">{project.updatedAt}</output>
       <button onClick={() => onGenerationRatioChange('1:1')}>Update project</button>
       <button onClick={onBack}>Return home</button>
@@ -89,6 +90,35 @@ it('starts home design requests through the same conversation engine without a s
   const input = await screen.findByRole('textbox', { name: 'Design request' });
   fireEvent.change(input, { target: { value: 'Discuss a restrained poster layout' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send and create project' }));
-  await waitFor(() => expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ libraryId: library.libraryId, projectId: 'created', message: 'Discuss a restrained poster layout' })));
+  await waitFor(() => expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+    libraryId: library.libraryId, projectId: 'created', message: 'Discuss a restrained poster layout',
+    preferences: expect.objectContaining({ automaticProjectName: 'Untitled project' }),
+  })));
   expect(legacy).not.toHaveBeenCalled();
+});
+
+it('updates the open project name when the first-message model summary arrives', async () => {
+  const listeners: Array<(run: AgentRun) => void> = [];
+  window.designhub = {
+    listActiveProjects: async () => [],
+    createProjectContainer: async () => ({ projectId: 'created' }),
+    sendAgentMessage: async () => null,
+    onAgentRunChanged: (listener) => { listeners.push(listener); return () => undefined; },
+  };
+  renderStudio();
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Design request' }), { target: { value: 'Create a blue poster' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send and create project' }));
+  await waitFor(() => expect(screen.getByLabelText('Project name')).toHaveTextContent('Untitled project'));
+
+  const now = new Date().toISOString();
+  const run: AgentRun = {
+    version: 1, id: 'run-name', libraryId: library.libraryId, projectId: 'created', goal: 'Create a blue poster',
+    preferences: { automaticProjectName: 'Untitled project' }, generatedProjectName: 'Blue poster',
+    messages: [{ id: 'message-name', role: 'user', text: 'Create a blue poster', createdAt: now }],
+    state: 'running', steps: [], artifacts: [], acceptance: { status: 'unverified', checks: [] },
+    budget: { limits: { ...defaultAgentBudgetLimits }, used: { toolExecutions: 0, imageCalls: 0, reasoningCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null },
+    approvals: [], createdAt: now, updatedAt: now, planningComplete: false, revision: 1,
+  };
+  act(() => listeners.forEach((listener) => listener(run)));
+  await waitFor(() => expect(screen.getByLabelText('Project name')).toHaveTextContent('Blue poster'));
 });

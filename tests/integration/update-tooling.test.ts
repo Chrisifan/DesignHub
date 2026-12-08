@@ -6,7 +6,7 @@ import { expect, it } from 'vitest';
 import { normalizeUpdateConfig, buildEnvironment, saveUpdateConfig, loadUpdateConfig, checkUpdatePrerequisites } from '../../scripts/updates/config.mjs';
 import { startUpdateServer } from '../../scripts/updates/server.mjs';
 
-it('defaults to an isolated local test channel and validates platform and origin', () => {
+it('validates the local HTTP build mode and validates platform and origin', () => {
   expect(normalizeUpdateConfig({ channel: 'test', baseUrl: 'http://127.0.0.1:18765/', arch: 'arm64' }, 'darwin')).toMatchObject({ channel: 'test', baseUrl: 'http://127.0.0.1:18765/', arch: 'arm64', port: 18765 });
   for (const baseUrl of ['http://example.com/', 'http://127.0.0.1.evil.test/', 'https://user:pass@example.com/', 'https://example.com/?token=x']) {
     expect(() => normalizeUpdateConfig({ channel: 'test', baseUrl, arch: 'x64' }, 'win32')).toThrow();
@@ -49,18 +49,26 @@ it('requires a real mac signing identity for test builds but permits unsigned Wi
 
 it('serves the configured prefix, disables manifest caching and rejects traversal and private files', async () => {
   const root = await mkdtemp(join(tmpdir(), 'designhub-update-server-'));
-  await mkdir(join(root, 'test/darwin/arm64'), { recursive: true });
-  await writeFile(join(root, 'test/darwin/arm64/latest.json'), '{"version":"0.1.1"}');
+  await mkdir(join(root, 'darwin/arm64'), { recursive: true });
+  await writeFile(join(root, 'darwin/arm64/latest.json'), '{"version":"0.1.1"}');
   await writeFile(join(root, 'secret.p12'), 'private');
+  const icon = await readFile(new URL('../../build/icons/formelier.ico', import.meta.url));
+  await writeFile(join(root, 'formelier.ico'), icon);
   const server = await startUpdateServer({ root, port: 0, prefix: '/updates/' });
   try {
-    const response = await fetch(`${server.url}test/darwin/arm64/latest.json`);
+    const response = await fetch(`${server.url}darwin/arm64/latest.json`);
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toContain('no-store');
     expect(await response.json()).toEqual({ version: '0.1.1' });
+    const iconResponse = await fetch(`${server.url}formelier.ico`);
+    expect(iconResponse.status).toBe(200);
+    expect(iconResponse.headers.get('content-type')).toBe('image/x-icon');
+    expect(Buffer.from(await iconResponse.arrayBuffer())).toEqual(icon);
+    expect((await fetch(`${server.url}other.ico`)).status).toBe(404);
+    expect((await fetch(`${server.url}test/darwin/arm64/latest.json`)).status).toBe(404);
     expect((await fetch(`${server.url}secret.p12`)).status).toBe(404);
     expect((await fetch(`${server.url}%2e%2e%2fpackage.json`)).status).toBe(404);
     expect((await fetch(`${server.url}test/`)).status).toBe(404);
-    expect((await fetch(`${server.url}test/darwin/arm64/latest.json`, { method: 'POST' })).status).toBe(405);
+    expect((await fetch(`${server.url}darwin/arm64/latest.json`, { method: 'POST' })).status).toBe(405);
   } finally { await server.close(); }
 });

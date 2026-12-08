@@ -30,7 +30,7 @@ for (const theme of ['dark', 'light'] as const) {
     }
     await page.getByRole('button', { name: '展开侧栏', exact: true }).click();
     await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(232);
-    await expect(page.locator('.workspace-pane:visible').first()).toHaveCSS('border-top-left-radius', '12px');
+    await expect(page.locator('.workspace-pane:visible').first()).toHaveCSS('border-top-left-radius', '8px');
     await sidebar.getByRole('group', { name: '主导航' }).getByRole('button', { name: '首页', exact: true }).click();
     await page.getByRole('button', { name: '收起侧栏', exact: true }).click();
     await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(56);
@@ -57,7 +57,7 @@ test('sidebar follows the reference groups, compact project rows and navigation 
   await expect(page.getByRole('complementary', { name: '项目列表' })).toBeVisible();
   await page.getByRole('button', { name: '收起侧栏', exact: true }).click();
   await page.getByRole('button', { name: '后退', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '欢迎使用 Design Hub' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '欢迎使用 Formelier' })).toBeVisible();
   await page.getByRole('button', { name: '前进', exact: true }).click();
   await expect(page.getByRole('complementary', { name: '项目列表' })).toBeVisible();
   await page.getByRole('button', { name: '展开侧栏', exact: true }).click();

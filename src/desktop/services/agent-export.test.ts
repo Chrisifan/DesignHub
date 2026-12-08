@@ -1,10 +1,26 @@
 // @vitest-environment node
-import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { expect, it } from 'vitest';
 import { createAgentExportService } from './agent-export';
+
+it('uses the persisted export preference on a new session and applies folder changes to subsequent exports', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'agent-export-preference-')));
+  try {
+    const other = await realpath(await mkdtemp(join(tmpdir(), 'agent-export-other-')));
+    try {
+      const bytes = await sharp({ create: { width: 1, height: 1, channels: 3, background: 'red' } }).png().toBuffer();
+      let directory = root;
+      const service = createAgentExportService({ loadImage: async () => bytes, saveReceipt: async () => undefined, loadReceipt: async () => undefined, getDirectory: async () => directory });
+      const input = { projectId: 'project', runId: 'run', stepId: 'first', assetId: 'asset', format: 'png' as const, signal: new AbortController().signal };
+      expect((await service.export(input)).path.startsWith(root)).toBe(true);
+      directory = other;
+      expect((await service.export({ ...input, stepId: 'second' })).path.startsWith(other)).toBe(true);
+    } finally { await rm(other, { recursive: true, force: true }); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 it('exports once to a chosen directory and reuses its stable receipt after a retry', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'agent-export-'));

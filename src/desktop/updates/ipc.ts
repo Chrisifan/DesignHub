@@ -9,10 +9,10 @@ export const registerUpdateHandlers = (options: {
   service: UpdateService;
 }): void => {
   for (const action of ['status', 'check', 'download', 'install'] as const) {
-    options.ipc.handle(`app-update:${action}`, (event) => {
+    options.ipc.handle(`app-update:${action}`, (event, installAfterDownload) => {
       const window = options.getWindow(); const url = options.getTrustedUrl();
       if (!window || !url || !isTrustedProjectLibraryRequest(event as never, window, url)) return null;
-      return options.service[action]();
+      return action === 'download' ? options.service.download(installAfterDownload === true) : options.service[action]();
     });
   }
 };

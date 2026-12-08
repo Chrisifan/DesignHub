@@ -1,47 +1,74 @@
-# Windows HTTP 升级实验：0.1.6 → 0.1.7
+# Windows HTTP 升级实验：Formelier
 
-更新根地址已编译到本次两个测试包：`http://118.25.196.78/designhub/`（HTTP 80 端口）。应用检查的清单是 `http://118.25.196.78/designhub/test/win32/x64/latest.json`。
+当前源码构建出的应用名为 **Formelier**，Setup 为 `Formelier-<版本> Setup.exe`，更新包为 `formelier-<版本>-full.nupkg`。本指南使用 `0.1.8 → 0.1.9` 举例；这不是已完成构建或服务器部署的声明。
 
-仅 `test` 通道额外接受指定 IP 118.25.196.78 的 HTTP；任意公网 HTTP 仍被拒绝，`stable` 仍要求 HTTPS。HTTP 和未签名测试包不能防止传输被篡改，只用于可控测试。源码中的 SHA-256 校验用于核对上传文件，不能替代签名和 HTTPS。
+更新根地址：`http://118.25.196.78/designhub/`。Windows x64 使用：
 
-## 本次文件
+- 清单：`http://118.25.196.78/designhub/win32/x64/latest.json`
+- 更新目录：`http://118.25.196.78/designhub/win32/x64/releases/<版本>/`
+- 安装列表图标：`http://118.25.196.78/designhub/formelier.ico`
 
-- 首装：`out/windows-installer-0.1.6/test/win32/x64/releases/0.1.6/DesignHubTest-0.1.6 Setup.exe`。
-- 更新：`out/windows-installer-0.1.7/test/win32/x64/releases/0.1.7/`，包含 `RELEASES`、`.nupkg`、Setup 和 `SHA256SUMS`。
-- 部署目录：`out/http-upgrade-experiment/`。`public/` 含两个完整版本的 release 目录，初始 `latest.json` 指向 0.1.6；`publish/` 含分别指向两个版本的清单；`nginx.conf` 是独立站点示例。
+路径没有 `test/` 或 `stable/`。内部构建仍设置 `DESIGNHUB_UPDATE_CHANNEL=test`，用于允许指定实验 IP 的 HTTP 和未签名 Windows 验证包；正式构建仍要求 HTTPS 和签名。两种模式使用相同应用身份与目录结构，需要隔离时必须配置不同的根地址。HTTP 实验只用于内部验证。
 
-旧 0.1.3 包的更新地址仍是 localhost，不能靠服务器改变它。先手动安装 0.1.6。两个新包都叫 DesignHubTest，使用相同的 Squirrel 应用身份、独立测试通道；升级测试时只手动安装旧版，不要双击 0.1.7 Setup。
+**旧包迁移：**已经生成的 0.1.6/0.1.7 DesignHubTest 安装包仍访问 `/designhub/test/...`，其 Squirrel 包标识为 `designhub_test`。它们不会因为移动服务器文件就变成 Formelier。先手动安装一次新的 Formelier 旧版（示例 0.1.8），随后才能验证 Formelier 0.1.8 → 0.1.9 的自动更新。先退出旧应用，保留原项目库；新内部验证包继续使用历史测试配置目录。若项目库未自动打开，可手动选择原库。
 
-## 1. 上传到服务器
+## 1. 生成两个递增版本
 
-服务器需要已有 SSH 登录、Nginx，云安全组和主机防火墙允许 TCP 80。把下面的 `USER` 换成你自己的服务器账号。先在 Mac 的项目根目录执行：
+在 Windows 仓库运行更新助手，配置相同的更新根地址和 x64，然后执行：
 
-```bash
-ssh USER@118.25.196.78 'mkdir -p ~/designhub-http-lab'
-scp -r out/http-upgrade-experiment/. USER@118.25.196.78:~/designhub-http-lab/
+```powershell
+pnpm install --frozen-lockfile
+pnpm updates:setup
+pnpm updates:build --version=0.1.8
+pnpm updates:build --version=0.1.9
 ```
 
-登录服务器执行（需要 sudo 权限）：
+首次配置选择本机测试模式，但把根地址填写为 `http://118.25.196.78/designhub/`。本机服务不需要运行；文件将上传到服务器。
 
-```bash
-sudo mkdir -p /srv/designhub-updates
-sudo cp -R ~/designhub-http-lab/public/. /srv/designhub-updates/
-sudo find /srv/designhub-updates -type d -exec chmod 755 {} +
-sudo find /srv/designhub-updates -type f -exec chmod 644 {} +
-(cd /srv/designhub-updates/test/win32/x64/releases/0.1.6 && sha256sum -c SHA256SUMS)
-(cd /srv/designhub-updates/test/win32/x64/releases/0.1.7 && sha256sum -c SHA256SUMS)
+Mac 上可使用 GitHub Actions 的 **Windows installer** 工作流。在 `codex/windows-installer-*` 分支推送会构建这两个版本；从 Artifacts 下载 `Formelier-windows-x64-0.1.8` 和 `Formelier-windows-x64-0.1.9`。构建产物中的文件结构为：
+
+```text
+formelier.ico
+win32/x64/latest.json
+win32/x64/releases/<版本>/Formelier-<版本> Setup.exe
+win32/x64/releases/<版本>/formelier-<版本>-full.nupkg
+win32/x64/releases/<版本>/RELEASES
+win32/x64/releases/<版本>/SHA256SUMS
 ```
 
-若 IP 上还没有 Nginx 站点，参考以下完整 server 块，新建对应站点配置；已有站点就把两个 `location` 合并到该 IP 的 HTTP server 块，避免重复的 server_name：
+本机助手生成的首装包另外保存在 `out/update-installers/win32/x64/<版本>/`。先保留两个版本的文件；只把初始清单（0.1.8）作为服务器的 `latest.json`，把 0.1.9 的清单另存为 `latest-0.1.9.json`，留到第 4 步发布。
+
+## 2. 上传服务器文件
+
+服务器每次上传限制为 500 MB：逐个上传文件，不必把两份完整安装包打成一个大 ZIP。旧版 Setup 仅用于 Windows 首装，不必上传服务器；自动升级需要新版 `.nupkg`、`RELEASES`、清单和图标。若需重复验证初始版本的下载，也可保留旧版更新文件。
+
+将新版本的 `.nupkg`、`RELEASES`、`SHA256SUMS` 放到服务器 `/srv/designhub-updates/win32/x64/releases/0.1.9/`。把 0.1.8 的 `latest.json` 放到 `/srv/designhub-updates/win32/x64/latest.json`，把 `formelier.ico` 放到 `/srv/designhub-updates/formelier.ico`。把待发布的 0.1.9 清单暂放在 `~/latest-0.1.9.json`。
+
+服务器校验：
+
+```bash
+cd /srv/designhub-updates/win32/x64/releases/0.1.9
+sha256sum --ignore-missing -c SHA256SUMS
+```
+
+此处没有上传 Setup，因此忽略清单中缺失的 Setup 项；输出必须包含 `.nupkg` 和 `RELEASES` 的 `OK`。本地保留的完整 Artifact 可执行不带 `--ignore-missing` 的校验。发布目录只放升级文件，文件需允许 Nginx 读取。
+
+在已有 HTTP server 块中加入以下配置；服务器还需允许 TCP 80：
 
 ```nginx
 server {
     listen 80;
     server_name 118.25.196.78;
 
-    location = /designhub/test/win32/x64/latest.json {
-        alias /srv/designhub-updates/test/win32/x64/latest.json;
+    location = /designhub/win32/x64/latest.json {
+        alias /srv/designhub-updates/win32/x64/latest.json;
         default_type application/json;
+        add_header Cache-Control "no-store" always;
+        limit_except GET HEAD { deny all; }
+    }
+    location = /designhub/formelier.ico {
+        alias /srv/designhub-updates/formelier.ico;
+        default_type image/x-icon;
         add_header Cache-Control "no-store" always;
         limit_except GET HEAD { deny all; }
     }
@@ -54,61 +81,52 @@ server {
 }
 ```
 
-检查并重载：`sudo nginx -t && sudo systemctl reload nginx`。这个路径必须直接返回文件，不能跳转到登录页、HTTPS 或其他地址。不需要数据库或更新 API。不要把源码、密钥或证书放到该目录。
+已有同一 IP 站点时只合并 location，避免重复 server_name。运行 `sudo nginx -t && sudo systemctl reload nginx`。这些 URL 必须直接返回文件，不能重定向到登录页或其他地址。
 
-## 2. 从 Windows 验证网络，然后安装旧版
+## 3. Windows 首装并记录数据
 
-Windows PowerShell 执行：
+PowerShell：
 
 ```powershell
 $base = 'http://118.25.196.78/designhub'
-$manifest = Invoke-RestMethod "$base/test/win32/x64/latest.json"
-$manifest.version
+(Invoke-RestMethod "$base/win32/x64/latest.json").version
+Invoke-WebRequest -UseBasicParsing -Method Head "$base/formelier.ico" | Select-Object StatusCode
 ```
 
-预期显示 `0.1.6`。如果失败，先检查 Nginx 路径、TCP 80 和文件权限；此时不要继续升级操作。
+预期版本 `0.1.8`，图标返回 200。先确认图标可访问，再安装 `Formelier-0.1.8 Setup.exe`。退出旧应用并打开新安装的 Formelier；确认当前版本 0.1.8。检查资源管理器、开始菜单、任务栏和“已安装的应用”图标。
 
-退出已有 DesignHubTest，双击 0.1.6 Setup 安装。打开后等待至少 30 秒，使安装器锁释放。在设置的“应用更新”区确认当前版本为 0.1.6；检查更新应显示已是最新版本。
+使用专门的测试项目库，创建项目、导入图片、调整画布位置并配置测试模型连接。关闭再打开确认保存成功。原测试版的配置和项目库不要删除。
 
-使用专门的测试项目库（建议放在 Windows 本地磁盘）。创建测试项目、导入一张图片、调整画布位置，配置一个测试模型连接。记录项目名和画布位置，关闭再重开确认保存成功。此步骤用来对比升级前后的数据。
+## 4. 发布新版清单
 
-## 3. 发布 0.1.7 清单
-
-两个版本的 release 文件已经上传并校验后，在服务器执行以下原子替换。不要覆盖任何已发布的版本文件：
+新版更新文件校验完成后，原子替换清单：
 
 ```bash
-sudo cp ~/designhub-http-lab/publish/latest-0.1.7.json /srv/designhub-updates/test/win32/x64/latest.json.next
-sudo chmod 644 /srv/designhub-updates/test/win32/x64/latest.json.next
-sudo mv /srv/designhub-updates/test/win32/x64/latest.json.next /srv/designhub-updates/test/win32/x64/latest.json
+sudo cp ~/latest-0.1.9.json /srv/designhub-updates/win32/x64/latest.json.next
+sudo chmod 644 /srv/designhub-updates/win32/x64/latest.json.next
+sudo mv /srv/designhub-updates/win32/x64/latest.json.next /srv/designhub-updates/win32/x64/latest.json
 ```
 
-从 Windows 再验证：
+PowerShell 验证：
 
 ```powershell
-$manifest = Invoke-RestMethod "$base/test/win32/x64/latest.json"
+$manifest = Invoke-RestMethod "$base/win32/x64/latest.json"
 $manifest.version
-$feed = "$base/test/win32/x64/$($manifest.releaseDirectory)RELEASES"
+$feed = "$base/win32/x64/$($manifest.releaseDirectory)RELEASES"
 (Invoke-WebRequest -UseBasicParsing $feed).Content
-Invoke-WebRequest -UseBasicParsing -Method Head "$base/test/win32/x64/releases/0.1.7/designhub_test-0.1.7-full.nupkg" | Select-Object StatusCode
+Invoke-WebRequest -UseBasicParsing -Method Head "$base/win32/x64/releases/0.1.9/formelier-0.1.9-full.nupkg" | Select-Object StatusCode
 ```
 
-预期：版本 `0.1.7`、RELEASES 中包名为 `designhub_test-0.1.7-full.nupkg`、包的 HEAD 请求返回 200。
+预期版本 `0.1.9`，RELEASES 中包名为 `formelier-0.1.9-full.nupkg`，包返回 200。不能只重命名 `.nupkg`；包的内部身份、RELEASES 与构建配置必须一致。
 
-## 4. 在应用内完成升级
+## 5. 在应用内验证升级
 
-回到已安装的 0.1.6：设置 → 应用更新 → 检查更新 → 下载更新。下载完成后先选择稍后安装，确认应用仍可操作；结束模型、批处理和导出任务，再点击“重启并安装”。
+只运行已安装的 0.1.8，不要双击 0.1.9 Setup。应用启动约 30 秒后、之后每 30 分钟自动检查；也可从设置手动检查。
 
-应用重新打开后检查：当前版本变为 0.1.7；测试项目、图片、画布位置和模型连接仍保留。重新运行一次模型连接测试。再次检查更新应显示已是最新版本。在 Nginx access.log 中应能看到 latest.json、RELEASES 和 nupkg 的 GET 请求。
+发现更新后，左下角显示更新图标。点击并确认“下载并更新”，图标按收到的实际字节显示百分比；到 100% 后继续校验，原生更新器准备完成后自动保存并重启安装。有活跃任务或保存失败时保留“已就绪”，任务完成后点击“重启并安装”。
 
-可在下载就绪后启动一个模型任务，再尝试重启安装：应被阻止或延后；任务结束后才允许安装。此项需在真实 Windows 安装版操作，不以单元测试替代。
+重启后确认版本 0.1.9，项目、图片、画布位置和模型连接仍保留，再运行一次模型连接测试。还需验证下载失败重试，以及活跃模型/批处理任务阻止重启。Nginx 日志应包含 `latest.json`、`RELEASES` 和 `.nupkg` 请求；客户端缓存交给原生更新器后，不应第二次从公网下载同一包。
 
-## 排查与重复实验
+Windows ARM 虚拟机运行 x64 包会使用模拟层，仍需在 Intel/AMD Windows 实机补验。重复实验优先恢复首装前虚拟机快照；回退清单不会使已安装客户端自动降级。
 
-- 旧包仍访问 localhost：确认安装的是这里的 0.1.6；0.1.3 不能用于这次服务器升级实验。
-- 清单可打开但应用无法发现：核对当前版本低于服务器版本、通道为 test、架构为 x64，检查返回是否有重定向或缓存。
-- 可以发现但下载失败：核对同一版本目录下 RELEASES 和 nupkg 存在、未被重命名或改写；重新运行 sha256sum 并查看 Nginx 请求日志。
-- 下载完成但不能安装：先结束活跃任务并等保存完成，确保当前运行的是 Setup 安装版。
-- 在 ARM Windows 虚拟机里运行 x64 包会使用模拟层，结果仍需在 Intel/AMD Windows 实机补验。
-- 需要重复从 0.1.6 开始时，优先恢复安装前的虚拟机快照；不要把修改清单指回旧版当成自动降级。安装后可能保留已下载的新版本缓存，单纯改清单不能清除它。
-
-打包与文件验证不代表已经在该服务器完成发布，也不代表实际 Windows 安装升级已验收。本次产物附带构建信息和校验值，应在执行实验后记录实际结果。
+此前 `out/windows-installer-0.1.6`、`out/windows-installer-0.1.7` 和 HTTP 实验 ZIP 是历史产物，名称与路径不会被本次源码变更改写。需要重新构建才能验证新名称、图标、无 test 路径和准确进度；脚本测试通过不等于真实 Windows 安装升级已经验收。

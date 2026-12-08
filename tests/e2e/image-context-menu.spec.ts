@@ -80,10 +80,13 @@ test('right-clicking any canvas image or result thumbnail exposes its tools and 
   await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await thumbnail.click({ button: 'right' });
   await expect(menu).toBeInViewport();
-  const menuBounds = (await menu.boundingBox())!;
-  expect(menuBounds.x).toBeGreaterThanOrEqual(8);
-  expect(menuBounds.x + menuBounds.width).toBeLessThanOrEqual(732);
-  expect(menuBounds.y + menuBounds.height).toBeLessThanOrEqual(552);
+  // The portal clamps its position after mounting; wait for that layout to settle.
+  await expect(async () => {
+    const menuBounds = (await menu.boundingBox())!;
+    expect(menuBounds.x).toBeGreaterThanOrEqual(8);
+    expect(menuBounds.x + menuBounds.width).toBeLessThanOrEqual(732);
+    expect(menuBounds.y + menuBounds.height).toBeLessThanOrEqual(552);
+  }).toPass({ timeout: 5000 });
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 1280, height: 800 });
   await thumbnail.click({ button: 'right' });

@@ -15,7 +15,7 @@ import { createDesignAgentService } from './design-agent-service';
 import type { OpenAICompatibleAdapter } from '../../features/providers/adapter';
 import type { AgentStepInput } from '../../features/agent/run-model';
 
-const plan = (steps: AgentStepInput[]) => ({ text: '', toolCalls: [{ id: 'plan', type: 'function' as const, function: { name: 'propose_steps', arguments: JSON.stringify({ steps }) } }], cost: null });
+const plan = (steps: AgentStepInput[], projectName?: unknown) => ({ text: '', toolCalls: [{ id: 'plan', type: 'function' as const, function: { name: 'propose_steps', arguments: JSON.stringify({ steps, ...(projectName === undefined ? {} : { projectName }) }) } }], cost: null });
 
 const fixture = async (settings: { failImportOnce?: boolean; enabled?: boolean; toolMode?: 'native' | 'structured'; context?: { maxInputTokens: number; modelContextTokens: number; reservedOutputTokens: number }; recognize?: (bytes: Uint8Array) => Promise<{ text: string; confidence: number }> } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'designhub-orchestration-'));
@@ -76,6 +76,52 @@ it('discards unsolicited export and its success reply while finishing the canvas
     expect(result.steps.some((step) => ['unsolicited-export', 'false-reply'].includes(step.id))).toBe(false);
     expect(result.steps.at(-1)?.summary).toContain('画布');
     expect(result.artifacts.some((artifact) => artifact.designId)).toBe(true);
+  } finally { await f.close(); }
+});
+
+it('applies the model-generated semantic name to an automatically named first project request', async () => {
+  const f = await fixture();
+  try {
+    await f.projects.updateProjectMetadata({ libraryId: f.libraryId, projectId: f.projectId, patch: { name: '未命名项目' } });
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(plan([
+      { id: 'reply', tool: 'discuss', params: { purpose: 'reply', message: '项目已准备好。' } },
+    ], '春季新品发布海报'));
+    const run = await f.service.runtime.submit({
+      libraryId: f.libraryId,
+      projectId: f.projectId,
+      goal: '设计一张春季新品发布海报，突出轻盈的春日氛围',
+      preferences: { automaticProjectName: '未命名项目' },
+    });
+    await f.service.runtime.flush();
+    await expect(f.projects.getProjectMetadata(f.projectId)).resolves.toMatchObject({ name: '春季新品发布海报' });
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+    expect(f.service.runtime.get(run.id)?.generatedProjectName).toBe('春季新品发布海报');
+  } finally { await f.close(); }
+});
+
+it('keeps the default name when the model returns an invalid project summary', async () => {
+  const f = await fixture();
+  try {
+    await f.projects.updateProjectMetadata({ libraryId: f.libraryId, projectId: f.projectId, patch: { name: 'Untitled project' } });
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(plan([
+      { id: 'reply', tool: 'discuss', params: { purpose: 'reply', message: 'Ready.' } },
+    ], 'A title\nwith a line break'));
+    await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Make a poster', preferences: { automaticProjectName: 'Untitled project' } });
+    await f.service.runtime.flush();
+    await expect(f.projects.getProjectMetadata(f.projectId)).resolves.toMatchObject({ name: 'Untitled project' });
+  } finally { await f.close(); }
+});
+
+it('does not replace a project name changed by the user before the model summary arrives', async () => {
+  const f = await fixture();
+  try {
+    await f.projects.updateProjectMetadata({ libraryId: f.libraryId, projectId: f.projectId, patch: { name: '用户手动命名' } });
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(plan([
+      { id: 'reply', tool: 'discuss', params: { purpose: 'reply', message: '项目已准备好。' } },
+    ], '春季新品发布海报'));
+    await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '设计春季新品海报', preferences: { automaticProjectName: '未命名项目' } });
+    await f.service.runtime.flush();
+    await expect(f.projects.getProjectMetadata(f.projectId)).resolves.toMatchObject({ name: '用户手动命名' });
   } finally { await f.close(); }
 });
 
