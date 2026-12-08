@@ -18,8 +18,7 @@ it('keeps the Formelier identity in HTTP mode and overrides only packaged versio
   expect(config.packagerConfig.appBundleId).toBe('com.chrisifan.designhub');
   expect(config.packagerConfig.appVersion).toBe('0.1.1');
   expect(config.packagerConfig.icon).toBe('build/icons/formelier');
-  const squirrel = config.makers.find((maker) => maker.name === 'squirrel')!;
-  await squirrel.prepareConfig('x64');
+  const squirrel = config.makers.find((maker) => maker.name === '@electron-forge/maker-squirrel')!;
   expect(squirrel.config).toMatchObject({ name: 'formelier', setupIcon: 'build/icons/formelier.ico', iconUrl: 'http://118.25.196.78/designhub/formelier.ico' });
   expect(config.packagerConfig).not.toHaveProperty('osxNotarize');
   const metadata = await config.hooks.readPackageJson(config as never, { name: 'designhub', version: '0.1.0' });
@@ -42,8 +41,7 @@ it('uses the same branded identity and configured icon origin for stable builds 
   vi.stubEnv('DESIGNHUB_UPDATE_BASE_URL', 'https://downloads.example.com/formelier/');
   const { default: config } = await import('../../forge.config');
   expect(config.packagerConfig.name).toBe('Formelier');
-  const squirrel = config.makers.find((maker) => maker.name === 'squirrel')!;
-  await squirrel.prepareConfig('x64');
+  const squirrel = config.makers.find((maker) => maker.name === '@electron-forge/maker-squirrel')!;
   expect(squirrel.config).toMatchObject({ name: 'formelier', iconUrl: 'https://downloads.example.com/formelier/formelier.ico' });
   const directory = await mkdtemp(join(tmpdir(), 'formelier-package-hook-'));
   await writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'designhub', version: '0.2.0', main: 'main.cjs' }));

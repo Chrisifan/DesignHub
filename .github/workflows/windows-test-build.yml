@@ -56,6 +56,21 @@ jobs:
         run: pnpm exec vitest run --config vitest.config.ts src/desktop/updates tests/integration/update-streaming.test.ts tests/integration/update-tooling.test.ts tests/integration/update-artifacts.test.ts tests/integration/update-build-config.test.ts
       - name: Make unsigned test installer
         run: pnpm make --arch=x64 --targets @electron-forge/maker-squirrel
+      - name: Verify generated installer metadata
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $package = Join-Path 'out/make/squirrel.windows/x64' "formelier-$env:DESIGNHUB_BUILD_VERSION-full.nupkg"
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $package))
+          try {
+            $spec = @($archive.Entries | Where-Object { $_.FullName -like '*.nuspec' })
+            if ($spec.Count -ne 1) { throw 'EXPECTED_ONE_NUSPEC' }
+            $reader = [IO.StreamReader]::new($spec[0].Open())
+            try { [xml]$metadata = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            $expectedIcon = "$($env:DESIGNHUB_UPDATE_BASE_URL.TrimEnd('/'))/formelier.ico"
+            if ($metadata.package.metadata.id -ne 'formelier' -or $metadata.package.metadata.iconUrl -ne $expectedIcon) { throw 'WRONG_INSTALLER_BRANDING' }
+            Write-Host "Verified installer identity and icon: $expectedIcon"
+          } finally { $archive.Dispose() }
       - name: Verify embedded update origin
         run: |
           node -e "const {extractFile}=require('@electron/asar'); const path=require('node:path'); const archive=path.join('out','Formelier-win32-x64','resources','app.asar'); const metadata=JSON.parse(extractFile(archive,'package.json').toString()); if(metadata.name!=='formelier'||metadata.productName!=='Formelier') throw new Error('WRONG_APPLICATION_IDENTITY'); const text=extractFile(archive,path.normalize(metadata.main)).toString(); if(!text.includes(process.env.DESIGNHUB_UPDATE_BASE_URL)) throw new Error('UPDATE_ORIGIN_NOT_EMBEDDED'); console.log('Verified embedded update origin: '+process.env.DESIGNHUB_UPDATE_BASE_URL);"

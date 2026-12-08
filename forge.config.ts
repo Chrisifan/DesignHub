@@ -1,8 +1,5 @@
 import { AutoUnpackNativesPlugin } from '@electron-forge/plugin-auto-unpack-natives';
 import { VitePlugin } from '@electron-forge/plugin-vite';
-import MakerDMG from '@electron-forge/maker-dmg';
-import MakerSquirrel from '@electron-forge/maker-squirrel';
-import MakerZIP from '@electron-forge/maker-zip';
 import type { ForgeConfig } from '@electron-forge/shared-types';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -96,9 +93,9 @@ const config = {
     packageAfterPrune: updatePackagedMetadata,
   },
   makers: [
-    new MakerDMG({ name: appName }),
-    new MakerSquirrel({ name: packageName, authors: 'Formelier', setupIcon: 'build/icons/formelier.ico', iconUrl, noDelta: true, ...(windowsSign ? { windowsSign } : {}) }),
-    new MakerZIP({}),
+    { name: '@electron-forge/maker-dmg', config: { name: appName } },
+    { name: '@electron-forge/maker-squirrel', config: { name: packageName, authors: 'Formelier', setupIcon: 'build/icons/formelier.ico', iconUrl, noDelta: true, ...(windowsSign ? { windowsSign } : {}) } },
+    { name: '@electron-forge/maker-zip', config: {} },
   ],
   plugins: [
     new AutoUnpackNativesPlugin({}),
