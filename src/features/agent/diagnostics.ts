@@ -19,6 +19,7 @@ export type AgentDiagnostic = TraceContext & {
   attempt?: number;
   durationMs?: number;
   stepCount?: number;
+  plannerResult?: 'tool' | 'final' | 'complete' | 'invalid-action';
   taskIds?: string[];
   error?: DiagnosticError;
 };

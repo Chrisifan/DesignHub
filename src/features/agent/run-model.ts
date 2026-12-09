@@ -1,3 +1,5 @@
+import type { ChatToolDefinition } from '../providers/adapter';
+
 export type AgentRunState = 'running' | 'paused' | 'waiting-input' | 'waiting-approval' | 'completed' | 'partial' | 'failed' | 'stopped';
 export type AgentStepState = 'pending' | 'running' | 'waiting-input' | 'completed' | 'failed' | 'blocked' | 'unknown';
 export type AcceptanceStatus = 'passed' | 'partial' | 'failed' | 'unverified';
@@ -27,7 +29,7 @@ export type AgentRun = { version: 1; id: string; libraryId: string; projectId: s
 export const agentRequestSteps = (run: AgentRun): AgentStep[] => run.steps.filter((step) => step.messageId === run.messages?.at(-1)?.id || step.messageId === undefined && (run.messages?.length ?? 0) <= 1);
 export type AgentToolResult = { artifacts?: AgentArtifact[]; acceptance?: AcceptanceReport; summary?: string; taskIds?: string[]; waitingInput?: string; actualCost?: number | null; estimatedCost?: number | null };
 export type AgentRunToolContext = { run: AgentRun; step: AgentStep; signal: AbortSignal; authorizedUnknownRetry?: boolean; consumeUnknownRetry?: () => Promise<void>; updateStep?: (patch: { taskIds?: string[]; summary?: string }) => Promise<void>; reserve?: (cost: AgentBudgetCost, correctionOf?: string) => Promise<void> };
-export type AgentRunTool = { name: string; paid?: boolean; requiresAcceptedDependencies?: boolean; managesCorrectionBudget?: boolean; budget?: AgentBudgetCost | ((step: AgentStep, run: AgentRun) => AgentBudgetCost); approval?: string | ((step: AgentStep, run: AgentRun) => string | undefined); validate: (params: Record<string, unknown>, run: AgentRun) => boolean; execute: (context: AgentRunToolContext) => Promise<AgentToolResult> };
+export type AgentRunTool = { name: string; definition?: ChatToolDefinition; paid?: boolean; requiresAcceptedDependencies?: boolean; managesCorrectionBudget?: boolean; budget?: AgentBudgetCost | ((step: AgentStep, run: AgentRun) => AgentBudgetCost); approval?: string | ((step: AgentStep, run: AgentRun) => string | undefined); validate: (params: Record<string, unknown>, run: AgentRun) => boolean; execute: (context: AgentRunToolContext) => Promise<AgentToolResult> };
 export type AgentRunSubmitInput = { messageId?: string; libraryId: string; projectId: string; goal: string; contextAssetIds?: string[]; preferences?: AgentRunPreferences; steps?: AgentStepInput[]; budget?: Partial<AgentBudgetLimits> };
 
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));

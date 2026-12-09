@@ -2,8 +2,13 @@ import { diagnosticError, type AgentDiagnostic, type TraceContext } from './diag
 import { agentRequestSteps, agentRequestUsage, agentBudgetKeys, defaultAgentBudgetLimits, isAcceptanceReport, isAgentArtifact, isAgentIdentifier, isAgentParams, isAgentRun, isAgentRunPreferences, type AcceptanceReport, type AgentBudgetCost, type AgentBudgetLimits, type AgentRun, type AgentRunProgress, type AgentRunSubmitInput, type AgentRunPreferences, type AgentRunTool, type AgentStep, type AgentStepInput, type ApprovalRequest } from './run-model';
 import { abortable } from '../tasks/cancellation';
 
-export type AgentPlan = { steps: AgentStepInput[]; projectName?: string };
-export type AgentPlannerResult = AgentStepInput[] | AgentPlan;
+export type AgentPlannerResult =
+  | { type: 'tool'; step: AgentStepInput; projectName?: string }
+  | { type: 'final'; text: string; projectName?: string }
+  | { type: 'complete'; projectName?: string }
+  /** Compatibility for existing runtime integrations; DesignAgentService emits only one action. */
+  | AgentStepInput[]
+  | { steps: AgentStepInput[]; projectName?: string };
 export type AgentRunRuntimeOptions = { onDiagnostic?: (event: AgentDiagnostic) => void | Promise<void>; withDiagnosticContext?: <T>(context: TraceContext, operation: () => Promise<T>) => Promise<T>; readOnly?: boolean; initialRuns?: readonly AgentRun[]; persist: (run: AgentRun) => Promise<void>; onChanged?: (run: AgentRun) => void; onProjectName?: (run: AgentRun, name: string) => Promise<boolean>; tools: readonly AgentRunTool[]; planner?: (run: AgentRun, signal: AbortSignal, publishProgress: (progress: string | Omit<AgentRunProgress, 'messageId'>) => Promise<void>) => Promise<AgentPlannerResult>; canRecoverPaidStep?: (step: AgentStep, run: AgentRun) => boolean; summarizeAcceptance?: (run: AgentRun) => AcceptanceReport };
 export type AgentRunRuntime = { get: (id: string) => AgentRun | undefined; list: (projectId?: string) => AgentRun[]; submit: (input: AgentRunSubmitInput) => Promise<AgentRun>; sendMessage: (id: string, text: string, assetIds?: string[], preferences?: AgentRunPreferences, messageId?: string) => Promise<AgentRun>; pause: (id: string) => Promise<AgentRun>; resume: (id: string) => Promise<AgentRun>; stop: (id: string) => Promise<AgentRun>; updateGoal: (id: string, goal: string) => Promise<AgentRun>; acceptStep: (id: string, stepId: string) => Promise<AgentRun>; provideInput: (id: string, stepId: string, paramsPatch: Record<string, unknown>) => Promise<AgentRun>; adjustBudget: (id: string, limits: Partial<AgentBudgetLimits>) => Promise<AgentRun>; approve: (id: string, approvalId: string, approved?: boolean) => Promise<AgentRun>; flush: () => Promise<void>; shutdown: () => Promise<void>; hasActiveWork: () => boolean };
 const clone = <T>(value: T): T => structuredClone(value);
@@ -236,9 +241,13 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
               if (run.pendingGuidance || controller.signal.aborted) continue;
               await emit(run, 'planner.started', {}, planningContext);
               const result = await inContext(planningContext, () => abortable(planningController.signal, () => options.planner!(clone(run), planningController.signal, publishProgress)));
-              await emit(run, 'planner.completed', { durationMs: Date.now() - planningStartedAt, stepCount: Array.isArray(result) ? result.length : result.steps.length }, planningContext);
+              const plannerResult = Array.isArray(result) ? 'tool' : 'type' in result ? result.type : result.steps.length ? 'tool' : 'complete';
+              await emit(run, 'planner.completed', { durationMs: Date.now() - planningStartedAt, stepCount: Array.isArray(result) ? result.length : 'type' in result && result.type === 'tool' ? 1 : 'steps' in result ? result.steps.length : 0, plannerResult, tool: !Array.isArray(result) && 'type' in result && result.type === 'tool' ? result.step.tool : undefined }, planningContext);
               if (Array.isArray(result)) proposed = result;
-              else { proposed = result.steps; projectName = result.projectName; }
+              else if ('steps' in result) { proposed = result.steps; projectName = result.projectName; }
+              else if (result.type === 'tool') { proposed = [result.step]; projectName = result.projectName; }
+              else if (result.type === 'final') { proposed = [{ id: `reply-${crypto.randomUUID()}`, tool: 'discuss', params: { purpose: 'reply', message: result.text } }]; projectName = result.projectName; }
+              else { proposed = []; run.planningComplete = true; projectName = result.projectName; }
             } catch (error) {
               await emit(run, planningController.signal.aborted ? 'planner.cancelled' : 'planner.failed', { durationMs: Date.now() - planningStartedAt, error: diagnosticError(error) }, planningContext);
               if (planningController.signal.aborted && run.pendingGuidance && !controller.signal.aborted) continue;
@@ -249,7 +258,27 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
             }
             if (controller.signal.aborted || run.state !== 'running') break;
             if (run.pendingGuidance) continue;
-            try { installPlan(run, proposed); } catch (error) { await emit(run, 'plan.rejected', { error: diagnosticError(error) }, planningContext); throw error; }
+            if (proposed.length > 1) {
+              const first = proposed[0]!;
+              proposed = [{ ...first, id: isAgentIdentifier(first.id) ? first.id : `rejected-${crypto.randomUUID()}` }];
+              const error = new Error('AGENT_PLAN_MULTIPLE_ACTIONS');
+              const step: AgentStep = { id: isAgentIdentifier(first.id) && !run.steps.some((entry) => entry.id === first.id) ? first.id : `rejected-${crypto.randomUUID()}`, tool: isAgentIdentifier(first.tool) ? first.tool : 'invalid-tool', params: isAgentParams(first.params) ? clone(first.params) : {}, dependsOn: [], messageId: run.messages?.at(-1)?.id, state: 'failed', attempt: 0, errorCode: error.message, summary: 'Planner returned more than one action. Choose and return exactly one next tool action.' };
+              if (run.steps.length >= 512) throw new Error('AGENT_PLAN_LIMIT');
+              run.steps.push(step);
+              proposed = [];
+              await emit(run, 'plan.rejected', { plannerResult: 'invalid-action', tool: step.tool, error: diagnosticError(error) }, planningContext);
+            }
+            try { installPlan(run, proposed); } catch (error) {
+              const reason = errorCode(error);
+              const rejected = proposed[0];
+              const safeTool = rejected && isAgentIdentifier(rejected.tool) ? rejected.tool : 'invalid-tool';
+              const safeParams = rejected && isAgentParams(rejected.params) ? clone(rejected.params) : {};
+              const step: AgentStep = { id: rejected && isAgentIdentifier(rejected.id) && !run.steps.some((entry) => entry.id === rejected.id) ? rejected.id : `rejected-${crypto.randomUUID()}`, tool: safeTool, params: safeParams, dependsOn: [], messageId: run.messages?.at(-1)?.id, state: 'failed', attempt: 0, errorCode: reason.slice(0, 200), summary: `Planner action rejected locally (${reason.slice(0, 120)}). Choose one valid tool action and correct its arguments.` };
+              if (run.steps.length >= 512) throw new Error('AGENT_PLAN_LIMIT');
+              run.steps.push(step);
+              await emit(run, 'plan.rejected', { plannerResult: 'invalid-action', tool: safeTool, error: diagnosticError(error) }, planningContext);
+              await emit(run, 'tool.rejected', { tool: safeTool, reason }, traceContext(run, step));
+            }
             const fallbackName = run.preferences?.automaticProjectName;
             const normalizedProjectName = projectName?.trim();
             if (run.messages?.length === 1 && fallbackName && normalizedProjectName && normalizedProjectName !== fallbackName
@@ -258,7 +287,6 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
                 if (await options.onProjectName?.(clone(run), normalizedProjectName)) run.generatedProjectName = normalizedProjectName;
               } catch { /* A failed automatic rename must not fail the user's design request. */ }
             }
-            if (!proposed.length) run.planningComplete = true;
             await save(run);
             continue;
           }

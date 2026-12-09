@@ -14,6 +14,7 @@ export const createAgentDiagnosticWriter = (directory: string) => {
     const record: Record<string, unknown> = { timestamp: input.timestamp, event: token(input.event) ? input.event : 'diagnostic.invalid' };
     for (const key of ['purpose', 'traceId', 'libraryId', 'projectId', 'runId', 'messageId', 'stepId', 'callId', 'state', 'reason', 'tool'] as const) if (token(input[key])) record[key] = input[key];
     for (const key of ['attempt', 'durationMs', 'stepCount'] as const) if (typeof input[key] === 'number' && Number.isFinite(input[key]) && input[key]! >= 0) record[key] = input[key];
+    if (input.plannerResult && ['tool', 'final', 'complete', 'invalid-action'].includes(input.plannerResult)) record.plannerResult = input.plannerResult;
     if (input.taskIds) record.taskIds = input.taskIds.filter(token).slice(0, 512);
     if (input.error) {
       const error: Record<string, unknown> = {};
