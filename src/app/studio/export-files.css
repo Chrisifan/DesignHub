@@ -1,6 +1,10 @@
 .export-file-link { color: inherit; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .export-file-link:hover { opacity: .75; }
 .export-file-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.export-file-result { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.export-file-result > [role='alert'] { flex-basis: 100%; }
+.export-file-result > [role='status'] { color: var(--on-surface-variant); font-size: 11px; }
+.export-file-copy { padding: 3px 7px; border: 1px solid var(--border-subtle); border-radius: var(--radius-ui); background: transparent; color: inherit; font: inherit; font-size: 11px; cursor: pointer; }
 .settings-control.export-settings-control { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .export-settings-path { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 .canvas-export-results { position: absolute; right: 12px; bottom: 12px; z-index: 4; box-sizing: border-box; max-width: calc(100% - 24px); display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px 16px; padding: 12px 16px; border: 1px solid var(--loop-border); border-radius: var(--radius-ui); font-size: 12px; color: var(--loop-text); background: var(--loop-raised); }

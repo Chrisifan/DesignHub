@@ -843,6 +843,39 @@ it('uses the selected model protocol and bounded project context for app-owned p
   } finally { await f.close(); }
 });
 
+it('keeps planner subtools inside the single propose_steps call', async () => {
+  const f = await fixture({ toolMode: 'structured' });
+  try {
+    const chat = vi.fn(f.adapter.chat); f.adapter.chat = chat;
+    await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Create a poster' });
+    await f.service.runtime.flush();
+    const systemPrompt = String(chat.mock.calls[0]![0].messages[0]!.content);
+    expect(systemPrompt).toContain('At the protocol level, call only propose_steps');
+    expect(systemPrompt).toContain('Put discuss, read-project, and every other action inside propose_steps.steps');
+  } finally { await f.close(); }
+});
+
+it('retries once with a protocol correction when a structured planner response is invalid', async () => {
+  const f = await fixture({ toolMode: 'structured' });
+  try {
+    const protocolFailure = Object.assign(new Error('Provider returned invalid SSE payload.'), {
+      kind: 'invalid_response',
+      streamFailure: { phase: 'sse-frame-payload', frameIndex: 12, framePreview: '{}', protocolErrorCode: 'PROVIDER_TOOL_RESPONSE_INVALID' },
+    });
+    const chat = vi.fn(f.adapter.chat)
+      .mockRejectedValueOnce(protocolFailure)
+      .mockResolvedValueOnce({ text: JSON.stringify({ steps: [{ id: 'reply', tool: 'discuss', params: { purpose: 'reply', message: '海报计划已准备好。' } }] }), cost: null });
+    f.adapter.chat = chat;
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Create a poster' });
+    await f.service.runtime.flush();
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(chat.mock.calls[1]![0]).not.toHaveProperty('toolMode');
+    expect(chat.mock.calls[1]![0]).not.toHaveProperty('tools');
+    expect(String(chat.mock.calls[1]![0].messages[0]!.content)).toContain('Protocol correction');
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+  } finally { await f.close(); }
+});
+
 // Planner acceptance: actual scoped assets, references, brief/designer snapshot and
 // conversation history are required context; missing assets fail before dispatch.
 it.each(['native', 'structured'] as const)('plans conversation using %s with current project references and a disabled compatibility flag', async (toolMode) => {

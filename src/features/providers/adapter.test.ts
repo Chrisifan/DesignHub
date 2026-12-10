@@ -331,6 +331,7 @@ describe('OpenAI-compatible provider adapter', () => {
   });
 
   it('rejects malformed SSE frames as invalid provider responses', async () => {
+    const records: import('./adapter').ProviderRequestLog[] = [];
     const stream = new ReadableStream({
       start: (controller) => {
         controller.enqueue(new TextEncoder().encode('data: {not-json}\n\n'));
@@ -340,11 +341,37 @@ describe('OpenAI-compatible provider adapter', () => {
     const adapter = createOpenAICompatibleAdapter({
       baseUrl: 'https://example.test/v1',
       apiKey: 'secret-key',
+      onProviderRequest: (record) => { records.push(record); },
       fetch: vi.fn(async () => new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })),
     });
 
     const iterator = adapter.streamChat({ messages: [{ role: 'user', content: 'hi' }] })[Symbol.asyncIterator]();
     await expect(iterator.next()).rejects.toMatchObject({ kind: 'invalid_response' });
+    expect(records.find((record) => record.outcome === 'invalid_response')?.streamFailure).toMatchObject({
+      phase: 'sse-frame-json', frameIndex: 1, framePreview: '{not-json}',
+    });
+  });
+
+  it('records bounded structured content when a streamed tool response is invalid', async () => {
+    const records: import('./adapter').ProviderRequestLog[] = [];
+    const stream = new ReadableStream({
+      start: (controller) => {
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"not a tool response"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    const tool = { type: 'function' as const, function: { name: 'propose_steps', parameters: { type: 'object' } } };
+    const adapter = createOpenAICompatibleAdapter({
+      baseUrl: 'https://example.test/v1', apiKey: 'secret-key',
+      onProviderRequest: (record) => { records.push(record); },
+      fetch: async () => new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    });
+    const iterator = adapter.streamChat({ toolMode: 'structured', tools: [tool], messages: [{ role: 'user', content: 'hi' }] })[Symbol.asyncIterator]();
+    await expect(iterator.next()).rejects.toMatchObject({ kind: 'invalid_response' });
+    const failure = records.find((record) => record.outcome === 'invalid_response')?.streamFailure;
+    expect(failure).toMatchObject({ phase: 'sse-frame-payload', frameIndex: 1, responsePreview: 'not a tool response' });
+    expect(failure?.framePreview).toContain('not a tool response');
+    expect(JSON.stringify(records)).not.toContain('secret-key');
   });
 
   it('sends all portfolio images in one vision request', async () => {

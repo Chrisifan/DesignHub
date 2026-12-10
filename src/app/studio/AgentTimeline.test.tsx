@@ -68,6 +68,11 @@ it.each([
   expect(screen.getByText(en)).toBeVisible();
   expect(screen.getByText('Source image was not recorded')).toBeVisible();
 });
+it('includes generation-based image tools in the conversation', () => {
+  render(<AgentTimeline {...props} tasks={[{ ...task, agentTurn: false, capability: 'image-generation', tool: 'expand', state: 'completed', agentEvents: [] }]} />);
+  expect(screen.getByText('扩展图片')).toBeVisible();
+  expect(screen.getByText('扩展图片已完成。')).toBeVisible();
+});
 it('keeps run-owned image steps in their parent run rather than duplicate conversation turns', () => {
   const child: TaskRecord = { ...task, id: 'agent-child-image', requestId: 'agent-child-image', agentTurn: false, capability: 'image-editing', requestText: 'INTERNAL CHILD PROMPT' };
   render(<AgentTimeline {...props} tasks={[child]} />);

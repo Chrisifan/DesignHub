@@ -8,9 +8,12 @@ const interruptionCopy: Record<string, [zh: string, en: string]> = {
   AGENT_PAUSED: ['本轮处理已暂停。发送“继续”可接着处理，也可以补充或调整要求。', 'This request is paused. Send “continue” to proceed, or add or change your requirements.'],
   AGENT_RESTART_PAUSED: ['上次处理在应用退出或中断后暂停。发送“继续”可接着处理。', 'The previous request was paused after the app closed or was interrupted. Send “continue” to proceed.'],
   PROVIDER_STAGE_TIMEOUT: ['模型响应超时，本轮处理已暂停。请稍后发送“继续”重试。', 'The model response timed out and this request is paused. Send “continue” to retry later.'],
+  PROVIDER_RESPONSE_INVALID: ['模型服务已返回响应，但内容无法解析。本轮已暂停；请检查模型或 API 兼容设置，调整后再继续。', 'The model returned a response that could not be parsed. This request is paused; check model or API compatibility settings before continuing.'],
+  PROVIDER_HTTP_ERROR: ['模型请求失败或连接超时。本轮已暂停；请检查网络、API 地址和服务状态，确认恢复后再继续。', 'The model request failed or timed out connecting. This request is paused; check the network, API address, and service status before continuing.'],
   AGENT_PLAN_INVALID: ['模型返回的执行方案无法使用，本轮处理已暂停。发送“继续”可重新规划。', 'The model returned an unusable plan and this request is paused. Send “continue” to plan again.'],
   PROVIDER_TOOL_RESPONSE_INVALID: ['模型返回的执行方案无法使用，本轮处理已暂停。发送“继续”可重新规划。', 'The model returned an unusable plan and this request is paused. Send “continue” to plan again.'],
   AGENT_TOOL_PARAMS_INVALID: ['模型提供的操作参数无法使用，本轮处理已暂停。发送“继续”可重新规划。', 'The model supplied unusable operation parameters and this request is paused. Send “continue” to plan again.'],
+  AGENT_REPEATED_TOOL_FAILURE: ['同一操作连续失败，已暂停自动重试以避免重复执行。请补充或调整要求后继续。', 'The same operation failed repeatedly. Automatic retries are paused to prevent a loop. Clarify or change the request before continuing.'],
   AGENT_TOOL_UNAVAILABLE: ['本轮需要的工具当前不可用，处理已暂停。你可以调整要求后继续。', 'A tool needed for this request is unavailable and processing is paused. Change your requirements to proceed.'],
   AGENT_APPROVAL_REJECTED: ['你已拒绝本次确认，后续处理已暂停。可以发送新的要求或调整处理方式。', 'You declined the confirmation, so further processing is paused. Send a new request or change the approach.'],
   AGENT_BUDGET_POLICY_UPDATED: ['执行额度规则已更新，旧任务已暂停。发送“继续”可按当前规则接着处理。', 'Execution limits have changed and the previous request is paused. Send “continue” to proceed under the current rules.'],
@@ -85,6 +88,8 @@ export const agentRunCompletionCopy = (locale: Locale, run: AgentRun): string =>
 
 export const agentRunStepLabel = (locale: Locale, step: AgentStep): string => {
   if (step.tool === 'discuss' && step.summary) return step.summary;
+  if (step.tool === 'inspect-image' && step.params.purpose === 'reference') return t(locale, '理解参考图', 'Understand reference images');
+  if (step.tool === 'inspect-image' && step.params.purpose === 'output') return t(locale, '检查生成结果', 'Check generated result');
   if (step.tool === 'edit-image' && step.correctionOf) return t(locale, '修正图片', 'Correct image');
   return isAllowedAgentTool(step.tool) ? t(locale, ...operationLabels[step.tool]) : t(locale, '任务步骤', 'Task step');
 };

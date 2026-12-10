@@ -26,6 +26,7 @@
 .project-chat-empty p { max-width: 30ch; font-size: 13px; line-height: 1.8; margin: 0; }
 .project-chat-status { display: inline-flex; align-items: center; gap: 5px; color: var(--success); font-size: 11px; white-space: nowrap; }
 .project-chat-status[data-busy='true'] { color: var(--workbench-secondary); }
+.project-chat-status--approval { color: var(--warning, #916014) !important; }
 .project-chat-turn { margin-bottom: 28px; }
 .project-chat-user { margin: 0 0 24px auto; padding: 10px 14px; border-radius: 8px; max-width: 92%; background: var(--workbench-raised); font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
 .project-chat-author { display: block; font-size: 12px; font-weight: 600; margin-bottom: 10px; }
@@ -47,7 +48,8 @@
 .project-chat-pane .workbench-analysis-panel__state { font-size: 11px; }
 .project-chat-pane .workbench-analysis-panel__generate-group { display: flex; gap: 6px; justify-content: flex-start; }
 .project-chat-pane .workbench-analysis-panel__generate { min-height: 28px; font-size: 11px; padding-inline: 10px; }
-.project-chat-pane .project-canvas-composer { position: relative; inset: auto; display: block; flex: none; align-self: center; width: min(100%, 708px); min-height: 0; margin: 0; padding: 12px 14px 14px; border: 0; border-radius: 0; background: transparent; box-shadow: none; backdrop-filter: none; transform: none; }
+.project-chat-pane .project-canvas-composer-stack { position: relative; box-sizing: border-box; inset: auto; left: auto; bottom: auto; display: grid; flex: none; align-self: center; width: min(100%, 708px); gap: 6px; margin: 0; padding: 0 14px 14px; transform: none; }
+.project-chat-pane .project-canvas-composer { position: relative; inset: auto; display: block; flex: none; align-self: stretch; width: 100%; min-width: 0; min-height: 0; margin: 0; padding: 0 0 14px; border: 0; border-radius: 0; background: transparent; box-shadow: none; backdrop-filter: none; transform: none; }
 .project-chat-pane .project-canvas-composer .conversation-dock { position: relative; inset: auto; width: 100%; min-height: 104px; padding: 14px 14px 10px; border: 1px solid var(--loop-border-subtle); border-radius: 20px; background: var(--loop-raised); box-shadow: 0 8px 24px rgb(31 38 48 / 9%); transform: none; }
 .project-chat-pane .project-canvas-composer .conversation-dock:focus-within { border-color: var(--loop-border); box-shadow: 0 10px 30px rgb(31 38 48 / 13%); }
 @supports (corner-shape: superellipse(1.6)) { .project-chat-pane .project-canvas-composer .conversation-dock { border-radius: 34px; corner-shape: superellipse(1.6); } }

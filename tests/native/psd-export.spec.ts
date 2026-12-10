@@ -10,7 +10,6 @@ import { preparePsdProviderCanvas } from '../../src/desktop/services/psd-provide
 test('exports a real layered PSD through Electron IPC and the configured vision/image providers', async () => {
   const root = await mkdtemp(join(tmpdir(), 'designhub-native-psd-')); const libraryPath = join(root, 'library');
   await mkdir(libraryPath);
-  const targetPath = join(root, 'poster.psd');
   const square = await sharp({ create: { width: 50, height: 50, channels: 4, background: '#dd3344' } }).png().toBuffer();
   const source = await sharp({ create: { width: 160, height: 120, channels: 4, background: 'white' } }).composite([{ input: square, left: 30, top: 50 }]).png().toBuffer();
   const foreground = await sharp({ create: { width: 160, height: 120, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite([{ input: square, left: 30, top: 50 }]).png().toBuffer();
@@ -41,7 +40,7 @@ test('exports a real layered PSD through Electron IPC and the configured vision/
   const address = server.address() as { port: number };
   const app = await _electron.launch({ args: ['.'], env: { ...process.env, DESIGNHUB_TEST_USER_DATA: join(root, 'profile'), DESIGNHUB_PROVIDER_BASE_URL: `http://127.0.0.1:${address.port}/v1`, DESIGNHUB_PROVIDER_API_KEY: 'local-test-only' } });
   try {
-    await app.evaluate(({ dialog }, paths) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [paths.libraryPath] }); dialog.showSaveDialog = async () => ({ canceled: false, filePath: paths.targetPath }); }, { libraryPath, targetPath });
+    await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }); }, libraryPath);
     const page = await app.firstWindow(); await page.waitForFunction(() => Boolean(window.designhub?.chooseProjectLibrary));
     const binding = await page.evaluate(async (bytes) => {
       const api = window.designhub!; const library = await api.chooseProjectLibrary!(); if (!library) throw new Error('NO_LIBRARY');
@@ -53,8 +52,9 @@ test('exports a real layered PSD through Electron IPC and the configured vision/
       await api.addProjectDesigns!({ ...scope, designs: [{ id: 'native-poster', assetId: importedAsset.asset.id, sourceTaskId: 'import', title: '测试海报', width: 160, height: 120, createdAt: new Date().toISOString() }] });
       return scope;
     }, [...source]);
+    await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }); }, root);
     await page.reload(); await page.getByRole('button', { name: '打开项目 PSD 导出验证' }).click();
-    await page.evaluate((scope) => { void window.designhub!.exportProjectDesign!({ ...scope, requestId: 'native-psd-job', designId: 'native-poster', format: 'psd', scene: { version: 1, id: 'native-poster', width: 160, height: 120, layers: [] } }).catch(() => undefined); }, binding);
+    await page.evaluate((scope) => { void window.designhub!.exportProjectDesign!({ ...scope, requestId: 'native-psd-job', designId: 'native-poster', format: 'psd', chooseDirectory: true, scene: { version: 1, id: 'native-poster', width: 160, height: 120, layers: [] } }).catch(() => undefined); }, binding);
     const panel = page.getByRole('complementary', { name: 'PSD 后台任务' });
     await expect(panel).toContainText('识别背景、主体和文字');
     await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -70,7 +70,8 @@ test('exports a real layered PSD through Electron IPC and the configured vision/
     expect(finishAnalysis).toBeDefined(); finishAnalysis!();
     await expect(panel).toContainText('已导出 3 个可编辑图层', { timeout: 15000 });
     const result = await page.evaluate(async (scope) => (await window.designhub!.listPsdExports!(scope.libraryId))?.find((job) => job.requestId === 'native-psd-job')?.result, binding);
-    expect(result).toMatchObject({ path: targetPath, layerCount: 3, sha256: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+    expect(result).toMatchObject({ layerCount: 3, sha256: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+    const targetPath = result!.path;
     const psd = readPsd(await readFile(targetPath), { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true });
     expect(psd).toMatchObject({ width: 160, height: 120 });
     expect(psd.children?.map((layer) => layer.name)).toEqual(['原图（对照）', '背景', '红色主体', '标题']);
@@ -86,9 +87,14 @@ test('exports a real layered PSD through Electron IPC and the configured vision/
     await expect(panel).toHaveCount(0);
     expect(await page.evaluate(async (scope) => window.designhub!.listPsdExports!(scope.libraryId), binding)).toEqual([]);
     expect(await page.evaluate(async (scope) => window.designhub!.listExportHistory!(scope.libraryId, scope.projectId), binding)).toContainEqual(expect.objectContaining({ format: 'psd', targetPath, status: 'success' }));
+    await page.getByRole('button', { name: '打开项目 PSD 导出验证' }).click();
+    const log = page.getByRole('log', { name: '对话记录' });
+    await expect(log.getByRole('link', { name: '分层 PSD' })).toBeVisible();
+    expect(await page.evaluate(async (scope) => window.designhub!.listToolActivities!(scope), binding)).toContainEqual(expect.objectContaining({ id: 'native-psd-job', state: 'completed', path: targetPath }));
+    await page.getByRole('button', { name: '返回首页', exact: true }).click();
 
-    await app.evaluate(({ dialog }) => { dialog.showSaveDialog = async () => ({ canceled: true, filePath: '' }); });
-    await page.evaluate(async (scope) => window.designhub!.exportProjectDesign!({ ...scope, requestId: 'native-cancelled-job', designId: 'native-poster', format: 'psd', scene: { version: 1, id: 'native-poster', width: 160, height: 120, layers: [] } }), binding);
+    await app.evaluate(({ dialog }) => { dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] }); });
+    await page.evaluate(async (scope) => window.designhub!.exportProjectDesign!({ ...scope, requestId: 'native-cancelled-job', designId: 'native-poster', format: 'psd', chooseDirectory: true, scene: { version: 1, id: 'native-poster', width: 160, height: 120, layers: [] } }), binding);
     await expect(panel).toContainText('已取消导出');
     await panel.getByRole('button', { name: '完成', exact: true }).click();
     await expect(panel).toHaveCount(0);

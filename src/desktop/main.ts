@@ -1,10 +1,13 @@
+import { recordToolOperation } from './services/tool-activity';
+import { listToolActivities } from './storage/tool-activity-store';
+import { copyFileToClipboard } from './services/file-clipboard';
 import { createAgentDiagnosticWriter, withTraceContext } from './agent-diagnostics';
 import { createHealthMaintenanceGate } from './services/health-maintenance';
 import { createEnvironmentHealthService } from './services/environment-health';
 import { inspectHealthDependencies } from './services/health-dependencies';
 import { registerEnvironmentHealthHandlers } from './ipc/environment-health';
 import { publishAgentRunChanged } from './ipc/agent-run-events';
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, nativeImage, net, protocol, safeStorage, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
@@ -369,15 +372,51 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     if (chosen.canceled || !chosen.filePaths[0]) return null;
     return exportDirectory.save(chosen.filePaths[0]);
   };
+  const manualTargetPath = async (name: string, choose = false): Promise<string | null> => {
+    if (!choose) return exportDirectory.targetPath(name);
+    const window = activeWindow;
+    if (!window) return null;
+    const result = await dialog.showOpenDialog(window, { properties: ['openDirectory', 'createDirectory'], defaultPath: await exportDirectory.load().catch(() => null) ?? undefined });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const directory = await import('node:fs/promises').then(({ realpath }) => realpath(result.filePaths[0]));
+    const status = await lstat(directory);
+    if (!status.isDirectory() || status.isSymbolicLink()) throw new Error('AGENT_EXPORT_DIRECTORY_INVALID');
+    const dot = name.lastIndexOf('.');
+    return join(directory, `${name.slice(0, dot)}-${randomUUID()}${name.slice(dot)}`);
+  };
   const sessionExports = new Set<string>();
   const exportKey = (workspace: ProjectLibraryHandle, projectId: string, path: string) => JSON.stringify([workspace.library.directory, workspace.library.libraryId, projectId, path]);
   registerExportPreferences({
     ipc: guardedIpc, getWindow: () => activeWindow, getTrustedUrl: () => activeTrustedUrl, getLibrary: () => activeProjectLibraryHandle,
     loadDirectory: exportDirectory.load, chooseDirectory: chooseExportDirectory,
+    listActivities: listToolActivities,
+    revealFile: async (path) => {
+      const status = await lstat(path);
+      if (!status.isFile() || status.isSymbolicLink()) return false;
+      shell.showItemInFolder(path); return true;
+    },
+    copyFile: async (path) => {
+      const status = await lstat(path);
+      return status.isFile() && !status.isSymbolicLink() && await copyFileToClipboard(path);
+    },
+    copyImage: async (workspace, input) => {
+      const design = (await createProjectStore(workspace).getProjectMetadata(input.projectId))?.designs?.find((entry) => entry.id === input.designId);
+      if (!design) return false;
+      const now = new Date().toISOString();
+      return Boolean(await recordToolOperation(workspace, { id: `copy-${randomUUID()}`, projectId: input.projectId, designId: design.id, title: design.title, tool: 'copy-image', state: 'running', createdAt: now, updatedAt: now }, async () => {
+        const bytes = await createAssetStore(workspace).readAsset({ ...input, assetId: design.assetId });
+        if (!bytes) throw new Error('EXPORT_ASSET_MISSING');
+        const image = nativeImage.createFromBuffer(Buffer.from(bytes));
+        if (image.isEmpty()) throw new Error('IMAGE_CLIPBOARD_INVALID');
+        await clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(image.toPNG())], { type: 'image/png' }) })]); return true;
+      }));
+    },
     canOpen: async (workspace, input) => {
       if (sessionExports.has(exportKey(workspace, input.projectId, input.path))) return true;
       const history = await loadWorkspaceExportHistory(workspace, input.libraryId, input.projectId).catch(() => []);
       if (history.some((record) => record.status === 'success' && record.targetPath === input.path)) return true;
+      const activities = await listToolActivities(workspace, input.projectId).catch(() => []);
+      if (activities.some((activity) => activity.state === 'completed' && activity.path === input.path)) return true;
       const runs = await createAgentRunStore(workspace).load();
       return runs.some((run) => run.libraryId === input.libraryId && run.projectId === input.projectId && run.artifacts.some((artifact) => artifact.projectId === input.projectId && artifact.kind === 'export' && artifact.exportId && artifact.title === input.path));
     },
@@ -645,9 +684,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
       if (!workspace || workspace.library.libraryId !== input.libraryId) throw new Error('PROJECT_NOT_FOUND');
       return (await createProjectStore(workspace).getProjectMetadata(input.projectId))?.designs?.find((design) => design.id === input.designId)?.title ?? input.designId;
     },
-    choosePath: async (designId) => {
-      return exportDirectory.targetPath(`formelier-${designId}.psd`);
-    },
+    choosePath: (designId, input) => manualTargetPath(`formelier-${designId}.psd`, input?.chooseDirectory),
     loadSource: async (input) => {
       const workspace = activeProjectLibraryHandle;
       if (!workspace || workspace.library.libraryId !== input.libraryId) throw new Error('PROJECT_NOT_FOUND');
@@ -683,73 +720,80 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     cancelPsdExport: psdExporter.cancel,
     dismissPsdExport: psdExporter.dismiss,
     exportProjectDesign: async (_workspace, exportInput) => {
-      if (exportInput.format === 'psd') return psdExporter.export({ libraryId: exportInput.libraryId, projectId: exportInput.projectId, designId: exportInput.designId, requestId: exportInput.requestId! });
-      const extension = exportInput.format === 'jpeg' ? 'jpg' : exportInput.format;
-      const result = { filePath: await exportDirectory.targetPath(`formelier-${exportInput.designId}.${extension}`) };
-      try {
-        const assetStore = createAssetStore(_workspace);
-        const assetsById = new Map((await assetStore.listAssets({
-          libraryId: exportInput.libraryId,
-          projectId: exportInput.projectId,
-          includeContextAssets: true,
-        })).map((asset) => [asset.id, asset]));
-        const exported = await exportSceneToFile({
-          scene: exportInput.scene,
-          format: exportInput.format,
-          targetPath: result.filePath,
-          background: exportInput.background,
-          resolveImageAsset: async (assetId) => {
-            const asset = assetsById.get(assetId);
-            if (!asset?.managed) return null;
-            const bytes = await assetStore.readAsset({
-              libraryId: exportInput.libraryId,
-              projectId: exportInput.projectId,
-              assetId,
-            });
-            return bytes ? { bytes, mimeType: asset.mimeType } : null;
-          },
-          ...(exportInput.archiveCopy ? {
-            archiveCopy: async ({ path }) => {
-              if (_workspace.library.openMode !== 'writable') throw new Error('ARCHIVE_REQUIRES_WRITABLE');
-              const projectDirectory = resolveProjectDirectory(_workspace, exportInput.projectId);
-              if (!projectDirectory) throw new Error('PROJECT_NOT_FOUND');
-              const archiveDirectory = join(projectDirectory, 'exports');
-              await mkdir(archiveDirectory, { recursive: true });
-              const archivePath = join(archiveDirectory, basename(path));
-              await writeFile(archivePath, await readFile(path), { flag: 'wx' });
+      const design = (await createProjectStore(_workspace).getProjectMetadata(exportInput.projectId))?.designs?.find((entry) => entry.id === exportInput.designId);
+      if (!design) throw new Error('EXPORT_ASSET_MISSING');
+      const now = new Date().toISOString();
+      return recordToolOperation(_workspace, { id: exportInput.requestId ?? `export-${randomUUID()}`, projectId: exportInput.projectId, designId: design.id, title: design.title, tool: exportInput.format === 'psd' ? 'export-psd' : 'export-image', format: exportInput.format, state: 'running', createdAt: now, updatedAt: now }, async () => {
+        if (exportInput.format === 'psd') return psdExporter.export({ libraryId: exportInput.libraryId, projectId: exportInput.projectId, designId: exportInput.designId, requestId: exportInput.requestId!, chooseDirectory: exportInput.chooseDirectory });
+        const extension = exportInput.format === 'jpeg' ? 'jpg' : exportInput.format;
+        const targetPath = await manualTargetPath(`formelier-${exportInput.designId}.${extension}`, exportInput.chooseDirectory);
+        if (!targetPath) return null;
+        const result = { filePath: targetPath };
+        try {
+          const assetStore = createAssetStore(_workspace);
+          const assetsById = new Map((await assetStore.listAssets({
+            libraryId: exportInput.libraryId,
+            projectId: exportInput.projectId,
+            includeContextAssets: true,
+          })).map((asset) => [asset.id, asset]));
+          const exported = await exportSceneToFile({
+            scene: exportInput.scene,
+            format: exportInput.format,
+            targetPath: result.filePath,
+            background: exportInput.background,
+            resolveImageAsset: async (assetId) => {
+              const asset = assetsById.get(assetId);
+              if (!asset?.managed) return null;
+              const bytes = await assetStore.readAsset({
+                libraryId: exportInput.libraryId,
+                projectId: exportInput.projectId,
+                assetId,
+              });
+              return bytes ? { bytes, mimeType: asset.mimeType } : null;
             },
-          } : {}),
-        });
-        sessionExports.add(exportKey(_workspace, exportInput.projectId, exported.path));
-        await appendWorkspaceExportHistory(_workspace, exportInput.libraryId, {
-          id: `export-${randomUUID()}`,
-          projectId: exportInput.projectId,
-          designId: exportInput.designId,
-          revisionId: exportInput.scene.id,
-          format: exportInput.format,
-          targetPath: exported.path,
-          sha256: exported.sha256,
-          status: 'success',
-          archived: exported.archived,
-          ...(exported.archiveError ? { errorCode: exported.archiveError } : {}),
-          createdAt: new Date().toISOString(),
-        }).catch(() => undefined);
-        return { path: exported.path, sha256: exported.sha256, archived: exported.archived, ...(exported.archiveError ? { archiveError: exported.archiveError } : {}) };
-      } catch (error) {
-        await appendWorkspaceExportHistory(_workspace, exportInput.libraryId, {
-          id: `export-${randomUUID()}`,
-          projectId: exportInput.projectId,
-          designId: exportInput.designId,
-          revisionId: exportInput.scene.id,
-          format: exportInput.format,
-          targetPath: result.filePath,
-          status: 'failed',
-          archived: false,
-          errorCode: error instanceof Error && error.message ? error.message : 'EXPORT_FAILED',
-          createdAt: new Date().toISOString(),
-        }).catch(() => undefined);
-        throw error;
-      }
+            ...(exportInput.archiveCopy ? {
+              archiveCopy: async ({ path }) => {
+                if (_workspace.library.openMode !== 'writable') throw new Error('ARCHIVE_REQUIRES_WRITABLE');
+                const projectDirectory = resolveProjectDirectory(_workspace, exportInput.projectId);
+                if (!projectDirectory) throw new Error('PROJECT_NOT_FOUND');
+                const archiveDirectory = join(projectDirectory, 'exports');
+                await mkdir(archiveDirectory, { recursive: true });
+                const archivePath = join(archiveDirectory, basename(path));
+                await writeFile(archivePath, await readFile(path), { flag: 'wx' });
+              },
+            } : {}),
+          });
+          sessionExports.add(exportKey(_workspace, exportInput.projectId, exported.path));
+          await appendWorkspaceExportHistory(_workspace, exportInput.libraryId, {
+            id: `export-${randomUUID()}`,
+            projectId: exportInput.projectId,
+            designId: exportInput.designId,
+            revisionId: exportInput.scene.id,
+            format: exportInput.format,
+            targetPath: exported.path,
+            sha256: exported.sha256,
+            status: 'success',
+            archived: exported.archived,
+            ...(exported.archiveError ? { errorCode: exported.archiveError } : {}),
+            createdAt: new Date().toISOString(),
+          }).catch(() => undefined);
+          return { path: exported.path, sha256: exported.sha256, archived: exported.archived, ...(exported.archiveError ? { archiveError: exported.archiveError } : {}) };
+        } catch (error) {
+          await appendWorkspaceExportHistory(_workspace, exportInput.libraryId, {
+            id: `export-${randomUUID()}`,
+            projectId: exportInput.projectId,
+            designId: exportInput.designId,
+            revisionId: exportInput.scene.id,
+            format: exportInput.format,
+            targetPath: result.filePath,
+            status: 'failed',
+            archived: false,
+            errorCode: error instanceof Error && error.message ? error.message : 'EXPORT_FAILED',
+            createdAt: new Date().toISOString(),
+          }).catch(() => undefined);
+          throw error;
+        }
+      }, (result) => result.path);
     },
   });
   registerSupportHandlers({

@@ -1234,7 +1234,7 @@ describe('ProjectCanvas design references', () => {
     expect(screen.queryByRole('toolbar', { name: '图片工具' })).not.toBeInTheDocument();
     openImageMenu();
     const menu = screen.getByRole('menu', { name: '图片操作' });
-    const toolButtons = within(menu).getAllByRole('menuitem').slice(3);
+    const toolButtons = within(menu).getAllByRole('menuitem').slice(6);
     expect(toolButtons).toHaveLength(8);
     expect(toolButtons.map((button) => button.querySelector('.ui-icon')?.getAttribute('style'))).toEqual(imageTools.map((tool) => expect.stringContaining(`image-tool-${tool}.svg`)));
     const exportIcon = within(menu).getByRole('menuitem', { name: '导出图片' }).querySelector('.ui-icon');
@@ -1627,7 +1627,7 @@ describe('ProjectCanvas design references', () => {
     expect(screen.queryByRole('button', { name: '预览 方案一' })).not.toBeInTheDocument();
   });
 
-  it('exports a design selected from its conversation result', async () => {
+  it.each([false, true])('exports a design selected from its conversation result with one-time directory=%s', async (chooseDirectory) => {
     const designs: ProjectDesign[] = [
       { id: 'design-1', projectId: 'project-1', assetId: 'asset-1', sourceTaskId: 'generation-1', sourceConversationTaskId: 'analysis-1', width: 1080, height: 1440, title: '方案一', createdAt: '2026-09-21T10:00:00.000Z' },
       { id: 'design-2', projectId: 'project-1', assetId: 'asset-2', sourceTaskId: 'generation-1', sourceConversationTaskId: 'analysis-1', width: 1080, height: 1440, title: '方案二', createdAt: '2026-09-21T10:01:00.000Z' },
@@ -1657,12 +1657,13 @@ describe('ProjectCanvas design references', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: '在画布中查看 方案一' }));
-    clickImageAction('导出图片');
+    clickImageAction(chooseDirectory ? '导出到…' : '导出图片');
 
     await waitFor(() => expect(exportProjectDesign).toHaveBeenCalledTimes(1));
     expect(exportProjectDesign.mock.calls.map(([input]) => input.designId)).toEqual(['design-1']);
+    expect(exportProjectDesign.mock.calls[0]![0].chooseDirectory).toBe(chooseDirectory || undefined);
     expect(screen.getByRole('status', { name: '导出结果' })).toHaveTextContent('已导出 1 个文件');
-    expect(screen.getByRole('link', { name: 'design-1.png' })).toBeVisible();
+    expect(within(screen.getByRole('log', { name: '对话记录' })).getByRole('link', { name: 'PNG 图片' })).toBeVisible();
   });
 
   it('shows a quiet ready status before the first analysis', async () => {
@@ -1951,7 +1952,7 @@ it('opens image tools by right-click and applies the clicked image even when ano
   expect(screen.queryByRole('toolbar', { name: '图片工具' })).toBeNull();
   fireEvent.contextMenu(screen.getByRole('button', { name: '设计稿 Second' }), { clientX: 500, clientY: 300 });
   const menu = screen.getByRole('menu', { name: '图片操作' });
-  expect(within(menu).getAllByRole('menuitem')).toHaveLength(11);
+  expect(within(menu).getAllByRole('menuitem')).toHaveLength(14);
   fireEvent.click(within(menu).getByRole('menuitem', { name: '去除背景' }));
   await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({ tool: 'remove-background', targetLayerId: 'second', beforeScene: expect.objectContaining({ layers: [expect.objectContaining({ assetId: 'asset-second' })] }) })));
   expect(screen.queryByRole('menu', { name: '图片操作' })).toBeNull();

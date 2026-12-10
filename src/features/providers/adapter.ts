@@ -27,9 +27,9 @@ export type ChatToolCall = { id: string; type: 'function'; function: { name: str
 export type ChatMessage = { role: ChatRole; content: string | ChatContentPart[] | null; tool_calls?: ChatToolCall[]; tool_call_id?: string };
 export type ChatRequest = { messages: ChatMessage[]; model?: string; temperature?: number; maxTokens?: number; toolMode?: 'native' | 'structured'; maxToolCalls?: number; tools?: readonly ChatToolDefinition[] };
 export type ChatUsage = { promptTokens?: number; completionTokens?: number; totalTokens?: number };
-export type ChatResponse = { text: string; toolCalls?: ChatToolCall[]; projectName?: string; usage?: ChatUsage; cost: number | null };
+export type ChatResponse = { text: string; toolCalls?: ChatToolCall[]; projectName?: string; model?: string; usage?: ChatUsage; requestId?: string; cost: number | null };
 /** Draft fields are display-only deltas. Only toolCalls contains validated executable calls. */
-export type ChatStreamEvent = { text: string; finishReason?: string | null; toolCalls?: ChatToolCall[]; projectName?: string; usage?: ChatUsage; toolCallDeltas?: Array<{ index: number; name?: string; arguments: string }>; structuredDelta?: string };
+export type ChatStreamEvent = { text: string; finishReason?: string | null; toolCalls?: ChatToolCall[]; projectName?: string; model?: string; usage?: ChatUsage; requestId?: string; toolCallDeltas?: Array<{ index: number; name?: string; arguments: string }>; structuredDelta?: string };
 export type VisionImage = { url: string } | { base64: string; mimeType?: string };
 export type VisionRequest = { prompt: string; images: VisionImage[]; model?: string };
 export type ImageRequest = { prompt: string; model?: string; size?: string; count?: number; referenceImages?: Blob[]; tool?: ImageTool; toolParams?: ToolParams; requiresTransparency?: boolean; width?: number; height?: number; bytes?: number };
@@ -216,7 +216,8 @@ const createHttpError = async (response: Response, redact: (value: string) => st
   const providerMessage = typeof providerError.message === 'string' ? redact(providerError.message) : `Provider request failed (${response.status}).`;
   const providerCode = typeof providerError.code === 'string' ? redact(providerError.code) : undefined;
   const limited = response.status === 429;
-  return toError(providerMessage, limited ? 'rate_limited' : 'http', {
+  const contextLengthExceeded = /(?:context[_ -]length[_ -]exceeded|prompt[_ -]too[_ -]long|token[_ -]limit[_ -]exceeded|maximum context length)/iu.test(`${providerCode ?? ''} ${providerMessage}`);
+  return toError(contextLengthExceeded ? 'PROVIDER_CONTEXT_LENGTH_EXCEEDED' : providerMessage, limited ? 'rate_limited' : 'http', {
     status: response.status,
     retryAfterSeconds: retryAfter(response),
     providerCode,
@@ -363,7 +364,7 @@ const chatStreamEvent = (payload: unknown, redact: (value: string) => string): C
   const text = redact(contentText(delta.content || message.content || choice.text || record.output_text));
   const usage = toUsage(record.usage);
   if (!text && choice.finish_reason === undefined && !usage) return undefined;
-  return { text, finishReason: typeof choice.finish_reason === 'string' ? choice.finish_reason : null, ...(usage ? { usage } : {}) };
+  return { text, finishReason: typeof choice.finish_reason === 'string' ? choice.finish_reason : null, ...(typeof record.model === 'string' ? { model: record.model.slice(0, 200) } : {}), ...(usage ? { usage } : {}) };
 };
 
 const sseIterable = (response: Response, signal: AbortSignal | undefined, redact: (value: string) => string, request: ChatRequest, onPayload?: (payload: unknown) => void): AsyncIterable<ChatStreamEvent> => {
@@ -655,7 +656,7 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
         // Diagnostics must not turn a successful provider response into a failed generation.
       }
     }
-    return payload;
+    return { ...payload, __clientRequestId: requestId };
   };
   const postImageForm = async (
     path: string,
@@ -730,7 +731,7 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     const text = contentText(message.content);
     const result = request.toolMode === 'structured' ? structuredToolResponse(text, request)
       : { text, ...(request.toolMode === 'native' && message.tool_calls !== undefined ? { toolCalls: validateToolCalls(message.tool_calls, request) } : {}) };
-    return { ...result, text: redact(result.text), usage: toUsage(payload.usage), cost: null };
+    return { ...result, text: redact(result.text), ...(typeof payload.model === 'string' ? { model: payload.model.slice(0, 200) } : {}), usage: toUsage(payload.usage), ...(typeof payload.__clientRequestId === 'string' ? { requestId: payload.__clientRequestId } : {}), cost: null };
   };
   const chat = async (request: ChatRequest, signal?: AbortSignal): Promise<ChatResponse> => chatFor('conversation', request, signal);
   const streamChat = (request: ChatRequest, signal?: AbortSignal): AsyncIterable<ChatStreamEvent> => {
@@ -793,7 +794,7 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
         const entry = await iterator.next();
         if (entry.done) await finish('success');
         else eventCount++;
-        return entry;
+        return entry.done ? entry : { ...entry, value: { ...entry.value, requestId } };
       } catch (cause) {
         const cancelled = signal?.aborted || cause instanceof DOMException && cause.name === 'AbortError';
         const error = cancelled ? toError('Provider request cancelled locally.', 'cancelled')

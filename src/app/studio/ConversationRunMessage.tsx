@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { agentBudgetKeys, type AgentBudgetKey, type AgentRun, type AgentStep } from '../../features/agent/run-model';
+import { type AgentRun, type AgentStep } from '../../features/agent/run-model';
 import type { EvidenceSource } from '../../features/agent/evidence';
 import { AnalysisMessageBody } from './AnalysisPanel';
 import type { ManagedAsset } from '../../features/assets/import-assets';
@@ -19,9 +19,13 @@ import { RunElapsedTime } from './RunElapsedTime';
 type RunPatch = Omit<AgentRunControl, 'libraryId' | 'projectId' | 'runId'>;
 type RunControl = (patch: RunPatch, onSuccess?: () => void) => Promise<void>;
 const states: Record<string, [string, string]> = { running: ['运行中', 'Running'], paused: ['已暂停', 'Paused'], 'waiting-input': ['等待输入', 'Waiting for input'], 'waiting-approval': ['等待确认', 'Waiting for approval'], completed: ['已完成', 'Completed'], partial: ['部分完成', 'Partially completed'], failed: ['失败', 'Failed'], stopped: ['已停止', 'Stopped'], pending: ['待执行', 'Pending'], blocked: ['已阻塞', 'Blocked'], unknown: ['结果未知', 'Result unknown'], passed: ['通过', 'Passed'], unverified: ['未验证', 'Unverified'] };
-const budgetLabels: Record<AgentBudgetKey, [string, string]> = { toolExecutions: ['工具执行', 'Tool executions'], imageCalls: ['图片请求', 'Image requests'], reasoningCalls: ['推理与视觉请求', 'Reasoning and vision requests'], searches: ['搜索', 'Searches'], extracts: ['页面提取', 'Page extracts'], correctionsPerImage: ['每张修正次数', 'Corrections per image'] };
 const reasons: Record<string, [string, string]> = {
   CONTEXT_REQUIRED_TOO_LARGE: ['目标和必要上下文超出模型窗口，请缩短目标或调整上下文额度。', 'The required context exceeds the model window. Shorten the goal or adjust context limits.'],
+  PROVIDER_CONTEXT_LENGTH_EXCEEDED: ['模型拒绝了超出上下文窗口的请求；历史压缩后仍无法继续。请缩短要求或调整模型上下文额度。', 'The provider rejected the request for exceeding its context window. Compaction did not make it fit; shorten the request or adjust the configured context window.'],
+  AGENT_CONTEXT_COMPACTION_FAILED: ['历史上下文整理失败，原对话已保留。请缩短较早要求或调整上下文额度后继续。', 'Conversation compaction failed; the original history was preserved. Shorten older requirements or adjust context limits before continuing.'],
+  AGENT_CONTEXT_SUMMARY_INVALID: ['模型未能生成有效的历史摘要，原对话已保留。', 'The model did not produce a valid conversation summary; the original history was preserved.'],
+  AGENT_CONTEXT_COMPACTION_INTERRUPTED: ['应用中断时历史摘要未完成，原对话已保留。', 'Compaction was interrupted when the app stopped; the original history was preserved.'],
+  PROVIDER_CONTENT_POLICY_VIOLATION: ['图片服务因内容策略拒绝了这次修正，自动处理已暂停。请调整修正要求后再继续。', 'The image provider rejected this correction under its content policy. Automatic processing is paused; revise the correction request before continuing.'],
   AGENT_BUDGET_EXCEEDED: ['此步骤需要提高预算上限。', 'This step needs a higher budget limit.'],
   PROVIDER_RESULT_UNKNOWN: ['上次请求的结果未知。重试可能再次产生费用。', 'The previous request has an unknown result. Retrying may incur another charge.'],
   AGENT_MASK_REQUIRED: ['请为编辑选择遮罩图片。', 'Choose a mask image for this edit.'],
@@ -42,6 +46,7 @@ const textFor = (locale: Locale, key: string) => {
   const copy = Object.hasOwn(states, key) ? states[key] : Object.hasOwn(reasons, key) ? reasons[key] : undefined;
   return copy ? t(locale, ...copy) : /^[A-Z][A-Z0-9_]+$/u.test(key) ? t(locale, '此步骤未能完成，请检查连接或补充要求。', 'This step could not finish. Check the connection or clarify the request.') : key;
 };
+const formatContextTokens = (count: number): string => new Intl.NumberFormat().format(count);
 
 export const ConversationRunMessage = ({ run, locale, readOnly, otherActive = false, historical = false, waitingForPrevious = false, notify, onChanged }: { run: AgentRun; locale: Locale; readOnly: boolean; otherActive?: boolean; historical?: boolean; waitingForPrevious?: boolean; notify: (message: string) => void; onChanged?: () => void | Promise<void> }) => {
   const [busy, setBusy] = useState(false);
@@ -102,28 +107,40 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
   const thinking = !historical && run.state === 'running' && !runningStep && !waitingForPrevious && replies.length === 0;
   const live = Boolean(runningStep) || thinking;
   const currentProgress = !historical && !run.pendingGuidance && (!run.progress?.messageId || run.progress.messageId === run.messages?.at(-1)?.id) ? run.progress : undefined;
-  const replyPreview = thinking && currentProgress?.kind === 'reply' && !run.steps.some((step) => step.id === currentProgress.stepId && step.state === 'completed') ? currentProgress.text : undefined;
   const textIdentity = `${run.id}:${run.messages?.at(-1)?.id ?? 'initial'}`;
-  const replyText = useStreamedText(replyPreview || replies[0]?.summary || '', `${textIdentity}:reply`, Boolean(replyPreview));
-  const thinkingText = useStreamedText(currentProgress?.kind !== 'reply' ? currentProgress?.text ?? '' : '', `${textIdentity}:thinking:${currentProgress?.stepId ?? run.revision}`, thinking && !replyPreview);
-  const processLive = live && !replyPreview;
-  const processLabel = !processLive ? t(locale, '处理过程', 'Process') : thinking ? t(locale, '思考中', 'Thinking') : runningStep?.tool === 'inspect-image' ? t(locale, '正在检查', 'Checking') : ['generate-image', 'edit-image', 'inpaint', 'replace-background'].includes(runningStep?.tool ?? '') ? t(locale, '正在作图', 'Drawing') : t(locale, '正在处理', 'Processing');
+  const replyText = useStreamedText(replies[0]?.summary || '', `${textIdentity}:reply`, false);
+  const replyingStep = runningStep?.tool === 'discuss' && runningStep.params.purpose === 'reply';
+  const showPlannerProgress = Boolean(currentProgress && replies.length === 0 && (thinking || replyingStep));
+  const thinkingText = useStreamedText(showPlannerProgress ? currentProgress?.text ?? '' : '', `${textIdentity}:thinking:${currentProgress?.stepId ?? run.revision}`, showPlannerProgress);
+  const processLive = live;
+  const hasCompletedAction = steps.some((step) => step.state === 'completed');
+  const activeCompaction = [...(run.contextCompactions ?? [])].reverse().find((entry) => entry.status === 'running');
+  const waitingApproval = !historical && run.state === 'waiting-approval' && pending.length > 0;
+  const processLabel = waitingApproval ? t(locale, '等待确认后继续', 'Waiting for approval to continue') : !processLive ? t(locale, '处理过程', 'Process') : activeCompaction ? t(locale, '正在整理历史上下文', 'Compacting conversation history') : replyingStep ? t(locale, '正在整理回复', 'Preparing a response') : thinking && currentProgress?.kind === 'reply' ? t(locale, '正在整理回复', 'Preparing a response') : thinking ? hasCompletedAction ? t(locale, '正在规划下一个步骤', 'Planning the next step') : t(locale, '正在规划处理步骤', 'Planning the steps') : runningStep?.tool === 'inspect-image' && runningStep.params.purpose === 'reference' ? t(locale, '正在理解参考图', 'Understanding reference images') : runningStep?.tool === 'inspect-image' ? t(locale, '正在检查生成结果', 'Checking generated result') : ['generate-image', 'edit-image', 'inpaint', 'replace-background'].includes(runningStep?.tool ?? '') ? t(locale, '正在作图', 'Drawing') : t(locale, '正在处理', 'Processing');
   const needsInput = !historical && run.state === 'waiting-input';
   return <article className="conversation-run__run" aria-label={run.goal}>
-    {(thinking || processSteps.length > 0 || !historical && run.state === 'running') && <details className="agent-turn-process conversation-run__process" open={processOpen ?? ((live && !replyPreview) || needsInput)}>
-      <summary onClick={(event) => { event.preventDefault(); setProcessOpen((value) => !(value ?? (processLive || needsInput))); }}><span className={processLive ? 'agent-progress-text' : undefined} role={processLive ? 'status' : undefined}>{processLabel}</span><RunElapsedTime createdAt={run.createdAt} locale={locale} active={!historical && run.state === 'running'} /><Icon name="chevron-down" size={13} /></summary>
+    {(thinking || processSteps.length > 0 || Boolean(run.contextCompactions?.length) || !historical && run.state === 'running' || waitingApproval) && <details className={`agent-turn-process conversation-run__process${waitingApproval ? ' conversation-run__process--approval' : ''}`} open={processOpen ?? (live || needsInput || waitingApproval)}>
+      <summary onClick={(event) => { event.preventDefault(); setProcessOpen((value) => !(value ?? (processLive || needsInput || waitingApproval))); }}>{waitingApproval && <Icon name="circle-alert" size={13} />}<span className={waitingApproval ? 'conversation-run__approval-status' : processLive ? 'agent-progress-text' : undefined} role={processLive || waitingApproval ? 'status' : undefined}>{processLabel}</span><RunElapsedTime startedAt={run.messages?.at(-1)?.createdAt ?? run.createdAt} locale={locale} active={!historical && run.state === 'running'} /><Icon name="chevron-down" size={13} /></summary>
       <ol className="conversation-run__steps">
+      {(run.contextCompactions ?? []).map((compaction) => <li key={compaction.id} className={`conversation-run__compaction conversation-run__compaction--${compaction.status}`}>
+        <div className="conversation-run__step-line"><Icon name={compaction.status === 'failed' ? 'circle-alert' : compaction.status === 'completed' ? 'check' : 'clock'} size={12} />
+          <span>{compaction.status === 'running' ? t(locale, '正在整理历史上下文', 'Compacting conversation history') : compaction.status === 'completed' ? t(locale, '已压缩较早对话', 'Earlier conversation compacted') : t(locale, '上下文压缩未完成', 'Context compaction failed')}</span>
+          <small>{compaction.afterTokens === undefined ? `~${formatContextTokens(compaction.beforeTokens)} ${t(locale, 'tokens', 'tokens')}` : `~${formatContextTokens(compaction.beforeTokens)} → ~${formatContextTokens(compaction.afterTokens)} ${t(locale, 'tokens', 'tokens')}`}</small>
+        </div>
+        {compaction.summary && <details className="conversation-run__compaction-summary"><summary>{t(locale, '查看保留的摘要', 'View retained summary')}</summary><p>{compaction.summary}</p></details>}
+        {compaction.errorCode && <small>{textFor(locale, compaction.errorCode)}</small>}
+      </li>)}
       {processSteps.map((step) => {
         if (step.tool === 'discuss') return <li key={step.id} className="conversation-run__thinking"><AnalysisMessageBody text={step.summary!} /></li>;
         const needsMask = !historical && run.state === 'waiting-input' && step.state === 'waiting-input' && (step.tool === 'inpaint' || step.tool === 'remove-watermark' || step.errorCode === 'AGENT_MASK_REQUIRED');
         return <li key={step.id} data-step-state={step.state}>
           <div className="conversation-run__step-line"><Icon name={step.state === 'completed' ? 'check' : ['failed', 'unknown', 'blocked'].includes(step.state) ? 'circle-alert' : 'clock'} size={12} />
           <span className={step.state === 'running' ? 'agent-progress-text' : undefined}>{agentRunStepLabel(locale, step)}</span><small>{textFor(locale, step.state)}</small></div>
-          {step.errorCode && <small>{textFor(locale, step.errorCode)}</small>}
+          {step.errorCode && step.state !== 'failed' && <small>{textFor(locale, step.errorCode)}</small>}
           {needsMask && <MaskInput key={run.revision} run={run} step={step} locale={locale} disabled={disabled || otherActive} control={control} />}
         </li>;
       })}
-      {thinking && !replyPreview && thinkingText && <li className="conversation-run__thinking"><span className="agent-progress-text">{thinkingText}</span></li>}
+      {showPlannerProgress && thinkingText && <li className="conversation-run__thinking"><span className="agent-progress-text">{thinkingText}</span></li>}
     </ol></details>}
     {!historical && run.pendingGuidance && <p className="conversation-run__muted" role="status">{t(locale, '已收到补充要求，当前操作完成后采用新方向。', 'Guidance received. It will apply after the current operation.')}</p>}
     {needsInput && run.pauseReason && !pending.some((approval) => approval.reason === run.pauseReason) && <p>{textFor(locale, run.pauseReason)}</p>}
@@ -132,19 +149,6 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
     {replies.length === 0 && (run.state === 'completed' || historical && steps.length > 0 && steps.every((step) => step.state === 'completed')) && <p>{agentRunCompletionCopy(locale, run)}</p>}
     {artifacts.length > 0 && <ul className="conversation-run__artifacts">{artifacts.map((artifact) => <li key={artifact.id}><ExportFileLink libraryId={run.libraryId} projectId={run.projectId} path={artifact.title} locale={locale} /></li>)}</ul>}
     {hasEvidence && <EvidenceList run={run} locale={locale} />}
-    {pending.map((approval) => <div className="conversation-run__approval" key={approval.id}>
-      <p>{textFor(locale, approval.reason)}</p>
-      {approval.requestedLimits && <dl className="conversation-run__requested-limits">
-        {agentBudgetKeys.map((key) => {
-          const requested = approval.requestedLimits?.[key];
-          return requested === undefined ? null : <div key={key}><dt>{t(locale, ...budgetLabels[key])}</dt><dd>{run.budget.limits[key]} → {requested}</dd></div>;
-        })}
-      </dl>}
-      <div className="conversation-run__actions">
-        <button type="button" disabled={disabled || otherActive} onClick={() => { void control({ action: 'approve', approvalId: approval.id }); }}>{t(locale, '确认执行', 'Approve')}</button>
-        <button type="button" disabled={disabled} onClick={() => { void control({ action: 'reject', approvalId: approval.id }); }}>{t(locale, '拒绝执行', 'Reject')}</button>
-      </div>
-    </div>)}
   </article>;
 };
 

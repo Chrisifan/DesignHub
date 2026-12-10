@@ -1,3 +1,5 @@
+import { useToolActivities } from './use-tool-activities';
+import type { ToolActivity } from '../../features/delivery/tool-activity';
 import { ImageContextMenu, type ImageMenuAction } from './ImageContextMenu';
 import { ExportFileLink } from './ExportFileLink';
 import { updatePreparation } from '../updates/preparation';
@@ -20,7 +22,7 @@ import { getDesktopApi } from '../../platform/runtime';
 import type { Locale } from '../i18n';
 import type { PersonaProfile } from './personas';
 import type { Project } from './types';
-import { ConversationDock, type ConversationDockAttachment } from './ConversationDock';
+import { ConversationApprovalTray, ConversationDock, type ConversationDockApproval, type ConversationDockAttachment } from './ConversationDock';
 import { AgentTimeline } from './AgentTimeline';
 import { agentCanvasNodes } from './agent-canvas-nodes';
 import { imageToolCopy } from './image-tool-copy';
@@ -121,7 +123,7 @@ export const getPendingCanvasDesigns = (tasks: readonly TaskRecord[], designs: r
   return [{ id: task.id, rowKey: source.sourceTaskId, anchorId: source.id, width: size.width, height: size.height, status: task.state, ...(task.errorCode ? { errorCode: task.errorCode } : {}) }];
 });
 
-const isImageToolTask = (task: TaskRecord): boolean => task.capability === 'image-editing' || task.capability === 'local-transform';
+const isImageToolTask = (task: TaskRecord): boolean => Boolean(task.tool) || task.capability === 'image-editing' || task.capability === 'local-transform';
 
 const taskProducesDesign = (task: TaskRecord, design: ProjectDesign): boolean => (
   isImageToolTask(task)
@@ -222,6 +224,7 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
   const [dismissedQuestionId, setDismissedQuestionId] = useState<string>();
   const [focusedTurnId, setFocusedTurnId] = useState<string>();
   const [panelLayout, setPanelLayout] = useState<'split' | 'chat' | 'canvas'>('split');
+  const toolActivities = useToolActivities(libraryId, project.id);
   const [canvasExports, setCanvasExports] = useState<Array<{ libraryId: string; projectId: string; path: string }>>([]);
   const visibleExports = canvasExports.filter((entry) => entry.libraryId === libraryId && entry.projectId === project.id);
   const [chatWidth, setChatWidth] = useState(() => readPaneWidth('designhub.chat.width', 380, 300, 650));
@@ -638,6 +641,7 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
   const presenceTasks = analysisTask && !tasks.some((task) => task.id === analysisTask.id) ? [...tasks, analysisTask] : tasks;
   const foregroundPresenceTask = getForegroundPresenceTask(presenceTasks, threadId);
   const imageToolBusy = Boolean(detectingWatermark) || imageToolSubmitting;
+  const waitingAgentApproval = designConversation.runs.some((run) => run.state === 'waiting-approval' && run.approvals.some((approval) => approval.state === 'pending'));
   const presenceBusy = Boolean(designConversation.running || analysisRunning || imageToolBusy || foregroundPresenceTask?.mode === 'working');
   const hasAnalysisHistory = analysisHistory.length > 0;
   const analysisDockView: AnalysisDockView = presenceBusy
@@ -689,6 +693,19 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
     if ((analysisTask && analysisTask.state !== 'queued' && analysisTask.state !== 'running') || (!analysisTask && !conversationSubmitting)) setAnalysisThinking(false);
   }, [analysisTask?.id, analysisTask?.state, conversationSubmitting]);
   const questionTask = latestAnalysisTask?.state === 'completed' && latestAnalysisTask.agentPlan?.action === 'clarify' ? latestAnalysisTask : undefined;
+  const pendingAgentApprovals: ConversationDockApproval[] = designConversation.runs.flatMap((run) => run.approvals
+    .filter((approval) => approval.state === 'pending')
+    .map((approval) => ({
+      runId: run.id,
+      approvalId: approval.id,
+      label: approval.reason === 'AGENT_BUDGET_EXCEEDED'
+        ? t(locale, '此操作需要提高预算上限。', 'This action needs a higher budget limit.')
+        : approval.reason === 'AGENT_WATERMARK_RIGHTS_REQUIRED'
+          ? t(locale, '仅在你拥有移除水印的权利时确认。', 'Approve only if you have the rights to remove the watermark.')
+          : t(locale, '此操作需要确认后继续。', 'This action needs approval before continuing.'),
+      ...(approval.requestedLimits ? { currentLimits: Object.fromEntries(Object.keys(approval.requestedLimits).map((key) => [key, run.budget.limits[key as keyof typeof run.budget.limits]])) } : {}),
+      ...(approval.requestedLimits ? { requestedLimits: approval.requestedLimits } : {}),
+    })));
   const submit = async (answerOverride?: string): Promise<boolean> => {
     if (readOnly || conversationSubmitting || designConversation.sending || !(answerOverride ?? message).trim()) return false;
     if (designConversation.available) {
@@ -950,20 +967,40 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
     window.addEventListener('paste', pasteImages);
     return () => window.removeEventListener('paste', pasteImages);
   }, [importImages, readOnly]);
-  const exportSelected = async (targets = selectedDesigns): Promise<void> => {
+  const exportSelected = async (targets = selectedDesigns, chooseDirectory = false): Promise<void> => {
     if (targets.length === 0 || !libraryId) return;
     const exported: Array<{ libraryId: string; projectId: string; path: string }> = [];
     for (const design of targets) {
-      const result = await getDesktopApi().exportProjectDesign?.({
-        libraryId,
-        projectId: project.id,
-        designId: design.id,
-        format: 'png',
-        scene: { version: 1, id: design.id, width: design.width, height: design.height, layers: [{ id: design.id, type: 'image', assetId: design.assetId, x: 0, y: 0, width: design.width, height: design.height, rotation: 0, opacity: 1, visible: true, locked: false }] },
-      });
-      if (result) { exported.push({ libraryId, projectId: project.id, path: result.path }); setCanvasExports([...exported]); }
+      const now = new Date().toISOString();
+      const activity: ToolActivity = { id: crypto.randomUUID(), projectId: project.id, designId: design.id, title: design.title, tool: 'export-image', format: 'png', state: 'running', createdAt: now, updatedAt: now };
+      toolActivities.update(activity);
+      try {
+        const result = await getDesktopApi().exportProjectDesign?.({
+          requestId: activity.id,
+          ...(chooseDirectory ? { chooseDirectory } : {}),
+          libraryId,
+          projectId: project.id,
+          designId: design.id,
+          format: 'png',
+          scene: { version: 1, id: design.id, width: design.width, height: design.height, layers: [{ id: design.id, type: 'image', assetId: design.assetId, x: 0, y: 0, width: design.width, height: design.height, rotation: 0, opacity: 1, visible: true, locked: false }] },
+        });
+        toolActivities.update({ ...activity, state: result ? 'completed' : 'cancelled', updatedAt: new Date().toISOString(), path: result?.path });
+        if (result) { exported.push({ libraryId, projectId: project.id, path: result.path }); setCanvasExports([...exported]); }
+      } catch (error) {
+        toolActivities.update({ ...activity, state: 'failed', updatedAt: new Date().toISOString(), error: error instanceof Error ? error.message : 'EXPORT_FAILED' });
+        throw error;
+      } finally { void toolActivities.refresh().catch(() => undefined); }
     }
     if (exported.length > 0) notify(t(locale, '设计稿已导出。', 'Design exported.'));
+  };
+
+  const copyImage = async (design: ProjectDesign) => {
+    if (!libraryId) return;
+    try {
+      if (!await getDesktopApi().copyProjectImage?.({ libraryId, projectId: project.id, designId: design.id })) throw new Error('COPY_FAILED');
+      notify(t(locale, '图片已复制到剪贴板。', 'Image copied to clipboard.'));
+      await toolActivities.refresh();
+    } catch { notify(t(locale, '复制失败，请重试。', 'Could not copy. Try again.')); }
   };
 
   const addDesignToConversation = async (designId: string): Promise<void> => {
@@ -1008,7 +1045,10 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
   const imageMenuActions: ImageMenuAction[] = menuDesign ? [
     { id: 'reference', label: t(locale, '添加到对话', 'Add to conversation'), icon: 'message-square', disabled: readOnly || attachments.some((attachment) => attachment.assetId === menuDesign.assetId), run: () => { void addDesignToConversation(menuDesign.id).catch(() => notify(t(locale, '添加图片失败，请重试。', 'Could not add the image. Try again.'))); } },
     { id: 'export', label: t(locale, '导出图片', 'Export image'), icon: 'canvas-export', disabled: !libraryId, run: () => { void exportSelected([menuDesign]).catch((error: unknown) => notify(error instanceof Error && /AGENT_EXPORT_DIRECTORY_(REQUIRED|INVALID)/u.test(error.message) ? t(locale, '请在设置中选择可用的导出目录。', 'Choose an available export folder in Settings.') : t(locale, '导出失败，请重试。', 'Export failed. Try again.'))); } },
+    { id: 'export-to', label: t(locale, '导出到…', 'Export to…'), icon: 'folder-open', disabled: !libraryId, run: () => { void exportSelected([menuDesign], true).catch(() => notify(t(locale, '导出失败，请重试。', 'Export failed. Try again.'))); } },
+    { id: 'copy', label: t(locale, '复制图片', 'Copy image'), icon: 'copy', disabled: !libraryId, run: () => { void copyImage(menuDesign); } },
     { id: 'export-psd', label: t(locale, '导出分层 PSD', 'Export layered PSD'), icon: 'canvas-export', disabled: !libraryId, run: () => { if (libraryId) psdExportStore.start({ libraryId, projectId: project.id, design: menuDesign }); } },
+    { id: 'export-psd-to', label: t(locale, '导出 PSD 到…', 'Export PSD to…'), icon: 'folder-open', disabled: !libraryId, run: () => { if (libraryId) psdExportStore.start({ libraryId, projectId: project.id, design: menuDesign, chooseDirectory: true }); } },
     ...imageTools.map((tool, index) => ({ id: tool, label: t(locale, imageToolCopy[tool].zh, imageToolCopy[tool].en), icon: imageToolCopy[tool].icon, separator: index === 0, disabled: readOnly || imageToolSubmitting || Boolean(detectingWatermark), run: () => configureImageTool(tool, menuDesign) })),
     ...(menuDesign.kind === 'reference' ? [{ id: 'remove-reference', label: t(locale, '移除参考图层', 'Remove reference layer'), icon: 'canvas-remove-reference', separator: true, destructive: true, disabled: readOnly || removingReference, run: () => { void removeSelectedReferences([menuDesign]); } }] : []),
   ] : [];
@@ -1057,21 +1097,28 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
           <header className="workspace-pane__header">
             <span className="workspace-pane__tab"><Icon name="message-square" size={15} />{t(locale, '对话', 'Chat')}</span>
             <div className="workspace-pane__spacer" />
-            <span className="project-chat-status" data-testid="project-canvas-analysis-presence" data-mode={analysisPresenceMode} data-busy={presenceBusy} role="status" aria-label={analysisRunning ? t(locale, '正在分析', 'Analyzing') : analysisPresenceMode === 'working' ? t(locale, '正在处理设计', 'Working on the design') : t(locale, '等待输入', 'Ready')}>
-              {presenceBusy ? <span className="agent-process-spinner" aria-hidden="true" /> : <Icon name="check" size={13} />}
-              {presenceBusy ? t(locale, '处理中', 'Working') : t(locale, '就绪', 'Ready')}
+            <span className={`project-chat-status${waitingAgentApproval ? ' project-chat-status--approval' : ''}`} data-testid="project-canvas-analysis-presence" data-mode={waitingAgentApproval ? 'waiting-approval' : analysisPresenceMode} data-busy={presenceBusy} role="status" aria-label={waitingAgentApproval ? t(locale, '等待审批', 'Awaiting approval') : analysisRunning ? t(locale, '正在分析', 'Analyzing') : analysisPresenceMode === 'working' ? t(locale, '正在处理设计', 'Working on the design') : t(locale, '等待输入', 'Ready')}>
+              {presenceBusy ? <span className="agent-process-spinner" aria-hidden="true" /> : <Icon name={waitingAgentApproval ? 'circle-alert' : 'check'} size={13} />}
+              {waitingAgentApproval ? t(locale, '待确认', 'Needs approval') : presenceBusy ? t(locale, '处理中', 'Working') : t(locale, '就绪', 'Ready')}
             </span>
           </header>
-        <AgentTimeline locale={locale} runs={designConversation.runs} notify={notify} onChanged={async () => { await designConversation.refresh(); await refresh(); }} tasks={analysisTask && !tasks.some((task) => task.id === analysisTask.id) ? [...tasks, analysisTask] : tasks} designs={designs} libraryId={libraryId} projectId={project.id} selectedDesignIds={selectedDesignIds} focusedTaskId={focusedTurnId} readOnly={readOnly}
+        <AgentTimeline activities={toolActivities.activities} locale={locale} runs={designConversation.runs} notify={notify} onChanged={async () => { await designConversation.refresh(); await refresh(); }} tasks={analysisTask && !tasks.some((task) => task.id === analysisTask.id) ? [...tasks, analysisTask] : tasks} designs={designs} libraryId={libraryId} projectId={project.id} selectedDesignIds={selectedDesignIds} focusedTaskId={focusedTurnId} readOnly={readOnly}
           onImageContextMenu={(design, point) => openImageMenu(design.id, point)}
           onFocusDesign={(design) => { selectDesigns([design.id]); setAgentFocusDesignId(design.id); setPanelLayout('split'); }}
           onCancel={(task) => { if (libraryId) void getDesktopApi().cancelTask?.(libraryId, task.id).then(() => refresh()).catch(() => notify(t(locale, '停止失败，请重试。', 'Could not stop the task.'))); }}
           onRetry={(task, slotId) => { if (!libraryId) return; const request = slotId ? getDesktopApi().retryDesignGenerationSlot?.({ libraryId, taskId: task.id, slotId }) : getDesktopApi().retryTask?.(libraryId, task.id); void request?.then(() => refresh()).catch(() => notify(t(locale, '重试失败，请检查模型连接。', 'Retry failed. Check the model connection.'))); }}
         />
-      <div className="project-canvas-composer">
+      <div className="project-canvas-composer-stack">
         {designConversation.loadFailed && <p role="alert">{t(locale, '无法加载对话。', 'Could not load the conversation.')} <button type="button" onClick={() => { void designConversation.retry(); }}>{t(locale, '重试', 'Retry')}</button></p>}
         {questionTask?.agentPlan?.question && <>{dismissedQuestionId === questionTask.id && <button className="drawing-question-reopen" type="button" onClick={() => setDismissedQuestionId(undefined)}>{t(locale, '展开问题', 'Show question')}</button>}<DrawingQuestionCard open={dismissedQuestionId !== questionTask.id} key={questionTask.id} locale={locale} content={questionTask.agentPlan.message!} question={questionTask.agentPlan.question} disabled={readOnly || conversationSubmitting || designGenerationBusy} onClose={() => setDismissedQuestionId(questionTask.id)} onAnswer={(answer) => submit(answer)} /></>}
+        <ConversationApprovalTray locale={locale} approvals={pendingAgentApprovals} readOnly={readOnly} notify={notify} onResolveApproval={async (approval, approved) => {
+          const result = await getDesktopApi().controlAgentRun?.({ libraryId: libraryId!, projectId: project.id, runId: approval.runId, action: approved ? 'approve' : 'reject', approvalId: approval.approvalId });
+          if (!result) throw new Error('AGENT_ACTION_UNAVAILABLE');
+          await designConversation.refresh();
+        }} />
+        <div className="project-canvas-composer">
         <ConversationDock
+          contextUsage={[...designConversation.runs].filter((run) => run.contextUsage).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0]?.contextUsage}
           defaultImageCount={defaultImageCount}
           onDefaultImageCountChange={onDefaultImageCountChange}
           variant="compact"
@@ -1100,13 +1147,14 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
           onSubmit={() => { void submit(); }}
           notify={notify}
         />
+        </div>
       </div>
         </section>
         {panelLayout === 'split' && <div className="workspace-resizer project-chat-resizer" role="separator" tabIndex={0} aria-label={t(locale, '调整对话宽度', 'Resize conversation')} aria-orientation="vertical" aria-valuemin={300} aria-valuemax={chatMaxWidth} aria-valuenow={visibleChatWidth} {...chatResize} />}
         <section className="project-image-pane workspace-pane" aria-label={t(locale, '图片画布', 'Image canvas')} hidden={panelLayout === 'chat'}>
           <header className="workspace-pane__header"><span className="workspace-pane__tab"><Icon name="image" size={15} />{t(locale, '画布', 'Canvas')}</span><span className="workspace-pane__count">{designs.length}</span><div className="workspace-pane__spacer" /><span className="workspace-pane__hint">{t(locale, '右键图片使用工具 · 双击添加到对话', 'Right-click for tools · Double-click to reference')}</span></header>
           <div className="project-image-pane__stage">
-          {visibleExports.length > 0 && <div className="canvas-export-results" role="status" aria-label={t(locale, '导出结果', 'Export results')}><span>{t(locale, `已导出 ${visibleExports.length} 个文件`, `Exported ${visibleExports.length} ${visibleExports.length === 1 ? 'file' : 'files'}`)}</span><ul>{visibleExports.map((entry) => <li key={entry.path}><ExportFileLink {...entry} locale={locale} /></li>)}</ul><IconButton name="x" label={t(locale, '关闭导出结果', 'Dismiss export results')} onClick={() => setCanvasExports([])} /></div>}
+          {visibleExports.length > 0 && <div className="canvas-export-results" role="status" aria-label={t(locale, '导出结果', 'Export results')}><span>{t(locale, `已导出 ${visibleExports.length} 个文件`, `Exported ${visibleExports.length} ${visibleExports.length === 1 ? 'file' : 'files'}`)}</span><ul>{visibleExports.map((entry) => <li key={entry.path}><ExportFileLink {...entry} locale={locale} showCopy /></li>)}</ul><IconButton name="x" label={t(locale, '关闭导出结果', 'Dismiss export results')} onClick={() => setCanvasExports([])} /></div>}
       {detectingWatermark && <div className="project-canvas-tool-panel__heading" role="status" aria-label={t(locale, '正在识别水印', 'Detecting watermarks')}><span>{stoppingWatermark ? t(locale, '正在停止…', 'Stopping…') : t(locale, '正在识别水印…', 'Detecting watermarks…')}</span><Button disabled={stoppingWatermark} onClick={() => { void stopWatermarkDetection(); }}>{stoppingWatermark ? t(locale, '正在停止…', 'Stopping…') : t(locale, '停止识别', 'Stop detection')}</Button></div>}
       {activeTool && selectedDesigns.length === 1 && <div className="project-canvas-tool-panel" role="dialog" aria-label={t(locale, imageToolCopy[activeTool].zh, imageToolCopy[activeTool].en)}>
         <header className="project-canvas-tool-panel__heading">
@@ -1138,6 +1186,7 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
         />
         </div>
         <div className="project-canvas-tool-panel__footer">
+          <Button icon="copy" disabled={!libraryId} onClick={() => { void copyImage(selectedDesigns[0]!); }}>{t(locale, '复制图片', 'Copy image')}</Button>
           <ToolInspectorActions tool={activeTool} locale={locale} readOnly={readOnly || imageToolSubmitting} regions={toolRegions} onApplyRegion={setToolRegions} onCancelRegion={() => setActiveTool(null)} onClearRegion={() => setToolRegions([])} onRun={(regions) => { void runImageTool(regions); }} />
         </div>
       </div>}

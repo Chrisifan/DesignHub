@@ -77,6 +77,7 @@ export type ConversationTaskInput = {
 };
 
 export type ExportProjectDesignInput = {
+  chooseDirectory?: boolean;
   libraryId: string;
   projectId: string;
   designId: string;
@@ -153,6 +154,10 @@ export type DesktopApi = import('./agent-contracts').AgentDesktopApi & {
   loadExportDirectory?: () => Promise<string | null>;
   chooseExportDirectory?: () => Promise<string | null>;
   openExportedFile?: (input: { libraryId: string; projectId: string; path: string }) => Promise<boolean>;
+  revealExportedFile?: (input: { libraryId: string; projectId: string; path: string }) => Promise<boolean>;
+  copyExportedFile?: (input: { libraryId: string; projectId: string; path: string }) => Promise<boolean>;
+  copyProjectImage?: (input: { libraryId: string; projectId: string; designId: string }) => Promise<boolean>;
+  listToolActivities?: (input: { libraryId: string; projectId: string }) => Promise<import('../features/delivery/tool-activity').ToolActivity[] | null>;
   getPsdExportProgress?: (input: import('../features/delivery/psd-export').PsdExportScope) => Promise<import('../features/delivery/psd-export').PsdExportProgress | null>;
   listPsdExports?: (libraryId: string) => Promise<import('../features/delivery/psd-export').PsdExportJob[] | null>;
   cancelPsdExport?: (input: import('../features/delivery/psd-export').PsdExportScope) => Promise<boolean>;

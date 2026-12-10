@@ -15,6 +15,11 @@ export const createAgentDiagnosticWriter = (directory: string) => {
     for (const key of ['purpose', 'traceId', 'libraryId', 'projectId', 'runId', 'messageId', 'stepId', 'callId', 'state', 'reason', 'tool'] as const) if (token(input[key])) record[key] = input[key];
     for (const key of ['attempt', 'durationMs', 'stepCount'] as const) if (typeof input[key] === 'number' && Number.isFinite(input[key]) && input[key]! >= 0) record[key] = input[key];
     if (input.plannerResult && ['tool', 'final', 'complete', 'invalid-action'].includes(input.plannerResult)) record.plannerResult = input.plannerResult;
+    for (const key of ['inputTokens', 'outputTokens', 'totalTokens', 'contextWindow'] as const) if (Number.isSafeInteger(input[key]) && input[key]! >= 0 && input[key]! <= 2_000_000) record[key] = input[key];
+    if (input.model && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/u.test(input.model)) record.model = input.model;
+    if (token(input.requestId)) record.requestId = input.requestId;
+    if (input.usageSource && ['provider', 'estimated'].includes(input.usageSource)) record.usageSource = input.usageSource;
+    if (input.compactionStatus && ['running', 'completed', 'failed'].includes(input.compactionStatus)) record.compactionStatus = input.compactionStatus;
     if (input.taskIds) record.taskIds = input.taskIds.filter(token).slice(0, 512);
     if (input.error) {
       const error: Record<string, unknown> = {};

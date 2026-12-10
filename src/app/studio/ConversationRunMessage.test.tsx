@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ConversationRunMessage } from './ConversationRunMessage';
 import { defaultAgentBudgetLimits, type AgentRun } from '../../features/agent/run-model';
 const original = window.designhub;
-afterEach(() => { window.designhub = original; });
+afterEach(() => { window.designhub = original; vi.useRealTimers(); });
 const run: AgentRun = { version: 1, id: 'run', libraryId: 'library', projectId: 'project', goal: 'Draw poster', state: 'waiting-approval', planningComplete: false, revision: 0, steps: [], artifacts: [], acceptance: { status: 'unverified', checks: [] }, approvals: [{ id: 'approval', kind: 'budget', stepId: 'planner', fingerprint: 'f', reason: 'AGENT_BUDGET_EXCEEDED', requestedLimits: { imageCalls: 9 }, state: 'pending', createdAt: '2026-12-05T00:00:00Z' }], budget: { used: { toolExecutions: 0, imageCalls: 0, reasoningCalls: 0, correctionsPerImage: 0, searches: 0, extracts: 0 }, limits: { ...defaultAgentBudgetLimits }, actualCost: null, estimatedCost: null }, createdAt: '2026-12-05T00:00:00Z', updatedAt: '2026-12-05T00:00:00Z' };
 it('shows a concrete tool conclusion outside the collapsed process, including historical turns', () => {
   const task: AgentRun = { ...run, state: 'completed', approvals: [], steps: [{ id: 'resize', tool: 'resize', params: { width: 800, height: 600 }, dependsOn: [], state: 'completed', attempt: 1 }], artifacts: [{ id: 'output', projectId: 'project', kind: 'image', title: 'resize' }] };
@@ -14,13 +14,24 @@ it('shows a concrete tool conclusion outside the collapsed process, including hi
   expect(screen.getByText('已调整尺寸，可在画布查看结果。')).toBeVisible();
 });
 
+it('measures active processing from the latest continuation message', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-09T12:05:01Z'));
+  const task: AgentRun = { ...run, state: 'running', messages: [
+    { id: 'first', role: 'user', text: 'Draw poster', createdAt: '2026-12-09T12:00:00Z' },
+    { id: 'continued', role: 'user', text: 'Use blue', createdAt: '2026-12-09T12:05:00Z' },
+  ] };
+  render(<ConversationRunMessage run={task} locale="en" readOnly={false} notify={vi.fn()} />);
+  expect(screen.getByRole('timer')).toHaveAccessibleName('Running for 0:01');
+});
+
 it('opens a retained export through the desktop bridge and explains a missing file', async () => {
   const openExportedFile = vi.fn(async () => false);
   window.designhub = { openExportedFile };
   const task: AgentRun = { ...run, state: 'completed', approvals: [], steps: [{ id: 'export', tool: 'export-image', params: { format: 'png' }, dependsOn: [], state: 'completed', attempt: 1 }], artifacts: [{ id: 'output', projectId: 'project', kind: 'export', exportId: 'export-1', title: '/Exports/海报 #1.png' }] };
   render(<ConversationRunMessage run={task} historical locale="zh-CN" readOnly notify={vi.fn()} />);
   expect(screen.getByText('已导出 1 个文件。')).toBeVisible();
-  fireEvent.click(screen.getByRole('link', { name: '海报 #1.png' }));
+  fireEvent.click(screen.getByRole('link', { name: 'PNG 图片' }));
   await waitFor(() => expect(openExportedFile).toHaveBeenCalledWith({ libraryId: 'library', projectId: 'project', path: '/Exports/海报 #1.png' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('无法打开文件');
 });
@@ -40,6 +51,8 @@ it.each([
   ['paused', 'AGENT_PAUSED', '本轮处理已暂停。发送“继续”可接着处理，也可以补充或调整要求。', 'This request is paused. Send “continue” to proceed, or add or change your requirements.'],
   ['paused', 'AGENT_RESTART_PAUSED', '上次处理在应用退出或中断后暂停。发送“继续”可接着处理。', 'The previous request was paused after the app closed or was interrupted. Send “continue” to proceed.'],
   ['paused', 'PROVIDER_STAGE_TIMEOUT', '模型响应超时，本轮处理已暂停。请稍后发送“继续”重试。', 'The model response timed out and this request is paused. Send “continue” to retry later.'],
+  ['paused', 'PROVIDER_RESPONSE_INVALID', '模型服务已返回响应，但内容无法解析。本轮已暂停；请检查模型或 API 兼容设置，调整后再继续。', 'The model returned a response that could not be parsed. This request is paused; check model or API compatibility settings before continuing.'],
+  ['paused', 'PROVIDER_HTTP_ERROR', '模型请求失败或连接超时。本轮已暂停；请检查网络、API 地址和服务状态，确认恢复后再继续。', 'The model request failed or timed out connecting. This request is paused; check the network, API address, and service status before continuing.'],
   ['paused', 'AGENT_PLAN_INVALID', '模型返回的执行方案无法使用，本轮处理已暂停。发送“继续”可重新规划。', 'The model returned an unusable plan and this request is paused. Send “continue” to plan again.'],
   ['paused', 'PROVIDER_TOOL_RESPONSE_INVALID', '模型返回的执行方案无法使用，本轮处理已暂停。发送“继续”可重新规划。', 'The model returned an unusable plan and this request is paused. Send “continue” to plan again.'],
   ['paused', 'AGENT_APPROVAL_REJECTED', '你已拒绝本次确认，后续处理已暂停。可以发送新的要求或调整处理方式。', 'You declined the confirmation, so further processing is paused. Send a new request or change the approach.'],

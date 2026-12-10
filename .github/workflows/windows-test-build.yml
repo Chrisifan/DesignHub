@@ -9,7 +9,7 @@ on:
       version:
         description: '版本号，例如先构建 0.1.0，再构建 0.1.1'
         required: true
-        default: '0.1.8'
+        default: '0.1.10'
         type: string
       update_base_url:
         description: '更新根地址；默认使用指定 HTTP 实验服务器，正式分发请使用 HTTPS'
@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.version) || '["0.1.8","0.1.9"]') }}
+        version: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.version) || '["0.1.10"]') }}
     env:
       DESIGNHUB_UPDATE_CHANNEL: test
       DESIGNHUB_BUILD_VERSION: ${{ inputs.version || matrix.version }}

@@ -41,7 +41,7 @@ test('shows the export conclusion, opens the file and changes the saved folder f
   const log = page.getByRole('log', { name: '对话记录' });
   await expect(log.getByText('已导出 1 个文件。')).toBeVisible();
   await expect(log.locator('.agent-turn-process')).not.toHaveAttribute('open');
-  const link = log.getByRole('link', { name: '海报 #1.png' });
+  const link = log.getByRole('link', { name: 'PNG 图片' });
   await link.focus(); await page.keyboard.press('Enter');
   await expect.poll(() => page.evaluate(() => localStorage.getItem('test.open-export'))).toBe(run.artifacts[0].title);
   await log.getByRole('button', { name: '更改导出目录' }).click();

@@ -7,10 +7,33 @@ export type AgentContextInput = {
   reservedOutputTokens?: number;
   imageTokens?: number;
   countTokens?: (text: string) => number;
+  countTokensIsEstimate?: boolean;
 };
+export type AgentContextBuildResult = { text: string; includedIds: string[]; omittedIds: string[]; estimatedTokens: number; estimated: boolean };
 /** One token per UTF-8 byte is a conservative fallback for unknown tokenizers. */
 export const estimateContextTokens = (text: string): number => new TextEncoder().encode(text).byteLength;
-export const buildAgentContext = (input: AgentContextInput): { text: string; includedIds: string[]; omittedIds: string[]; estimatedTokens: number; estimated: boolean } => {
+/** A practical mixed-language estimate for planner requests with large JSON tool schemas. */
+export const estimatePlannerTokens = (text: string): number => {
+  let tokens = 0;
+  let asciiWordLength = 0;
+  const flushAsciiWord = () => {
+    if (!asciiWordLength) return;
+    tokens += Math.ceil(asciiWordLength / 4);
+    asciiWordLength = 0;
+  };
+  for (const character of text) {
+    if (/^[A-Za-z0-9]$/u.test(character)) { asciiWordLength++; continue; }
+    flushAsciiWord();
+    if (/^\s$/u.test(character)) continue;
+    if (/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]$/u.test(character)) tokens += 1;
+    else if (character.codePointAt(0)! <= 0x7f) tokens += 0.5;
+    else tokens += 1;
+  }
+  flushAsciiWord();
+  // Leave headroom for tokenizer differences and provider-added tool-call framing.
+  return Math.ceil(tokens * 1.2);
+};
+export const buildAgentContext = (input: AgentContextInput): AgentContextBuildResult => {
   const maxInput = input.maxInputTokens ?? 16000;
   const reserved = input.reservedOutputTokens ?? 4096;
   const imageTokens = input.imageTokens ?? 0;
@@ -33,5 +56,5 @@ export const buildAgentContext = (input: AgentContextInput): { text: string; inc
     if (count(candidate) <= limit) { output = candidate; includedIds.push(section.id); }
     else omittedIds.push(section.id);
   }
-  return { text: output, includedIds, omittedIds, estimatedTokens: count(output), estimated: !input.countTokens };
+  return { text: output, includedIds, omittedIds, estimatedTokens: count(output), estimated: !input.countTokens || input.countTokensIsEstimate === true };
 };

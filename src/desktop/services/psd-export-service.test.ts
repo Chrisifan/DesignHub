@@ -54,6 +54,16 @@ it('returns null when the native save dialog is cancelled', async () => {
   expect(f.deps.resolveAdapter).not.toHaveBeenCalled();
 });
 
+it('forwards the one-time folder choice and skips providers when selection is cancelled', async () => {
+  const f = await fixture(); f.deps.choosePath.mockResolvedValueOnce(null);
+  const input = { ...scope, designId: 'design', chooseDirectory: true };
+  await expect(f.service.export(input)).resolves.toBeNull();
+  expect(f.deps.choosePath).toHaveBeenCalledWith('design', input);
+  expect(f.deps.resolveAdapter).not.toHaveBeenCalled();
+  expect(await readdir(f.directory)).toEqual([]);
+  expect(f.service.list(scope.libraryId)[0]?.createdAt).toEqual(expect.any(String));
+});
+
 it('stops a non-cooperative PSD analysis without waiting for its late result', async () => {
   const f = await fixture();
   f.adapter.analyzeVision.mockReset().mockImplementation(() => new Promise(() => undefined));

@@ -4,7 +4,7 @@ import type { Locale } from '../i18n';
 import { Icon, t } from './ui';
 
 export type ImageMenuAction = { id: string; label: string; icon: string; disabled?: boolean; separator?: boolean; destructive?: boolean; run: () => void };
-export const ImageContextMenu = ({ locale, title, point, actions, onClose }: { locale: Locale; title: string; point: { x: number; y: number }; actions: ImageMenuAction[]; onClose: () => void }) => {
+export const ImageContextMenu = ({ locale, title, point, actions, onClose, menuLabel }: { locale: Locale; title: string; point: { x: number; y: number }; actions: ImageMenuAction[]; onClose: () => void; menuLabel?: string }) => {
   const root = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState(point);
   useLayoutEffect(() => {
@@ -25,7 +25,7 @@ export const ImageContextMenu = ({ locale, title, point, actions, onClose }: { l
     window.addEventListener('scroll', scroll, true);
     return () => { window.removeEventListener('pointerdown', outside, true); window.removeEventListener('resize', dismiss); window.removeEventListener('scroll', scroll, true); };
   }, [onClose]);
-  return createPortal(<div ref={root} role="menu" aria-label={t(locale, '图片操作', 'Image actions')} className="image-context-menu" style={{ left: position.x, top: position.y }} onContextMenu={(event) => event.preventDefault()} onKeyDown={(event) => {
+  return createPortal(<div ref={root} role="menu" aria-label={menuLabel ?? t(locale, '图片操作', 'Image actions')} className="image-context-menu" style={{ left: position.x, top: position.y }} onContextMenu={(event) => event.preventDefault()} onKeyDown={(event) => {
     if (event.key === 'Escape' || event.key === 'Tab') { if (event.key === 'Escape') event.preventDefault(); event.stopPropagation(); onClose(); return; }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();

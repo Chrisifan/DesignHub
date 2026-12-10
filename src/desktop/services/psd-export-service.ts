@@ -7,10 +7,10 @@ import type { Psd } from 'ag-psd';
 import { abortable } from '../../features/tasks/cancellation';
 import { buildLayeredPsd, type PsdProvider } from './layered-psd';
 
-type Request = PsdExportScope & { designId: string };
-type Job = { scope: PsdExportScope; designId: string; title: string; progress: PsdExportProgress; controller: AbortController; result?: PsdExportResult; error?: string };
+type Request = PsdExportScope & { designId: string; chooseDirectory?: boolean };
+type Job = { scope: PsdExportScope; designId: string; title: string; createdAt: string; progress: PsdExportProgress; controller: AbortController; result?: PsdExportResult; error?: string };
 export const createPsdExportService = (dependencies: {
-  choosePath: (designId: string) => Promise<string | null>;
+  choosePath: (designId: string, input?: Request) => Promise<string | null>;
   loadSource: (input: Request) => Promise<Uint8Array>;
   resolveAdapter: () => Promise<PsdProvider>;
   generatedImageBytes: (image: GeneratedImage, signal?: AbortSignal) => Promise<{ bytes: Uint8Array; mimeType: string }>;
@@ -23,7 +23,7 @@ export const createPsdExportService = (dependencies: {
   const matches = (scope: PsdExportScope, job?: Job) => job && job.scope.libraryId === scope.libraryId && job.scope.projectId === scope.projectId;
   const active = (job: Job) => !['completed', 'failed', 'cancelled'].includes(job.progress.stage);
   return {
-    list: (libraryId: string): PsdExportJob[] => [...jobs.values()].filter((job) => job.scope.libraryId === libraryId).map((job) => structuredClone({ ...job.scope, designId: job.designId, title: job.title, progress: job.progress, ...(job.result ? { result: job.result } : {}), ...(job.error ? { error: job.error } : {}) })),
+    list: (libraryId: string): PsdExportJob[] => [...jobs.values()].filter((job) => job.scope.libraryId === libraryId).map((job) => structuredClone({ ...job.scope, designId: job.designId, title: job.title, createdAt: job.createdAt, progress: job.progress, ...(job.result ? { result: job.result } : {}), ...(job.error ? { error: job.error } : {}) })),
     progress: (scope: PsdExportScope): PsdExportProgress | null => {
       const job = jobs.get(scope.requestId);
       return matches(scope, job) ? { ...job!.progress } : null;
@@ -44,7 +44,7 @@ export const createPsdExportService = (dependencies: {
     export: async (input: Request): Promise<PsdExportResult | null> => {
       if (jobs.has(input.requestId) || [...jobs.values()].some(active)) throw new Error('PSD_BUSY');
       if (jobs.size >= 20) jobs.delete(jobs.keys().next().value!);
-      const job: Job = { scope: { libraryId: input.libraryId, projectId: input.projectId, requestId: input.requestId }, designId: input.designId, title: input.designId, controller: new AbortController(), progress: { stage: 'choosing', completed: 0, total: 1 } };
+      const job: Job = { scope: { libraryId: input.libraryId, projectId: input.projectId, requestId: input.requestId }, designId: input.designId, title: input.designId, createdAt: new Date().toISOString(), controller: new AbortController(), progress: { stage: 'choosing', completed: 0, total: 1 } };
       jobs.set(input.requestId, job);
       const { signal } = job.controller;
       const check = () => { if (signal.aborted) throw new Error('PSD_CANCELLED'); };
@@ -54,7 +54,7 @@ export const createPsdExportService = (dependencies: {
         const source = await abortable(signal, () => dependencies.loadSource(input));
         job.title = await abortable(signal, async () => dependencies.sourceTitle?.(input)) ?? job.title;
         check();
-        const targetPath = await dependencies.choosePath(input.designId);
+        const targetPath = await dependencies.choosePath(input.designId, input);
         if (!targetPath) { job.progress = { ...job.progress, stage: 'cancelled' }; return null; }
         check();
         const exists = async (path: string) => access(path).then(() => true).catch(() => false);

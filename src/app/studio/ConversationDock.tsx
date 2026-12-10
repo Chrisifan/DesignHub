@@ -3,6 +3,7 @@ import { drawingImageCounts, isDrawingImageCount, type DrawingImageCount } from 
 import { useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type RefObject } from 'react';
 
 import type { ConversationImageAttachment } from '../../features/agent/task-service';
+import type { AgentBudgetKey, AgentBudgetLimits, AgentContextUsage } from '../../features/agent/run-model';
 import { isProjectGenerationRatio, projectGenerationRatios, type ProjectGenerationRatio } from '../../features/projects/size';
 import type { Locale } from '../i18n';
 import { PersonaArtwork } from './PersonaArtwork';
@@ -10,6 +11,7 @@ import { localize, type PersonaProfile } from './personas';
 import { Icon, IconButton, Modal, Select, t } from './ui';
 import './conversation-dock.css';
 import { readImageFile as readSharedImageFile } from '../../features/assets/image-input';
+import { ContextUsageMeter } from './ContextUsageMeter';
 
 export type ConversationDockVariant = 'compact' | 'expanded';
 
@@ -19,11 +21,14 @@ export type ConversationDockAttachment = ConversationImageAttachment & {
   assetId?: string;
 };
 
+export type ConversationDockApproval = { runId: string; approvalId: string; label: string; currentLimits?: Partial<AgentBudgetLimits>; requestedLimits?: Partial<AgentBudgetLimits> };
+
 type ConversationDockProps = {
   variant: ConversationDockVariant;
   locale: Locale;
   value: string;
   attachments: ConversationDockAttachment[];
+  contextUsage?: AgentContextUsage;
   readOnly: boolean;
   busy?: boolean;
   allowBusySubmit?: boolean;
@@ -62,6 +67,7 @@ export const ConversationDock = ({
   locale,
   value,
   attachments,
+  contextUsage,
   readOnly,
   busy = false,
   allowBusySubmit = false,
@@ -258,6 +264,7 @@ export const ConversationDock = ({
             {compact && showGenerate && onGenerate && (
               <IconButton name="sparkles" label={t(locale, '生成', 'Generate')} disabled={generateDisabled} onClick={onGenerate} />
             )}
+            {contextUsage && <ContextUsageMeter usage={contextUsage} locale={locale} />}
             {showStop ? (
               <IconButton className="conversation-dock__send-control" name="square" label={t(locale, '停止', 'Stop')} disabled={readOnly} onClick={onStop} />
             ) : compact ? (
@@ -277,4 +284,39 @@ export const ConversationDock = ({
       )}
     </>
   );
+};
+
+const approvalBudgetLabels: Record<AgentBudgetKey, [string, string]> = {
+  toolExecutions: ['工具执行', 'Tool executions'], imageCalls: ['图片请求', 'Image requests'], reasoningCalls: ['推理请求', 'Reasoning requests'],
+  searches: ['搜索', 'Searches'], extracts: ['页面提取', 'Page extracts'], correctionsPerImage: ['每张修正次数', 'Corrections per image'],
+};
+
+export const ConversationApprovalTray = ({ locale, approvals, readOnly, notify, onResolveApproval }: {
+  locale: Locale;
+  approvals: ConversationDockApproval[];
+  readOnly: boolean;
+  notify: (message: string) => void;
+  onResolveApproval: (approval: ConversationDockApproval, approved: boolean) => Promise<void>;
+}) => {
+  const [resolvingApprovalId, setResolvingApprovalId] = useState<string>();
+  if (!approvals.length) return null;
+  const resolveApproval = async (approval: ConversationDockApproval, approved: boolean) => {
+    if (resolvingApprovalId || readOnly) return;
+    setResolvingApprovalId(approval.approvalId);
+    try { await onResolveApproval(approval, approved); }
+    catch { notify(t(locale, '确认操作失败，请重试。', 'Could not update the approval. Try again.')); }
+    finally { setResolvingApprovalId(undefined); }
+  };
+  return <div className="project-canvas-approval-tray" role="region" aria-label={t(locale, '待确认操作', 'Actions awaiting approval')}>
+    {approvals.map((approval) => <section className="project-canvas-approval-tray__item" key={approval.approvalId}>
+      <div className="project-canvas-approval-tray__copy">
+        <strong>{approval.label}</strong>
+        {approval.requestedLimits && <ul>{(Object.entries(approval.requestedLimits) as Array<[AgentBudgetKey, number]>).map(([key, value]) => <li key={key}>{t(locale, ...approvalBudgetLabels[key])} · {approval.currentLimits?.[key] ?? '–'} → {value}</li>)}</ul>}
+      </div>
+      <div className="project-canvas-approval-tray__actions">
+        <button type="button" disabled={Boolean(resolvingApprovalId) || readOnly} onClick={() => { void resolveApproval(approval, true); }}>{resolvingApprovalId === approval.approvalId ? t(locale, '处理中…', 'Working…') : t(locale, '确认', 'Approve')}</button>
+        <button type="button" disabled={Boolean(resolvingApprovalId) || readOnly} onClick={() => { void resolveApproval(approval, false); }}>{t(locale, '拒绝', 'Decline')}</button>
+      </div>
+    </section>)}
+  </div>;
 };

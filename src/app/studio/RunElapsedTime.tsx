@@ -16,11 +16,12 @@ const formatElapsed = (milliseconds: number, locale: Locale): string => {
   return clock;
 };
 
-export const RunElapsedTime = ({ createdAt, locale, active }: { createdAt: string; locale: Locale; active: boolean }) => {
+export const RunElapsedTime = ({ startedAt: startTime, locale, active }: { startedAt: string; locale: Locale; active: boolean }) => {
   const [now, setNow] = useState(Date.now);
-  const startedAt = Date.parse(createdAt);
+  const startedAt = Date.parse(startTime);
   useEffect(() => {
     if (!active || !Number.isFinite(startedAt)) return;
+    setNow(Date.now());
     const interval = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(interval);
   }, [active, startedAt]);

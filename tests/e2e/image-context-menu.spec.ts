@@ -35,7 +35,7 @@ test('right-clicking any canvas image or result thumbnail exposes its tools and 
   const menu = page.getByRole('menu', { name: '图片操作' });
   await expect(menu).toBeVisible();
   await expect(menu.locator('.image-context-menu-title')).toHaveText('Second image');
-  await expect(menu.getByRole('menuitem')).toHaveCount(11);
+  await expect(menu.getByRole('menuitem')).toHaveCount(14);
   await page.screenshot({ path: '/tmp/designhub-image-context-menu.png', animations: 'disabled' });
   await menu.getByRole('menuitem', { name: '调整尺寸' }).click();
   const inspector = page.getByRole('dialog', { name: '调整尺寸', exact: true });

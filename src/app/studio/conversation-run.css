@@ -38,6 +38,8 @@
 .conversation-run-response { font-size: inherit; display: grid; gap: 10px; }
 .conversation-run-response .conversation-run__run { border: 0; padding-top: 0; }
 .conversation-run-response .conversation-run__process { margin: 0 0 8px; }
+.conversation-run__process--approval > summary { color: var(--warning, #916014); }
+.conversation-run__approval-status { color: var(--warning, #916014); font-weight: 550; }
 .conversation-run-response .conversation-run__steps { gap: 9px; margin: 12px 0 0; padding: 0; }
 .conversation-run__process > .conversation-run__steps { margin-left: 6px; padding-left: 16px; border-left: 1px solid var(--workbench-line); }
 .conversation-run-response .conversation-run__steps > li { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 0; }
@@ -46,6 +48,10 @@
 .conversation-run__step-line > span { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .conversation-run__step-line > small { flex: none; margin-left: auto; font-size: 11px; }
 .conversation-run__thinking { line-height: 1.7; overflow-wrap: anywhere; }
+.conversation-run__compaction { list-style: none; }
+.conversation-run__compaction-summary { margin-left: 20px; color: var(--workbench-secondary); }
+.conversation-run__compaction-summary > summary { cursor: pointer; }
+.conversation-run__compaction-summary > p { margin-top: 5px; white-space: pre-wrap; }
 /* Only the current activity catches the light; completed history stays still. */
 .agent-progress-text { color: var(--workbench-secondary); background-image: linear-gradient(105deg, var(--workbench-muted) 0%, var(--workbench-muted) 32%, light-dark(#050608, #fff) 47%, light-dark(#050608, #fff) 53%, var(--workbench-muted) 68%, var(--workbench-muted) 100%); background-size: 200% 100%; background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; animation: agent-progress-sweep 2.4s linear infinite; }
 .conversation-run__elapsed { flex: none; margin-left: auto; color: var(--workbench-muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }

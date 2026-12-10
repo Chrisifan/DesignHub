@@ -59,6 +59,11 @@
 .conversation-dock textarea:disabled { opacity: .55; }
 
 .conversation-dock__attachments { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 7px; }
+.conversation-dock__context-meter { position: relative; display: grid; flex: 0 0 34px; width: 34px; height: 34px; place-items: center; color: var(--loop-secondary); font-size: 8px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.conversation-dock__context-meter > svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); overflow: visible; }
+.conversation-dock__context-meter circle { fill: none; stroke-width: 2.5; }
+.conversation-dock__context-meter-track { stroke: var(--loop-border-subtle); }
+.conversation-dock__context-meter-value { stroke: var(--primary); stroke-linecap: round; transition: stroke-dashoffset 220ms ease; }
 .conversation-dock__attachment { position: relative; flex: 0 1 148px; width: 148px; max-width: 100%; height: 42px; }
 .conversation-dock__attachment-preview { display: flex; align-items: center; gap: 6px; width: 100%; height: 42px; padding: 6px 26px 6px 7px; overflow: hidden; border: 1px solid var(--loop-border-subtle); border-radius: 4px; color: var(--loop-text); background: var(--loop-muted); font-size: 11px; text-align: left; }
 .conversation-dock__attachment-preview img { flex: 0 0 28px; width: 28px; height: 28px; border-radius: 5px; object-fit: cover; }
@@ -143,7 +148,7 @@
   .conversation-dock { border-radius: 16px; padding: 12px 11px 9px; }
   .conversation-dock__toolbar, .conversation-dock__toolbar-leading, .conversation-dock__toolbar-actions { gap: 4px; }
 }
-@media (prefers-reduced-motion: reduce) { .conversation-dock { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .conversation-dock, .conversation-dock__context-meter-value { transition: none; } }
 .conversation-dock__count-select { flex: 0 0 52px; width: 52px; }
 .conversation-dock .conversation-dock__count-select .ui-select__trigger { height: 32px; min-height: 32px; padding: 0; border: 0; border-radius: 14px; background: var(--loop-muted); }
 .conversation-dock .conversation-dock__count-select .ui-select__trigger:hover:not(:disabled) { background: color-mix(in srgb, var(--on-surface) 7%, transparent); }

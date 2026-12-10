@@ -14,6 +14,8 @@ import { taskFailureMessage } from './task-errors';
 import { DrawingQuestionHistory } from './DrawingQuestion';
 import { drawingResultText, omitDrawingRequestText } from '../../features/agent/drawing-result';
 import { imageToolCopy } from './image-tool-copy';
+import type { ToolActivity } from '../../features/delivery/tool-activity';
+import { ToolActivityMessage } from './ToolActivityMessage';
 
 const eventLabels = {
   planning: ['分析本轮意图与输出要求', 'Analyzing intent and output requirements'], checking: ['检查图片与要求是否一致', 'Checking the image against the request'], correcting: ['修正检查发现的问题', 'Correcting visible issues'], clarification: ['等待补充关键信息', 'Waiting for clarification'], discussion: ['回复问题', 'Replying'],
@@ -23,7 +25,8 @@ const eventLabels = {
   completed: ['已完成', 'Completed'], failed: ['处理失败', 'Failed'], cancelled: ['已停止', 'Stopped'], retry: ['重试生成', 'Retrying generation'],
 };
 
-export const AgentTimeline = ({ locale, tasks, designs, libraryId, projectId, selectedDesignIds, focusedTaskId, readOnly, onFocusDesign, onCancel, onRetry, onImageContextMenu, runs = [], notify = () => undefined, onChanged }: {
+export const AgentTimeline = ({ locale, tasks, designs, libraryId, projectId, selectedDesignIds, focusedTaskId, readOnly, onFocusDesign, onCancel, onRetry, onImageContextMenu, runs = [], activities = [], notify = () => undefined, onChanged }: {
+  activities?: ToolActivity[];
   runs?: AgentRun[]; notify?: (message: string) => void; onChanged?: () => void | Promise<void>;
   locale: Locale; tasks: TaskRecord[]; designs: ProjectDesign[]; libraryId?: string; projectId: string; selectedDesignIds: string[]; focusedTaskId?: string; readOnly: boolean;
   onImageContextMenu?: (design: ProjectDesign, point: { x: number; y: number }) => void;
@@ -31,15 +34,18 @@ export const AgentTimeline = ({ locale, tasks, designs, libraryId, projectId, se
 }) => {
   const root = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
-  const turns = tasks.filter((task) => !task.requestId.startsWith('agent-child-') && (task.agentTurn || task.capability === 'conversation' || task.capability === 'image-editing' || task.capability === 'local-transform')).sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id));
-  const entries = [
+  const turns = tasks.filter((task) => !task.requestId.startsWith('agent-child-') && (task.agentTurn || task.capability === 'conversation' || Boolean(task.tool) || task.capability === 'image-editing' || task.capability === 'local-transform')).sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id));
+  type TimelineEntry = { id: string; at: string; task?: TaskRecord; run?: AgentRun; message?: { id: string; text: string; assetIds?: string[] }; last: boolean; activity?: ToolActivity };
+  const entries: TimelineEntry[] = [
     ...turns.map((task) => ({ id: task.id, at: task.createdAt ?? '', task, run: undefined as AgentRun | undefined, message: undefined as { id: string; text: string; assetIds?: string[] } | undefined, last: false })),
     ...runs.filter((run) => run.projectId === projectId && (!libraryId || run.libraryId === libraryId)).flatMap((run) => {
       const messages = run.messages?.length ? run.messages : [{ id: `${run.id}-initial`, text: run.goal, createdAt: run.createdAt, assetIds: run.contextAssetIds }];
       return messages.map((message, index) => ({ id: message.id, at: message.createdAt, task: undefined as TaskRecord | undefined, run, message, last: index === messages.length - 1 }));
     }),
-  ].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
-  const signature = turns.map((task) => `${task.id}:${task.state}:${task.progressText?.length}:${task.agentEvents?.map((event) => `${event.kind}:${event.detail?.length ?? 0}`).join(',')}:${task.result?.assetIds?.length}:${task.result?.text ?? ''}`).join('|') + runs.map((run) => `${run.id}:${run.updatedAt}:${run.messages?.length}`).join('|');
+    ...activities.filter((activity) => activity.projectId === projectId).map((activity) => ({ id: activity.id, at: activity.createdAt, last: false, activity })),
+  ];
+  entries.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+  const signature = turns.map((task) => `${task.id}:${task.state}:${task.progressText?.length}:${task.agentEvents?.map((event) => `${event.kind}:${event.detail?.length ?? 0}`).join(',')}:${task.result?.assetIds?.length}:${task.result?.text ?? ''}`).join('|') + runs.map((run) => `${run.id}:${run.updatedAt}:${run.messages?.length}`).join('|') + activities.map((activity) => `${activity.id}:${activity.state}:${activity.updatedAt}`).join('|');
   useLayoutEffect(() => {
     const element = root.current;
     if (element && nearBottom.current) element.scrollTop = element.scrollHeight;
@@ -55,12 +61,13 @@ export const AgentTimeline = ({ locale, tasks, designs, libraryId, projectId, se
   }}>
     {!entries.length && <div className="project-chat-empty"><Icon name="message-square" size={26} /><h2>{t(locale, '从一个想法开始', 'Start with an idea')}</h2><p>{t(locale, '描述需求即可开始作图。每轮结果会同步到右侧画布。', 'Describe what you want to draw. Each result appears on the canvas.')}</p></div>}
     {entries.map((entry) => {
+      if (entry.activity && libraryId) return <ToolActivityMessage key={entry.id} activity={entry.activity} libraryId={libraryId} locale={locale} designs={designs} onFocusDesign={onFocusDesign} />;
       if (entry.run && entry.message) {
         const { run, message, last } = entry;
         const relevantSteps = run.steps.filter((step) => step.messageId ? step.messageId === message.id : last);
         const stepIds = new Set(relevantSteps.map((step) => step.id));
         const relevantArtifacts = run.artifacts.filter((artifact) => artifact.sourceStepId ? stepIds.has(artifact.sourceStepId) : last);
-        const displayRun = { ...run, steps: relevantSteps, artifacts: [...run.artifacts.filter((artifact) => artifact.kind === 'image'), ...relevantArtifacts.filter((artifact) => artifact.kind !== 'image')] };
+        const displayRun = { ...run, steps: relevantSteps, contextCompactions: last ? run.contextCompactions : undefined, artifacts: [...run.artifacts.filter((artifact) => artifact.kind === 'image'), ...relevantArtifacts.filter((artifact) => artifact.kind !== 'image')] };
         const outputIds = new Set(relevantArtifacts.filter((artifact) => artifact.kind === 'image' && relevantSteps.some((step) => step.id === artifact.sourceStepId && step.tool !== 'inspect-image')).map((artifact) => artifact.assetId));
         const outputs = designs.filter((design) => design.kind !== 'reference' && outputIds.has(design.assetId));
         return <article key={entry.id} data-turn-id={entry.id} className="project-chat-turn">
@@ -80,7 +87,7 @@ export const AgentTimeline = ({ locale, tasks, designs, libraryId, projectId, se
       const failed = outputTasks.filter((entry) => ['failed', 'cancelled', 'unknown'].includes(entry.state) || entry.state === 'completed' && entry.generationSlots?.some((slot) => slot.state === 'failed' || slot.state === 'cancelled'));
       const highlighted = outputs.some((design) => selectedDesignIds.includes(design.id));
       const savedText = task.result?.text?.trim();
-      const toolCopy = !task.agentTurn && (task.capability === 'image-editing' || task.capability === 'local-transform') && task.tool ? imageToolCopy[task.tool] : undefined;
+      const toolCopy = !task.agentTurn && task.tool ? imageToolCopy[task.tool] : undefined;
       const sourceDesign = toolCopy ? task.sourceDesignId
         ? designs.find((design) => design.id === task.sourceDesignId && (!task.sourceAssetId || design.assetId === task.sourceAssetId))
         : designs.find((design) => design.assetId === task.sourceAssetId) : undefined;

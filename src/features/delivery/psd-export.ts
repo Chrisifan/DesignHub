@@ -1,7 +1,7 @@
 export type PsdExportScope = { libraryId: string; projectId: string; requestId: string };
 export type PsdExportProgress = { stage: 'choosing' | 'analysis' | 'layers' | 'review' | 'writing' | 'completed' | 'cancelled' | 'failed'; completed: number; total: number; layerName?: string };
 export type PsdExportResult = { path: string; sha256: string; archived?: boolean; archiveError?: string; layerCount?: number; warnings?: string[] };
-export type PsdExportJob = PsdExportScope & { designId: string; title: string; progress: PsdExportProgress; result?: PsdExportResult; error?: string };
+export type PsdExportJob = PsdExportScope & { designId: string; title: string; createdAt?: string; progress: PsdExportProgress; result?: PsdExportResult; error?: string };
 export const isPsdExportActive = (job: PsdExportJob): boolean => !['completed', 'cancelled', 'failed'].includes(job.progress.stage);
 
 export const psdExportError = (error: unknown, english = false): string => {
