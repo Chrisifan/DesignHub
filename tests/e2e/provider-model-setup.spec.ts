@@ -1,0 +1,243 @@
+import { expect, test } from 'playwright/test';
+import { gotoTestWorkspace, navigateToWorkspacePage } from './test-workspace';
+
+test('OneLoop provider editor keeps drafts, fetches models without saving, and preserves image settings', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await gotoTestWorkspace(page);
+  await page.evaluate(() => {
+    let configs: import('../../src/features/providers/config').ProviderConfigMap = {
+      'openai-compatible': { displayName: '个人服务', conversation: { baseUrl: 'https://relay.example/v1', models: { conversation: 'chat-old', 'vision-analysis': 'vision-old' } }, image: { baseUrl: 'https://images.example/v1', imageTransport: 'responses', models: { 'image-generation': 'image-old' } } },
+    };
+    const keys = new Set(['openai-compatible:conversation']);
+    window.designhub!.hasCredential = async (account) => keys.has(account);
+    window.designhub!.loadProviderConfigs = async () => structuredClone(configs);
+    window.designhub!.loadAgentSettings = async () => ({ enabled: true, toolMode: 'native', providerId: 'openai-compatible', search: { enabled: false, baseUrl: 'https://api.tavily.com' } });
+    window.designhub!.storeCredential = async (account) => { keys.add(account); localStorage.setItem('test.key-written', 'true'); return true; };
+    window.designhub!.deleteCredential = async (account) => { keys.delete(account); localStorage.setItem('test.deleted-key', account); return true; };
+    window.designhub!.saveProviderConfig = async ({ connectionId, config }) => { configs = { ...configs, [connectionId]: config }; localStorage.setItem('test.provider-config', JSON.stringify(config)); return true; };
+    window.designhub!.discoverProviderModels = async () => ['model-alpha', 'model-beta'];
+    window.designhub!.testImageGeneration = async () => ({ cost: null, image: { base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9WlLkAAAAASUVORK5CYII=', mimeType: 'image/png' } });
+  });
+  await navigateToWorkspacePage(page, '设置');
+  const dialog = page.getByRole('dialog', { name: '设置', exact: true });
+  await expect(dialog).toHaveCSS('width', '720px');
+  await expect(dialog).toHaveCSS('height', '560px');
+  const row = dialog.getByRole('region', { name: '个人服务 · 规划模型', exact: true });
+  await expect(row).toBeVisible();
+  await expect(row.getByText('个人服务', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('region', { name: 'Anthropic', exact: true })).toHaveCount(0);
+  await row.getByRole('button', { name: '编辑', exact: true }).click();
+  await expect(row).toBeVisible();
+  const editor = dialog.getByRole('region', { name: '编辑模型配置', exact: true });
+  expect(await editor.evaluate(element => element.previousElementSibling?.getAttribute('data-purpose'))).toBe('conversation');
+  await page.screenshot({ path: '/tmp/designhub-attached-editor-planning.png', animations: 'disabled' });
+  const key = editor.getByLabel('API 密钥', { exact: true });
+  await expect(key).toHaveValue('');
+  await key.fill('draft-test-key');
+  await dialog.getByRole('button', { name: '外观', exact: true }).click();
+  await expect(dialog.getByRole('radio', { name: '深色', exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: '模型设置', exact: true }).click();
+  await expect(key).toHaveValue('draft-test-key');
+  await editor.getByRole('button', { name: '获取可用模型', exact: true }).click();
+  await expect(editor.getByRole('option', { name: 'model-alpha', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('test.provider-config'))).toBeNull();
+  expect(await page.evaluate(() => localStorage.getItem('test.key-written'))).toBeNull();
+  const input = editor.getByRole('combobox', { name: '输入模型 ID', exact: true });
+  await input.fill('alpha');
+  await expect(editor.getByRole('option', { name: 'model-beta', exact: true })).toHaveCount(0);
+  await input.press('ArrowDown');
+  await input.press('Enter');
+  await expect(editor.getByRole('radio', { name: /model-alpha/ })).toBeVisible();
+  await editor.getByRole('radio', { name: /model-alpha/ }).check();
+  await editor.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('test.provider-config')!));
+  expect(saved.conversation.models).toEqual({ conversation: 'model-alpha', 'vision-analysis': 'vision-old' });
+  expect(saved.conversation.availableModels).toEqual(['chat-old', 'vision-old', 'model-alpha']);
+  expect(saved.image.baseUrl).toBe('https://images.example/v1');
+  const imageRow = dialog.getByRole('region', { name: '个人服务 · 图像生成与编辑', exact: true });
+  await expect(imageRow.getByText('image-old', { exact: true })).toBeVisible();
+  await imageRow.getByRole('button', { name: '编辑', exact: true }).click();
+  await editor.getByLabel('API 地址', { exact: true }).fill('https://new-images.example/v1');
+  await editor.getByLabel('API 密钥', { exact: true }).fill('new-image-key');
+  await editor.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('test.provider-config')!).image.baseUrl)).toBe('https://new-images.example/v1');
+  await imageRow.getByRole('button', { name: '编辑', exact: true }).click();
+  await editor.getByRole('button', { name: '测试生成', exact: true }).click();
+  await expect(editor.getByRole('status')).toHaveText('生图成功');
+  await editor.getByRole('button', { name: '查看测试图片', exact: true }).click();
+  const preview = page.getByRole('dialog', { name: '测试生成结果', exact: true });
+  await expect(preview.getByRole('img', { name: '连接测试结果', exact: true })).toBeVisible();
+  await preview.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(preview).toHaveCount(0);
+  await editor.getByRole('button', { name: '取消', exact: true }).click();
+
+  await row.getByRole('button', { name: '编辑', exact: true }).click();
+  await editor.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('test.provider-config')!).image.baseUrl)).toBe('https://new-images.example/v1');
+  await imageRow.getByRole('button', { name: '移除 个人服务 · 图像生成与编辑', exact: true }).click();
+  const confirmation = page.getByRole('dialog', { name: '移除模型配置？', exact: true });
+  await confirmation.getByRole('button', { name: '移除', exact: true }).click();
+  await expect(confirmation).toHaveCount(0);
+  await expect(imageRow).toHaveCount(0);
+  const afterRemoval = await page.evaluate(() => JSON.parse(localStorage.getItem('test.provider-config')!));
+  expect(afterRemoval.conversation.models.conversation).toBe('model-alpha');
+  expect(afterRemoval.image.models).toEqual({});
+  expect(await page.evaluate(() => localStorage.getItem('test.deleted-key'))).toBe('openai-compatible:image');
+  const vision = dialog.getByRole('region', { name: '个人服务 · 视觉分析模型', exact: true });
+  await vision.getByRole('button', { name: '编辑', exact: true }).click();
+  expect(await editor.evaluate(element => element.previousElementSibling?.getAttribute('data-purpose'))).toBe('vision-analysis');
+  const visionInput = editor.getByRole('combobox', { name: '输入模型 ID', exact: true });
+  await visionInput.fill('vision-new'); await visionInput.press('Enter');
+  await editor.getByRole('radio', { name: /vision-new/ }).check();
+  await editor.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('test.provider-config')!).conversation.models)).toEqual({ conversation: 'model-alpha', 'vision-analysis': 'vision-new' });
+  await vision.getByRole('button', { name: '移除 个人服务 · 视觉分析模型', exact: true }).click();
+  await confirmation.getByRole('button', { name: '移除', exact: true }).click();
+  await expect(confirmation).toHaveCount(0);
+  await expect(vision).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('test.provider-config')!).conversation.models)).toEqual({ conversation: 'model-alpha' });
+  // Removing vision must retain the shared credential still needed by planning.
+  expect(await page.evaluate(() => localStorage.getItem('test.deleted-key'))).toBe('openai-compatible:image');
+
+
+
+  await dialog.getByRole('button', { name: '添加模型配置', exact: true }).click();
+  await expect(dialog.getByRole('tablist', { name: '添加方式', exact: true })).toHaveCount(1);
+  const presetTab = dialog.getByRole('tab', { name: '服务商预设', exact: true });
+  const customTab = dialog.getByRole('tab', { name: '自定义接口', exact: true });
+  await expect(presetTab).toHaveAttribute('aria-selected', 'true');
+  await dialog.getByLabel('API 密钥', { exact: true }).fill('preset-draft-key');
+  await dialog.getByRole('combobox', { name: '输入模型 ID', exact: true }).fill('preset-draft-model');
+  await dialog.getByRole('combobox', { name: '输入模型 ID', exact: true }).press('Enter');
+  await page.screenshot({ path: '/tmp/designhub-oneloop-settings-add-light.png', animations: 'disabled' });
+  await customTab.click();
+  await expect(customTab).toHaveAttribute('aria-selected', 'true');
+  await expect(dialog.getByRole('tabpanel', { name: '自定义接口', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('textbox', { name: '显示名称', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('combobox', { name: 'API 协议', exact: true })).toBeVisible();
+  await dialog.getByLabel('显示名称', { exact: true }).fill('自定义草稿服务');
+  await dialog.getByLabel('API 地址', { exact: true }).fill('https://draft.example/v1');
+  await customTab.click();
+  await expect(dialog.getByLabel('API 地址', { exact: true })).toHaveValue('https://draft.example/v1');
+  await presetTab.click();
+  await expect(dialog.getByRole('combobox', { name: '服务商', exact: true })).toBeVisible();
+  await expect(dialog.getByLabel('API 密钥', { exact: true })).toHaveValue('preset-draft-key');
+  await expect(dialog.getByRole('radio', { name: /preset-draft-model/ })).toBeChecked();
+  await dialog.getByRole('combobox', { name: '服务商', exact: true }).click();
+  const providers = page.getByRole('listbox').getByRole('option');
+  await expect(providers).toHaveCount(3);
+  await providers.first().click();
+  await expect(dialog.getByLabel('API 密钥', { exact: true })).toHaveValue('preset-draft-key');
+  await expect(dialog.getByRole('radio', { name: /preset-draft-model/ })).toBeChecked();
+  await presetTab.press('ArrowRight');
+  await expect(customTab).toBeFocused();
+  await expect(dialog.getByLabel('显示名称', { exact: true })).toHaveValue('自定义草稿服务');
+  await expect(dialog.getByLabel('API 地址', { exact: true })).toHaveValue('https://draft.example/v1');
+  const background = (element: HTMLElement | SVGElement) => getComputedStyle(element).backgroundColor;
+  expect(await customTab.evaluate(background)).not.toBe(await presetTab.evaluate(background));
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await page.setViewportSize({ width: 1024, height: 720 });
+  await page.screenshot({ path: '/tmp/designhub-oneloop-settings-custom-dark.png', animations: 'disabled' });
+  await page.setViewportSize({ width: 600, height: 650 });
+  expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+});
+
+
+test('creates the image generation and editing class without requiring a planning model', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await gotoTestWorkspace(page);
+  await page.evaluate(() => {
+    const configs: import('../../src/features/providers/config').ProviderConfigMap = {};
+    window.designhub!.loadProviderConfigs = async () => structuredClone(configs);
+    window.designhub!.hasCredential = async () => false;
+    window.designhub!.storeCredential = async (account) => { localStorage.setItem('test.image-account', account); return true; };
+    window.designhub!.saveProviderConfig = async ({ connectionId, config }) => { configs[connectionId] = config; localStorage.setItem('test.image-config', JSON.stringify(config)); return true; };
+  });
+  await navigateToWorkspacePage(page, '设置');
+  const dialog = page.getByRole('dialog', { name: '设置', exact: true });
+  await dialog.getByRole('button', { name: '添加模型配置', exact: true }).click();
+  const editor = dialog.getByRole('region', { name: '添加模型配置', exact: true });
+  await editor.getByRole('combobox', { name: '模型用途', exact: true }).click();
+  for (const purpose of ['规划模型', '视觉分析模型', '图像生成与编辑']) await expect(dialog.getByRole('option', { name: purpose, exact: true })).toBeVisible();
+  await dialog.getByRole('option', { name: '图像生成与编辑', exact: true }).click();
+  await editor.getByLabel('显示名称', { exact: true }).fill('图片服务');
+  await editor.getByLabel('API 地址', { exact: true }).fill('https://images.example/v1');
+  await editor.getByLabel('API 密钥', { exact: true }).fill('test-image-key');
+  const model = editor.getByRole('combobox', { name: '输入模型 ID', exact: true });
+  await model.fill('image-editor');
+  await model.press('Enter');
+  await expect(editor.getByRole('checkbox', { name: 'image-editor 用于图片编辑', exact: true })).toBeChecked();
+  await expect(editor.getByRole('radio', { name: /image-editor/ })).toBeChecked();
+  await editor.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('test.image-config')!));
+  expect(saved.conversation.models).toEqual({});
+  expect(saved.image.models).toEqual({ 'image-generation': 'image-editor', 'image-editing': 'image-editor' });
+  expect(await page.evaluate(() => localStorage.getItem('test.image-account'))).toBe('openai-compatible:image');
+  const row = dialog.getByRole('region', { name: '图片服务 · 图像生成与编辑', exact: true });
+  await expect(row.getByText('image-editor', { exact: true })).toBeVisible();
+  await row.getByRole('button', { name: '编辑', exact: true }).click();
+  await expect(dialog.getByRole('combobox', { name: '模型用途', exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('radio', { name: /image-editor/ })).toBeChecked();
+});
+
+
+test('connection tests, results, and save share one action row without repeated form headings', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await gotoTestWorkspace(page);
+  await page.evaluate(() => {
+    let config: import('../../src/features/providers/config').ProviderConfig = {
+      conversation: { baseUrl: 'https://api.openai.com/v1', models: { conversation: 'planning-model' } },
+      image: { baseUrl: '', imageTransport: 'images', models: {} },
+    };
+    let attempts = 0;
+    let searchAttempts = 0;
+    window.designhub!.loadProviderConfigs = async () => ({ openai: structuredClone(config) });
+    window.designhub!.loadAgentSettings = async () => ({ enabled: true, toolMode: 'native', providerId: 'openai', search: { enabled: false, baseUrl: 'https://api.tavily.com' } });
+    window.designhub!.hasCredential = async account => account === 'openai:conversation';
+    window.designhub!.saveProviderConfig = async input => { config = input.config; localStorage.setItem('test.native-search-config', JSON.stringify(config)); return true; };
+    window.designhub!.testConversation = async () => ++attempts === 1 ? null : { cost: null };
+    window.designhub!.probeProviderSearch = async () => ++searchAttempts === 1 ? { status: 'unverified', sourceCount: 0, reason: 'no-search-call' } : { status: 'supported', sourceCount: 2 };
+  });
+  await navigateToWorkspacePage(page, '设置');
+  const dialog = page.getByRole('dialog', { name: '设置', exact: true });
+  await dialog.getByRole('region', { name: 'OpenAI · 规划模型', exact: true }).getByRole('button', { name: '编辑', exact: true }).click();
+  const editor = dialog.getByRole('region', { name: '编辑模型配置', exact: true });
+  await expect(editor.getByText('自定义设置', { exact: true })).toHaveCount(0);
+  await expect(editor.getByRole('heading')).toHaveCount(0);
+  const save = editor.getByRole('button', { name: '保存', exact: true });
+  const testConnection = editor.getByRole('button', { name: '测试连接', exact: true });
+  await testConnection.click();
+  await expect(editor.getByRole('alert')).toContainText('连接测试失败');
+  await testConnection.click();
+  const result = editor.getByRole('status');
+  await expect(result).toContainText('连接成功');
+  await save.scrollIntoViewIfNeeded();
+  const saveBox = (await save.boundingBox())!;
+  const center = saveBox.y + saveBox.height / 2;
+  for (const control of [testConnection, editor.getByRole('button', { name: '测试联网搜索', exact: true }), editor.getByRole('button', { name: '取消', exact: true }), result]) {
+    const box = (await control.boundingBox())!;
+    expect(Math.abs(box.y + box.height / 2 - center)).toBeLessThan(3);
+  }
+  await editor.getByRole('button', { name: '测试联网搜索', exact: true }).click();
+  await expect(result).toContainText('没有已完成的原生搜索调用');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('test.native-search-config')!).nativeSearch.reason)).toBe('no-search-call');
+  await editor.getByRole('button', { name: '取消', exact: true }).click();
+  await dialog.getByRole('region', { name: 'OpenAI · 规划模型', exact: true }).getByRole('button', { name: '编辑', exact: true }).click();
+  await expect(result).toContainText('没有已完成的原生搜索调用');
+  await editor.getByRole('button', { name: '测试联网搜索', exact: true }).click();
+  await expect(result).toContainText('搜索已验证');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('test.native-search-config')!).nativeSearch)).not.toHaveProperty('reason');
+  await page.screenshot({ path: '/tmp/designhub-model-actions-light.png', animations: 'disabled' });
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await page.screenshot({ path: '/tmp/designhub-model-actions-dark.png', animations: 'disabled' });
+  await page.setViewportSize({ width: 600, height: 650 });
+  expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+});

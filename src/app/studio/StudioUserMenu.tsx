@@ -25,29 +25,10 @@ type MenuItem = {
 
 const groups: Array<{ zh: string; en: string; items: MenuItem[] }> = [
   {
-    zh: '创作',
-    en: 'Create',
-    items: [
-      { view: 'designers', icon: 'users', zh: '设计师', en: 'Designers' },
-      { view: 'assets', icon: 'image', zh: '素材库', en: 'Assets' },
-    ],
-  },
-  {
     zh: '模型',
     en: 'Models',
     items: [
-      { view: 'connections', icon: 'plug', zh: '模型连接', en: 'Connections' },
       { view: 'tasks', icon: 'clock', zh: '模型任务', en: 'Model tasks' },
-    ],
-  },
-  {
-    zh: '批量工具',
-    en: 'Batch tools',
-    items: [
-      { view: 'image-tool-remove-background', icon: 'wand-sparkles', zh: '去除背景', en: 'Remove background' },
-      { view: 'image-tool-upscale', icon: 'image', zh: '放大图像', en: 'Upscale image' },
-      { view: 'image-tool-resize', icon: 'maximize-2', zh: '尺寸转换', en: 'Resize' },
-      { view: 'image-tool-format-convert', icon: 'file-image', zh: '格式转换', en: 'Format conversion' },
     ],
   },
   {
@@ -55,7 +36,6 @@ const groups: Array<{ zh: string; en: string; items: MenuItem[] }> = [
     en: 'Manage',
     items: [
       { view: 'storage', icon: 'hard-drive', zh: '废纸篓与备份', en: 'Trash & backups' },
-      { view: 'settings', icon: 'settings', zh: '设置', en: 'Settings' },
     ],
   },
 ];
@@ -194,9 +174,6 @@ export const StudioUserMenu = ({
                   {item.view === currentView ? <Icon name="check" size={14} /> : null}
                 </button>
               ))}
-              {group.en === 'Manage' && <button type="button" role="menuitem" onClick={() => chooseAction(() => onOpenTaskRepair?.())}>
-                <Icon name="settings" size={16} /><span>{getMessages(locale).taskRepairTitle}</span>
-              </button>}
             </div>
           ))}
           <div className="studio-user-menu__group studio-user-menu__group--actions">
@@ -208,6 +185,22 @@ export const StudioUserMenu = ({
             >
               <Icon name="upload" size={16} />
               <span>{t(locale, '导入项目包', 'Import project package')}</span>
+            </button>
+          </div>
+          <div className="studio-user-menu__group" role="group" aria-label={t(locale, '设置与维护', 'Settings & maintenance')}>
+            <button
+              type="button"
+              role="menuitem"
+              aria-current={currentView === 'settings' ? 'page' : undefined}
+              onClick={() => chooseView('settings')}
+            >
+              <Icon name="settings" size={16} />
+              <span>{t(locale, '设置', 'Settings')}</span>
+              {currentView === 'settings' ? <Icon name="check" size={14} /> : null}
+            </button>
+            <button type="button" role="menuitem" onClick={() => chooseAction(() => onOpenTaskRepair?.())}>
+              <Icon name="wrench" size={16} />
+              <span>{getMessages(locale).taskRepairTitle}</span>
             </button>
           </div>
         </div>

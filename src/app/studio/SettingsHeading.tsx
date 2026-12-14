@@ -18,5 +18,6 @@ export const SettingsHeading = ({ locale, icon, title, children }: { locale: Loc
       <h2>{title}</h2>
       <SettingsHelp locale={locale} title={title}>{children}</SettingsHelp>
     </div>
+    <p className="settings-section-description">{children}</p>
   </div>
 );

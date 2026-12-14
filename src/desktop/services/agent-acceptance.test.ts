@@ -40,3 +40,26 @@ it('rejects transparent pixels when the requested result must be opaque', async 
   const result = await inspectAgentImage({ bytes, expected: { transparency: false } });
   expect(result.checks.find((check) => check.id === 'transparency')?.status).toBe('failed');
 });
+
+it.each([
+  ['improved', 'passed'], ['unchanged', 'failed'], ['regressed', 'failed'], ['unverified', 'unverified'],
+] as const)('records %s correction progress separately from the remaining defects', async (verdict, status) => {
+  const before = await sharp({ create: { width: 10, height: 10, channels: 3, background: 'blue' } }).png().toBuffer();
+  const bytes = await sharp({ create: { width: 10, height: 10, channels: 3, background: 'red' } }).png().toBuffer();
+  const report = await inspectAgentImage({ bytes, before, visual: async () => ({ verdict: 'needs-review', summary: 'Title still needs work', issues: ['Move the title above the face'], comparison: { verdict, summary: 'Compared the title placement with the source' } }) });
+  expect(report.checks).toContainEqual(expect.objectContaining({ id: 'correction-progress', status, method: 'vision-comparison' }));
+});
+
+it('rejects an identical correction even when the model claims improvement', async () => {
+  const bytes = await sharp({ create: { width: 10, height: 10, channels: 3, background: 'blue' } }).png().toBuffer();
+  const report = await inspectAgentImage({ bytes, before: bytes, visual: async () => ({ verdict: 'passed', summary: 'Looks better', issues: [], comparison: { verdict: 'improved', summary: 'The model claims the title moved' } }) });
+  expect(report.status).toBe('failed');
+  expect(report.checks).toContainEqual(expect.objectContaining({ id: 'correction-progress', status: 'failed', evidence: 'IDENTICAL_IMAGE_BYTES' }));
+});
+
+it('leaves correction progress unverified when the comparison is missing', async () => {
+  const before = await sharp({ create: { width: 10, height: 10, channels: 3, background: 'blue' } }).png().toBuffer();
+  const bytes = await sharp({ create: { width: 10, height: 10, channels: 3, background: 'red' } }).png().toBuffer();
+  const report = await inspectAgentImage({ bytes, before, visual: async () => ({ verdict: 'needs-review', summary: 'Still incorrect', issues: ['Move the title above the face'] }) });
+  expect(report.checks).toContainEqual(expect.objectContaining({ id: 'correction-progress', status: 'unverified' }));
+});

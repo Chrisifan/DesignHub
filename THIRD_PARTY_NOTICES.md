@@ -21,6 +21,14 @@ At the user's request, the neutral theme and dialog treatment are adapted from t
 
 The conversation composer surface, superellipse corners, focus shadow, circular send control and attachment cards are subsequently adapted from OneLoop's `packages/client-loop/src/components/deep-agent/deep-agent.css`. The adaptation uses DesignHub's React composer and existing image, ratio and designer controls in src/app/studio/ConversationDock.tsx, src/app/studio/conversation-dock.css and src/app/studio/project-workspace.css.
 
+The sidebar's elastic resize handle, velocity-driven bend, rubber-band resistance, spring recovery and delayed fade follow OneLoop's `components/elastic-panel-resize/ElasticPanelResizeEngine.js`. The adaptation adds automatic collapse/expansion for the left sidebar and is implemented in src/app/studio/sidebar-resize-runtime.ts, src/app/studio/SidebarResizer.tsx and src/app/studio/workspace-shell.css.
+
 The clarification option card above the composer, its numbered choices, recommended badge, custom answer and dismiss/reopen interactions are adapted from OneLoop's `packages/client-loop/src/pages/workflow/DiscoveryQuestion.tsx` and question styles. Modified files: src/app/studio/DrawingQuestion.tsx, src/app/studio/ProjectCanvas.tsx and src/app/studio/project-workspace.css.
 
 The conversation progress treatment also follows OneLoop's `components/ai-elements/reasoning.tsx`, `components/ui/trace.tsx` and `pages/workflow/ProjectWorkspace.tsx`: separate process and answer text, collapse the process when the answer starts, retain manual expansion, and deliver live updates through events. DesignHub retains its own public progress data, tool runtime and message renderer in src/app/studio/ConversationRunMessage.tsx and src/app/studio/use-design-conversation.ts.
+
+The settings dialog layout and inline provider/model editor follow OneLoop's `components/SettingsDialog.tsx`, `pages/ModelSettingsPage.tsx`, `components/ui/combobox.tsx` and settings styles. Adapted files: src/app/studio/LibraryPages.tsx, src/app/studio/Studio.tsx, src/app/styles/oneloop-components.css, src/features/providers/ProviderModelManager.tsx and src/features/providers/provider-model-manager.css. DesignHub retains native dialog behavior, independent image settings and existing secure credential identifiers; Appearance is a separate first-level section at the user's request.
+
+## Feishu Channel SDK and local QR codes
+
+The local Feishu connection uses [@larksuite/channel](https://github.com/larksuite/channel-sdk-node), Copyright (c) 2026 Lark Technologies Pte. Ltd., under the MIT license. The full license is included in [licenses/larksuite-channel-MIT.txt](licenses/larksuite-channel-MIT.txt). QR codes are generated locally using [qrcode](https://github.com/soldair/node-qrcode), Copyright (c) 2012 Ryan Day, under the MIT license; see [licenses/qrcode-MIT.txt](licenses/qrcode-MIT.txt).

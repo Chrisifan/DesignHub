@@ -8,6 +8,8 @@ it('shows available release notes and downloads only after the user asks', async
   window.designhub = { getAppUpdateStatus: async () => ({ state: 'available', currentVersion: '0.1.0', version: '0.2.0', notes: '<script>plain text</script>' }), downloadAppUpdate: download };
   render(<AppUpdateSettings locale="zh-CN" />);
   await screen.findByText('发现新版本 0.2.0');
+  expect(screen.getByText('<script>plain text</script>')).not.toBeVisible();
+  fireEvent.click(screen.getByText('更新说明', { exact: true }));
   expect(screen.getByText('<script>plain text</script>')).toBeVisible();
   expect(download).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '下载更新' }));

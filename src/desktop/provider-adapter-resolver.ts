@@ -1,13 +1,15 @@
 import { currentTraceContext } from './agent-diagnostics';
 import { createOpenAICompatibleAdapter, providerCapabilities, type ChatStreamEvent, type ImageResponseLog, type MainOnlyAdapterOptions, type OpenAICompatibleAdapter, type ProviderRequestLog } from '../features/providers/adapter';
-import { defaultProviderToolCapabilities, type ProviderConfig, type ProviderProfile } from '../features/providers/config';
+import { defaultProviderToolCapabilities, type NativeProviderType, type ProviderConfig, type ProviderConnectionId, type ProviderProfile } from '../features/providers/config';
+import { createNativeChatAdapter } from '../features/providers/native-adapters';
 import { resolveProviderCredential } from './security/keyring-credentials';
 
 export type ProviderAdapterResolverOptions = {
-  connectionId: string;
+  connectionId: ProviderConnectionId | string;
   config?: ProviderConfig;
   environment?: { baseUrl?: string; apiKey?: string };
   getCredential: (account: string) => Promise<string | null>;
+  fetch?: typeof fetch;
   createAdapter?: (options: MainOnlyAdapterOptions) => OpenAICompatibleAdapter;
   onImageResponse?: (record: ImageResponseLog) => void | Promise<void>;
   onProviderRequest?: (record: ProviderRequestLog) => void | Promise<void>;
@@ -47,8 +49,20 @@ export const createProviderAdapterResolver = (options: ProviderAdapterResolverOp
       ...(profile === 'image' && options.onImageResponse ? { onImageResponse: options.onImageResponse } : {}),
       getDiagnosticContext: currentTraceContext,
       ...(options.onProviderRequest ? { onProviderRequest: options.onProviderRequest } : {}),
+      ...(options.fetch ? { fetch: options.fetch } : {}),
       ...(profile === 'image' ? { imageTransport: configured && 'imageTransport' in configured ? configured.imageTransport : 'images' } : {}),
     };
+    if (profile === 'conversation' && ['openai', 'anthropic', 'gemini'].includes(options.connectionId)) {
+      const native = createNativeChatAdapter({ provider: options.connectionId as Exclude<NativeProviderType, 'openai-compatible'>, baseUrl: adapterOptions.baseUrl, apiKey, models: configured?.models, onProviderRequest: options.onProviderRequest, getDiagnosticContext: currentTraceContext, ...(options.fetch ? { fetch: options.fetch } : {}) });
+      const unavailable = async (): Promise<never> => { throw new Error('PROVIDER_CAPABILITY_UNAVAILABLE'); };
+      return {
+        capabilities: providerCapabilities,
+        toolCapabilities: options.config?.toolCapabilities ?? defaultProviderToolCapabilities,
+        ...native,
+        generateImage: unavailable,
+        editImage: unavailable,
+      };
+    }
     return createAdapter(adapterOptions);
   };
 

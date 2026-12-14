@@ -2,11 +2,20 @@ import { expect, it } from 'vitest';
 
 import {
   getProviderProfileStatus,
+  mergeProviderConnectionStatus,
   isProviderProfileStatusCacheValid,
   providerConfigFingerprint,
   type ProviderConnectionStatusMap,
   type ProviderProfileStatus,
 } from './status';
+
+it('scopes native provider status to its own configuration', () => {
+  const configs = { 'openai-compatible': config, anthropic: { ...config, conversation: { baseUrl: 'https://api.anthropic.com/v1', models: { conversation: 'claude-test' } } } };
+  const statuses = mergeProviderConnectionStatus({}, 'anthropic', 'conversation', 'connected', configs);
+  const changed = { ...configs, anthropic: { ...configs.anthropic, conversation: { ...configs.anthropic.conversation, models: { conversation: 'different-model' } } } };
+  expect(getProviderProfileStatus(statuses, 'anthropic', 'conversation', changed)).toBe('unknown');
+  expect(getProviderProfileStatus(statuses, 'anthropic', 'conversation', configs)).toBe('connected');
+});
 
 const config = {
   conversation: { baseUrl: 'https://text.example.test/v1', models: { conversation: 'chat-model' } },

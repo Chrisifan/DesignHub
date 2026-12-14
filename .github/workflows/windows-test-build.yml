@@ -9,7 +9,7 @@ on:
       version:
         description: '版本号，例如先构建 0.1.0，再构建 0.1.1'
         required: true
-        default: '0.1.10'
+        default: '0.1.11'
         type: string
       update_base_url:
         description: '更新根地址；默认使用指定 HTTP 实验服务器，正式分发请使用 HTTPS'
@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.version) || '["0.1.10"]') }}
+        version: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.version) || '["0.1.11"]') }}
     env:
       DESIGNHUB_UPDATE_CHANNEL: test
       DESIGNHUB_BUILD_VERSION: ${{ inputs.version || matrix.version }}
@@ -54,6 +54,8 @@ jobs:
         run: pnpm typecheck
       - name: Verify update configuration and feeds
         run: pnpm exec vitest run --config vitest.config.ts src/desktop/updates tests/integration/update-streaming.test.ts tests/integration/update-tooling.test.ts tests/integration/update-artifacts.test.ts tests/integration/update-build-config.test.ts
+      - name: Verify production QR rendering
+        run: pnpm exec playwright test --config playwright.native.config.ts tests/native/feishu-qr-bundle.spec.ts
       - name: Make unsigned test installer
         run: pnpm make --arch=x64 --targets @electron-forge/maker-squirrel
       - name: Verify generated installer metadata

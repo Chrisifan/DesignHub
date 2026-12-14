@@ -7,7 +7,7 @@ import { Icon, IconButton, Modal, t } from './ui';
 import { ProjectCoverImage } from './ProjectCoverImage';
 import { ProjectActivityBadge, projectActivityLabel } from './ProjectActivity';
 import type { ProjectActivities } from './use-project-activity';
-import { usePaneResize } from './use-pane-resize';
+import { SidebarResizer } from './SidebarResizer';
 import { QuickAccessMenu, readQuickAccessCount, type QuickAccessCount } from './QuickAccessMenu';
 
 const sections: { view: View; icon: string; zh: string; en: string }[] = [
@@ -20,7 +20,7 @@ type StudioSidebarProps = {
   activities?: ProjectActivities;
   locale: Locale; projects: Project[]; selected: Project | null; view: View;
   directoryOpen: boolean; collapsed: boolean; width: number; mac: boolean;
-  onWidthChange: (width: number) => void; onToggle: () => void;
+  onWidthChange: (width: number) => void; onCollapsedChange: (collapsed: boolean) => void;
   onHome: () => void; onProjects: () => void; onNavigate: (view: View) => void;
   onOpenProject: (project: Project) => void; onNewProject: () => void;
   readOnly: boolean; loadFailed: boolean; onRetry: () => void;
@@ -28,8 +28,7 @@ type StudioSidebarProps = {
   accountMenu: ReactNode;
 };
 
-export const StudioSidebar = ({ activities = {}, locale, projects, selected, view, directoryOpen, collapsed, width, mac, onWidthChange, onToggle, onHome, onProjects, onNavigate, onOpenProject, onNewProject, readOnly, loadFailed, onRetry, canGoBack, canGoForward, onBack, onForward, accountMenu }: StudioSidebarProps) => {
-  const resize = usePaneResize(width, onWidthChange, 200, 360);
+export const StudioSidebar = ({ activities = {}, locale, projects, selected, view, directoryOpen, collapsed, width, mac, onWidthChange, onCollapsedChange, onHome, onProjects, onNavigate, onOpenProject, onNewProject, readOnly, loadFailed, onRetry, canGoBack, canGoForward, onBack, onForward, accountMenu }: StudioSidebarProps) => {
   const [recentOpen, setRecentOpen] = useState(() => { try { return localStorage.getItem('designhub.sidebar.quick-access') !== 'false'; } catch { return true; } });
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -59,7 +58,7 @@ export const StudioSidebar = ({ activities = {}, locale, projects, selected, vie
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
   }, []);
-  const toggle = <IconButton name="panel-left" label={collapsed ? t(locale, '展开侧栏', 'Expand sidebar') : t(locale, '收起侧栏', 'Collapse sidebar')} onClick={onToggle} aria-expanded={!collapsed} />;
+  const toggle = <IconButton name="panel-left" label={collapsed ? t(locale, '展开侧栏', 'Expand sidebar') : t(locale, '收起侧栏', 'Collapse sidebar')} onClick={() => onCollapsedChange(!collapsed)} aria-expanded={!collapsed} />;
   const history = <div className="studio-sidebar__history" role="group" aria-label={t(locale, '浏览历史', 'Navigation history')}>
     <IconButton name="arrow-left" label={t(locale, '后退', 'Back')} disabled={!canGoBack} onClick={onBack} />
     <IconButton name="arrow-right" label={t(locale, '前进', 'Forward')} disabled={!canGoForward} onClick={onForward} />
@@ -98,7 +97,7 @@ export const StudioSidebar = ({ activities = {}, locale, projects, selected, vie
       </section>
       <div className="studio-sidebar__spacer" />
       <div className="studio-sidebar__footer">{selected && collapsed && searchButton}<AppUpdateNotice locale={locale} />{accountMenu}</div>
-      {!collapsed && <div className="workspace-resizer studio-sidebar__resizer" role="separator" tabIndex={0} aria-label={t(locale, '调整侧栏宽度', 'Resize sidebar')} aria-orientation="vertical" aria-valuemin={200} aria-valuemax={360} aria-valuenow={width} {...resize} />}
+      <SidebarResizer locale={locale} width={width} collapsed={collapsed} onWidthChange={onWidthChange} onCollapsedChange={onCollapsedChange} />
     </nav>
     {searchOpen && <Modal title={t(locale, '搜索', 'Search')} locale={locale} initialFocusSelector="input[type='search']" onClose={() => setSearchOpen(false)}>
       <input className="ui-input studio-sidebar-search__input" type="search" autoFocus aria-label={t(locale, '搜索项目', 'Search projects')} placeholder={t(locale, '搜索项目、分类或设计师', 'Search projects, categories or designers')} value={query} onChange={(event) => setQuery(event.target.value)} />

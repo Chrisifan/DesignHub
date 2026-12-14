@@ -10,6 +10,16 @@ const fixture = (tools: AgentRunTool[], extra: Partial<Parameters<typeof createA
 };
 const resize: AgentRunTool = { name: 'resize', validate: () => true, execute: async ({ run, step }) => ({ artifacts: [{ id: `artifact-${step.id}`, projectId: run.projectId, kind: 'image', assetId: 'asset', title: 'resized' }], acceptance: { status: 'passed', checks: [] } }) };
 
+it('stops a planned operation needing new input before reserving an image call', async () => {
+  const f = fixture([{ ...resize, paid: true, budget: { imageCalls: 1 } }], {
+    planner: async (run) => run.steps.length ? [] : [{ id: 'repeat', tool: 'resize', params: {} }],
+    getStepStopReason: () => 'AGENT_CORRECTION_NO_PROGRESS',
+  });
+  const run = await f.runtime.submit(input); await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'waiting-input', pauseReason: 'AGENT_CORRECTION_NO_PROGRESS', steps: [], approvals: [], budget: { used: { imageCalls: 0 } } });
+  expect(f.saved.at(-1)?.state).toBe('waiting-input');
+});
+
 it('resets per-image correction allowances only for new user requests and keeps cumulative usage', async () => {
   let sequence = 0;
   const f = fixture([resize], { planner: async (run) => run.steps.some((step) => step.messageId === run.messages!.at(-1)!.id) ? [] : [
@@ -115,6 +125,62 @@ it('finishes after the explicit final reply without another planner call repeati
   await f.runtime.submit(input); await f.runtime.flush();
   expect(planner).toHaveBeenCalledTimes(1);
   expect(f.runtime.list()[0]?.state).toBe('completed');
+});
+
+it('ends the current request after one successful edit of the same image lineage', async () => {
+  let sequence = 0;
+  const edit = vi.fn(async ({ run, step }: Parameters<AgentRunTool['execute']>[0]) => ({
+    artifacts: [{ id: `image-${step.id}`, projectId: run.projectId, kind: 'image' as const, assetId: `asset-${step.id}`, title: 'Edited image' }],
+    acceptance: { status: 'passed' as const, checks: [] },
+  }));
+  const planner = async (run: AgentRun) => run.steps.some((step) => step.messageId === run.messages!.at(-1)!.id && step.tool === 'edit-image')
+    ? [{ id: `repeat-${sequence++}`, tool: 'edit-image', params: { sourceStepId: run.steps.find((step) => step.tool === 'edit-image')!.id, prompt: 'Refine the same detail again' } }]
+    : [{ id: `edit-${sequence++}`, tool: 'edit-image', params: { sourceAssetId: 'source-image', prompt: 'Refine the detail' } }];
+  const f = fixture([
+    { name: 'edit-image', imageEdit: true, validate: () => true, execute: edit },
+    { name: 'discuss', validate: () => true, execute: async ({ step }) => ({ summary: String(step.params.message), acceptance: { status: 'passed', checks: [] } }) },
+  ], { planner });
+
+  await f.runtime.submit(input); await f.runtime.flush();
+
+  expect(edit).toHaveBeenCalledTimes(1);
+  expect(f.runtime.list()[0]).toMatchObject({ state: 'completed', steps: [
+    { id: 'edit-0', tool: 'edit-image', state: 'completed' },
+    { tool: 'discuss', state: 'completed', summary: expect.stringContaining('already') },
+  ] });
+});
+
+it('allows a new user message to edit the same image lineage again', async () => {
+  let sequence = 0;
+  const edit = vi.fn(async ({ run, step }: Parameters<AgentRunTool['execute']>[0]) => ({
+    artifacts: [{ id: `image-${step.id}`, projectId: run.projectId, kind: 'image' as const, assetId: `asset-${step.id}`, title: 'Edited image' }],
+    acceptance: { status: 'passed' as const, checks: [] },
+  }));
+  const planner = async (run: AgentRun) => {
+    const current = run.steps.filter((step) => step.messageId === run.messages!.at(-1)!.id);
+    if (!current.some((step) => step.tool === 'edit-image')) return [{ id: `edit-${sequence++}`, tool: 'edit-image', params: { sourceStepId: run.steps.find((step) => step.tool === 'edit-image')?.id ?? 'original-step', sourceAssetId: 'source-image', prompt: 'Apply this request' } }];
+    return [{ id: `repeat-${sequence++}`, tool: 'edit-image', params: { sourceStepId: current.find((step) => step.tool === 'edit-image')!.id, prompt: 'Repeat within this request' } }];
+  };
+  const f = fixture([
+    { name: 'edit-image', imageEdit: true, validate: () => true, execute: edit },
+    { name: 'discuss', validate: () => true, execute: async ({ step }) => ({ summary: String(step.params.message), acceptance: { status: 'passed', checks: [] } }) },
+  ], { planner });
+
+  const run = await f.runtime.submit(input); await f.runtime.flush();
+  await f.runtime.sendMessage(run.id, 'Try another adjustment'); await f.runtime.flush();
+
+  expect(edit).toHaveBeenCalledTimes(2);
+  expect(f.runtime.get(run.id)?.steps.filter((step) => step.tool === 'edit-image' && step.state === 'completed')).toHaveLength(2);
+});
+
+it('treats an empty planner action list as completion', async () => {
+  const planner = vi.fn(async () => []);
+  const f = fixture([resize], { planner });
+
+  await f.runtime.submit(input); await f.runtime.flush();
+
+  expect(planner).toHaveBeenCalledTimes(1);
+  expect(f.runtime.list()[0]).toMatchObject({ state: 'completed', planningComplete: true, steps: [] });
 });
 
 it('persists public planning progress before the plan finishes and ignores stale updates after guidance', async () => {

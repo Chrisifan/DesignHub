@@ -1,11 +1,12 @@
 import sharp from 'sharp';
 import type { DrawingReview } from '../../features/agent/drawing-quality';
 
-export type ImageAcceptanceCheck = { id: string; status: 'passed' | 'failed' | 'unverified'; description: string; method: 'metadata' | 'ocr' | 'vision'; evidence?: string };
+export type ImageAcceptanceCheck = { id: string; status: 'passed' | 'failed' | 'unverified'; description: string; method: 'metadata' | 'ocr' | 'vision' | 'vision-comparison'; evidence?: string };
 export type ImageAcceptance = { status: 'passed' | 'failed' | 'unverified'; checks: ImageAcceptanceCheck[] };
 export type AgentImageRequirements = { width?: number; height?: number; aspectRatio?: { width: number; height: number }; transparency?: boolean; text?: string[] };
 export const inspectAgentImage = async (input: {
   bytes: Uint8Array;
+  before?: Uint8Array;
   expected?: AgentImageRequirements;
   recognize?: (bytes: Uint8Array) => Promise<{ text: string; confidence: number }>;
   visual?: () => Promise<DrawingReview>;
@@ -32,11 +33,23 @@ export const inspectAgentImage = async (input: {
       checks.push({ id: 'text', status: !recognized || recognized.confidence < 80 ? 'unverified' : expected.text.every((text) => compact(recognized.text).includes(compact(text))) ? 'passed' : 'failed', description: 'Required exact text', method: 'ocr', evidence: recognized ? recognized.text.slice(0, 4000) : 'OCR_UNAVAILABLE' });
     } catch { checks.push({ id: 'text', status: 'unverified', description: 'Required exact text', method: 'ocr', evidence: 'OCR_UNAVAILABLE' }); }
   }
+  let review: DrawingReview | undefined;
   if (input.visual) {
     try {
-      const review = await input.visual();
-      checks.push({ id: 'visual', status: review.verdict === 'passed' ? 'passed' : review.verdict === 'needs-review' ? 'failed' : 'unverified', description: review.summary, method: 'vision', evidence: review.issues.join('; ') });
+      review = await input.visual();
+      checks.push({ id: 'visual', status: review.verdict === 'passed' ? 'passed' : review.verdict === 'needs-review' ? 'failed' : 'unverified', description: review.summary, method: 'vision', evidence: review.issues.join('; ').slice(0, 12000) });
     } catch { checks.push({ id: 'visual', status: 'unverified', description: 'Visual inspection unavailable', method: 'vision' }); }
+  }
+  if (input.before) {
+    const identical = Buffer.from(input.bytes).equals(Buffer.from(input.before));
+    const comparison = review?.comparison;
+    const verdict = identical ? 'unchanged' : comparison?.verdict ?? (review?.verdict === 'passed' ? 'improved' : 'unverified');
+    checks.push({
+      id: 'correction-progress', method: 'vision-comparison',
+      status: verdict === 'improved' ? 'passed' : verdict === 'unverified' ? 'unverified' : 'failed',
+      description: identical ? 'The correction returned the unchanged source image' : comparison?.summary ?? (verdict === 'improved' ? 'The previously failed image requirements now pass' : 'Improvement over the source image could not be verified'),
+      ...(identical ? { evidence: 'IDENTICAL_IMAGE_BYTES' } : {}),
+    });
   }
   return { status: checks.some((check) => check.status === 'failed') ? 'failed' : checks.some((check) => check.status === 'unverified') ? 'unverified' : 'passed', checks };
 };

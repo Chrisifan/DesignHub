@@ -310,7 +310,7 @@ it('keeps a saved image credential stable after publishing drawer actions', asyn
   expect(keyStatus.parentElement).toHaveTextContent('API 密钥');
   expect(within(dialog).getByText('已连接')).toBeInTheDocument();
   expect(within(dialog).getByRole('button', { name: '测试生成' }).closest('.provider-profile-actions-row')).toHaveClass('provider-profile-actions-row--compact');
-  expect(hasCredential).toHaveBeenCalledTimes(4);
+  expect(hasCredential).toHaveBeenCalledWith('openai-compatible:image');
 });
 
 it('hydrates and saves the non-secret provider connection configuration', async () => {
@@ -326,12 +326,14 @@ it('hydrates and saves the non-secret provider connection configuration', async 
 
   fireEvent.click(screen.getByRole('button', { name: '对话与视觉' }));
   await waitFor(() => expect(screen.getByLabelText('对话服务地址')).toHaveValue('https://text.example.test/v1'));
-  fireEvent.change(screen.getByLabelText('对话模型'), { target: { value: 'chat-new' } });
+  fireEvent.change(screen.getByRole('combobox', { name: '输入模型 ID' }), { target: { value: 'chat-new' } });
+  fireEvent.click(screen.getByRole('button', { name: '添加模型' }));
+  fireEvent.click(screen.getByRole('radio', { name: /chat-new/ }));
   fireEvent.click(screen.getAllByRole('button', { name: '保存配置' })[0]!);
   await waitFor(() => expect(saveProviderConfig).toHaveBeenCalledWith({
     connectionId: 'openai-compatible',
     config: {
-      conversation: { baseUrl: 'https://text.example.test/v1', models: { conversation: 'chat-new' } },
+      conversation: { baseUrl: 'https://text.example.test/v1', models: { conversation: 'chat-new' }, availableModels: ['chat-new'] },
       image: { baseUrl: 'https://image.example.test/v1', imageTransport: 'images', models: {} },
     },
   }));
@@ -360,12 +362,16 @@ it('keeps a configured service address focused when clearing and replacing its v
 
 it('changes theme and locale through the settings controls', () => {
   render(<Harness initialView="settings" />);
+  fireEvent.click(screen.getByRole('button', { name: '外观' }));
+  expect(screen.getByRole('heading', { name: '外观' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('radio', { name: '深色' }));
   expect(screen.getByLabelText('current-theme')).toHaveTextContent('dark');
   fireEvent.change(screen.getByRole('combobox', { name: '语言' }), {
     target: { value: 'en' },
   });
   expect(screen.getByLabelText('current-locale')).toHaveTextContent('en');
+  fireEvent.click(screen.getByRole('button', { name: 'General' }));
+  expect(screen.queryByRole('radio', { name: '深色' })).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument();
 });
 
@@ -375,7 +381,7 @@ it('reports configured models in settings when a provider credential exists', as
   render(<Harness initialView="settings" />);
 
   await waitFor(() => expect(hasCredential).toHaveBeenCalledWith('openai-compatible:image'));
-  expect(screen.getByRole('button', { name: /模型连接/ })).toHaveTextContent('已有已配置连接');
+  expect(screen.getByRole('button', { name: /OpenAI 兼容接口/ })).toBeInTheDocument();
 });
 
 it('keeps model setup on the connections page without a redundant settings action', () => {
@@ -645,6 +651,7 @@ it('exports a redacted diagnostics preview through the desktop bridge', async ()
   const exportDiagnostics = vi.fn(async () => '/tmp/designhub-diagnostics.json');
   window.designhub = {  exportDiagnostics };
   render(<Harness initialView="settings" />);
+  fireEvent.click(screen.getByRole('button', { name: '常规' }));
   fireEvent.click(screen.getByRole('button', { name: '导出' }));
   await waitFor(() => expect(exportDiagnostics).toHaveBeenCalledWith({ runtime: 'Electron', errorCode: null }));
 });
@@ -652,6 +659,7 @@ it('exports a redacted diagnostics preview through the desktop bridge', async ()
 it('edits the local operator display name without creating an account', () => {
   const onOperatorNameChange = vi.fn();
   render(<LibraryPages view="settings" locale="zh-CN" theme="system" navigate={() => undefined} onThemeChange={() => undefined} onLocaleChange={() => undefined} notify={() => undefined} operatorName="Sifan" onOperatorNameChange={onOperatorNameChange} />);
+  fireEvent.click(screen.getByRole('button', { name: '常规' }));
   const input = screen.getByRole('textbox', { name: '本机操作者' });
   fireEvent.change(input, { target: { value: 'Sifan Chen' } });
   expect(onOperatorNameChange).toHaveBeenCalledWith('Sifan Chen');

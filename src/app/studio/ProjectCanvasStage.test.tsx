@@ -208,6 +208,68 @@ describe('project canvas math', () => {
     expect(positions.sibling).toEqual({ x: 848, y: 0 });
   });
 
+  it('lays out every correction beside its source across multiple edit generations', () => {
+    expect(layoutProjectDesigns([
+      { id: 'unit-1', width: 400, height: 300, rowKey: 'unit-1' },
+      { id: 'unit-0', width: 400, height: 300, rowKey: 'unit-0' },
+      { id: 'unit-2', width: 400, height: 300, rowKey: 'unit-2' },
+      { id: 'unit-0-edit', width: 400, height: 300, rowKey: 'unit-0', anchorId: 'unit-0' },
+      { id: 'unit-2-edit-3', width: 400, height: 300, rowKey: 'unit-2', anchorId: 'unit-2-edit-2' },
+      { id: 'unit-2-edit-2', width: 400, height: 300, rowKey: 'unit-2', anchorId: 'unit-2-edit-1' },
+      { id: 'unit-2-edit-1', width: 400, height: 300, rowKey: 'unit-2', anchorId: 'unit-2' },
+    ], { gap: 24 })).toEqual({
+      'unit-1': { x: 0, y: 0 },
+      'unit-0': { x: 0, y: 324 },
+      'unit-0-edit': { x: 424, y: 324 },
+      'unit-2': { x: 0, y: 648 },
+      'unit-2-edit-1': { x: 424, y: 648 },
+      'unit-2-edit-2': { x: 848, y: 648 },
+      'unit-2-edit-3': { x: 1272, y: 648 },
+    });
+  });
+
+  it('recovers missing correction coordinates without covering unrelated or manually placed images', () => {
+    const designs = [
+      { id: 'unit-1', width: 400, height: 300, rowKey: 'unit-1' },
+      { id: 'unit-0', width: 400, height: 300, rowKey: 'unit-0' },
+      { id: 'unit-2', width: 400, height: 300, rowKey: 'unit-2' },
+      { id: 'unit-0-edit', width: 400, height: 300, rowKey: 'unit-0', anchorId: 'unit-0' },
+      { id: 'unit-2-edit-1', width: 400, height: 300, rowKey: 'unit-2', anchorId: 'unit-2' },
+      { id: 'unit-2-edit-2', width: 400, height: 300, rowKey: 'edit-1', anchorId: 'unit-2-edit-1' },
+    ];
+    const current = {
+      'unit-1': { x: 100, y: 0 },
+      'unit-0': { x: 100, y: 500 },
+      'unit-2': { x: 100, y: 1000 },
+      'unit-0-edit': { x: 548, y: 500 },
+      'unit-2-edit-1': { x: 548, y: 1000 },
+    };
+    const pending = { id: 'pending', width: 400, height: 300, rowKey: 'run', anchorId: 'unit-2-edit-2', status: 'running' as const };
+    const positions = layoutAnchoredCanvasNodes(designs, [pending], current);
+    expect(positions).toEqual({
+      ...current,
+      'unit-2-edit-2': { x: 996, y: 1000 },
+      pending: { x: 1444, y: 1000 },
+    });
+    const completed = { ...pending, id: 'unit-2-edit-3', nodeId: 'pending' };
+    expect(layoutAnchoredCanvasNodes([...designs, completed], [], positions)).toEqual({
+      ...current,
+      'unit-2-edit-2': { x: 996, y: 1000 },
+      'unit-2-edit-3': { x: 1444, y: 1000 },
+    });
+  });
+
+  it('still places every image when saved anchors are cyclic, self-referencing or missing', () => {
+    const positions = layoutProjectDesigns([
+      { id: 'cycle-a', width: 400, height: 300, anchorId: 'cycle-b' },
+      { id: 'cycle-b', width: 400, height: 300, anchorId: 'cycle-a' },
+      { id: 'self', width: 400, height: 300, anchorId: 'self' },
+      { id: 'orphan', width: 400, height: 300, anchorId: 'missing' },
+    ], { gap: 24 });
+    expect(Object.keys(positions).sort()).toEqual(['cycle-a', 'cycle-b', 'orphan', 'self']);
+    expect(new Set(Object.values(positions).map(({ x, y }) => `${x},${y}`)).size).toBe(4);
+  });
+
   it('finds free space for pending results without moving existing siblings', () => {
     const designs = [
       { id: 'source', width: 400, height: 300, rowKey: 'source-row' },

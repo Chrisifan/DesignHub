@@ -6,7 +6,7 @@ import { LibraryPages } from './LibraryPages';
 
 const originalApi = window.designhub;
 afterEach(() => { window.designhub = originalApi; });
-const settings: AgentSettings = { enabled: false, toolMode: 'native', context: { maxInputTokens: 24000, modelContextTokens: 32768, reservedOutputTokens: 8000 }, search: { enabled: true, baseUrl: 'https://search.example.com' } };
+const settings: AgentSettings = { enabled: false, toolMode: 'native', providerId: 'openai-compatible', context: { maxInputTokens: 24000, modelContextTokens: 32768, reservedOutputTokens: 8000 }, search: { enabled: true, baseUrl: 'https://search.example.com' } };
 const setup = () => {
   const api = {
     loadAgentSettings: vi.fn(async (): Promise<AgentSettings | null> => structuredClone(settings)),
@@ -46,19 +46,19 @@ it('saves edited settings with conversation enabled and keeps secrets only in th
   fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
   expect(await screen.findByText('Saved')).toBeInTheDocument();
   expect(api.storeCredential).toHaveBeenCalledWith('tavily:search', 'secret-value');
-  expect(api.saveAgentSettings).toHaveBeenCalledWith({ enabled: true, toolMode: 'structured', context: { maxInputTokens: 20000, modelContextTokens: 32768, reservedOutputTokens: 8000 }, search: { enabled: false, baseUrl: 'https://search.new.example' } });
+  expect(api.saveAgentSettings).toHaveBeenCalledWith({ enabled: true, toolMode: 'structured', providerId: 'openai-compatible', context: { maxInputTokens: 20000, modelContextTokens: 32768, reservedOutputTokens: 8000 }, search: { enabled: false, baseUrl: 'https://search.new.example' } });
   expect(screen.getByLabelText('Tavily API key')).toHaveValue('');
 });
 
 it('preserves saved credentials when the secret input is blank and fills legacy context defaults', async () => {
   const api = setup();
-  api.loadAgentSettings.mockResolvedValue({ enabled: false, toolMode: 'structured', search: { enabled: false, baseUrl: 'https://api.tavily.com' } });
+  api.loadAgentSettings.mockResolvedValue({ enabled: false, toolMode: 'structured', providerId: 'openai-compatible', search: { enabled: false, baseUrl: 'https://api.tavily.com' } });
   render(<ConversationSettings locale="en" />);
   await ready();
   fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
   expect(await screen.findByText('Saved')).toBeInTheDocument();
   expect(api.storeCredential).not.toHaveBeenCalled();
-  expect(api.saveAgentSettings).toHaveBeenCalledWith({ enabled: true, toolMode: 'structured', context: { maxInputTokens: 16000, modelContextTokens: 20096, reservedOutputTokens: 4096 }, search: { enabled: false, baseUrl: 'https://api.tavily.com' } });
+  expect(api.saveAgentSettings).toHaveBeenCalledWith({ enabled: true, toolMode: 'structured', providerId: 'openai-compatible', context: { maxInputTokens: 16000, modelContextTokens: 20096, reservedOutputTokens: 4096 }, search: { enabled: false, baseUrl: 'https://api.tavily.com' } });
 });
 
 it('blocks writes after a failed load and lets the user retry loading', async () => {

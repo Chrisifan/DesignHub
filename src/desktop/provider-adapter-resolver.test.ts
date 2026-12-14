@@ -127,3 +127,16 @@ it('keeps a genuinely missing credential as the provider API key error', async (
 
   await expect(combined.chat({ messages: [{ role: 'user', content: 'hello' }] })).rejects.toThrow('PROVIDER_API_KEY_REQUIRED');
 });
+
+it('routes an Anthropic connection through its native protocol and keeps image calls separate', async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ id: 'msg_1', model: 'claude-test', content: [{ type: 'text', text: 'native reply' }] }));
+  const resolve = createProviderAdapterResolver({
+    connectionId: 'anthropic',
+    config: { ...config, conversation: { baseUrl: 'https://api.anthropic.com/v1', models: { conversation: 'claude-test' } } },
+    getCredential: async () => 'anthropic-key',
+    fetch: fetcher,
+  });
+  const combined = await resolve();
+  await expect(combined.chat({ messages: [{ role: 'user', content: 'hello' }], model: 'claude-test' })).resolves.toMatchObject({ text: 'native reply' });
+  expect(fetcher).toHaveBeenCalledWith('https://api.anthropic.com/v1/messages', expect.objectContaining({ headers: expect.any(Object) }));
+});

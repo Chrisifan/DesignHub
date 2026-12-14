@@ -83,7 +83,7 @@ test('steers planning and in-flight generation through one conversation and rest
       await api.saveProfile!({ displayName: 'Agent test', onboarding: { profileCompleted: true, modelStepCompleted: true } });
       const project = await api.createProjectContainer!({ libraryId: library.libraryId, operationId: crypto.randomUUID(), name: 'Native Design Agent' });
       if (!project) throw new Error('PROJECT_REQUIRED');
-      await api.saveAgentSettings!({ enabled: false, toolMode: 'native', search: { enabled: false, baseUrl: 'https://api.tavily.com' } });
+      await api.saveAgentSettings!({ enabled: false, toolMode: 'native', providerId: 'openai-compatible', search: { enabled: false, baseUrl: 'https://api.tavily.com' } });
       return { libraryId: library.libraryId, projectId: project.projectId };
     });
     await page.reload();
@@ -195,7 +195,7 @@ test('steers planning and in-flight generation through one conversation and rest
     await page.setViewportSize({ width: 1024, height: 720 });
     await page.screenshot({ path: '/tmp/designhub-conversation-native-1024.png', fullPage: true });
     await page.getByRole('button', { name: '打开用户菜单', exact: true }).click();
-    await page.getByRole('menuitem', { name: '模型连接', exact: true }).click();
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click();
     await page.getByText('对话与搜索设置', { exact: true }).click();
     const settings = page.getByRole('region', { name: '对话与搜索', exact: true });
     await expect(settings).toBeVisible();

@@ -1,4 +1,4 @@
-import { providerConnectionIds, type ProviderCapability, type ProviderConfigMap } from './config';
+import { providerConnectionIds, type ProviderCapability, type ProviderConfigMap, type ProviderConnectionId } from './config';
 import type { ProviderTestStatus } from './status';
 
 export { providerCapabilities } from './config';
@@ -27,10 +27,15 @@ export const selectConfiguredConnection = (
   capability: ProviderCapability,
   configs: ProviderConfigMap | null | undefined,
   credentialAccounts: readonly string[],
+  preferredConnectionId?: string,
 ): string | null => {
   if (!configs) return null;
   const credentialSet = new Set(credentialAccounts);
-  return providerConnectionIds.find((connectionId) => {
+  const eligible: readonly ProviderConnectionId[] = capability === 'image-generation' || capability === 'image-editing' ? ['openai-compatible'] : providerConnectionIds;
+  const ordered = preferredConnectionId && eligible.includes(preferredConnectionId as ProviderConnectionId)
+    ? [preferredConnectionId as ProviderConnectionId, ...eligible.filter((id) => id !== preferredConnectionId)]
+    : eligible;
+  return ordered.find((connectionId) => {
     const config = configs[connectionId];
     if (!credentialSet.has(`${connectionId}:${capability === 'image-generation' || capability === 'image-editing' ? 'image' : 'conversation'}`)) return false;
     if (!config) return true;

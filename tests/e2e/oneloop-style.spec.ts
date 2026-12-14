@@ -38,9 +38,14 @@ test('OneLoop sidebar keeps project actions reachable and adapts its material to
   await page.screenshot({ path: '/tmp/designhub-oneloop-rename-dark.png' });
   await page.keyboard.press('Escape');
   await expect(rename).toHaveCount(0);
-  await sidebar.getByRole('button', { name: '打开用户菜单', exact: true }).click();
-  await page.getByRole('menuitem', { name: '尺寸转换', exact: true }).click();
+  await sidebar.getByRole('button', { name: '展开侧栏', exact: true }).click();
+  await sidebar.getByRole('button', { name: '图像工具', exact: true }).click();
+  await page.getByRole('combobox', { name: '批量工具', exact: true }).click();
+  await page.getByRole('option', { name: '尺寸转换', exact: true }).click();
   await expect(page.getByRole('heading', { name: '尺寸转换', exact: true })).toBeVisible();
+  await sidebar.getByRole('button', { name: '打开用户菜单', exact: true }).click();
+  await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['模型任务', '废纸篓与备份', '导入项目包', '设置', '检查并修复']);
+  await page.screenshot({ path: '/tmp/designhub-user-menu-deduplicated.png', animations: 'disabled' });
 });
 
 test('OneLoop dialogs keep fixed headings, scrollable content, and keyboard dismissal in both themes', async ({ page }) => {
@@ -49,15 +54,14 @@ test('OneLoop dialogs keep fixed headings, scrollable content, and keyboard dism
   for (const theme of ['light', 'dark']) {
     await page.evaluate((next) => { document.documentElement.dataset.theme = next; }, theme);
     await page.getByRole('button', { name: '打开用户菜单', exact: true }).click();
-    await page.getByRole('menuitem', { name: '模型连接', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: '连接配置', exact: true });
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '设置', exact: true });
     await expect(dialog).toBeVisible();
-    await expect(dialog).toHaveCSS('border-radius', '10px');
+    await expect(dialog).toHaveCSS('border-radius', '12px');
     await expect(dialog).toHaveCSS('opacity', '1');
     await expect(dialog).toHaveCSS('background-color', theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(44, 44, 46)');
-    const backdrop = page.getByTestId('drawer-backdrop');
-    await expect(backdrop).toHaveCSS('background-color', 'rgba(0, 0, 0, 0.24)');
-    await expect(backdrop).toHaveCSS('backdrop-filter', 'blur(8px)');
+    const backdrop = await dialog.evaluate((element) => { const style = getComputedStyle(element, '::backdrop'); return { background: style.backgroundColor, blur: style.backdropFilter }; });
+    expect(backdrop).toEqual({ background: 'rgba(0, 0, 0, 0.24)', blur: 'blur(8px)' });
     const bounds = (await dialog.boundingBox())!;
     expect(bounds.y).toBeGreaterThanOrEqual(0);
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(720);

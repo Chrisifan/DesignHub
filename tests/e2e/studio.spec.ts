@@ -1,5 +1,5 @@
 import { expect, test } from 'playwright/test';
-import { gotoTestWorkspace, navigateFromUserMenu } from './test-workspace';
+import { gotoTestWorkspace, navigateToWorkspacePage } from './test-workspace';
 
 test('canvas composer keeps the dock beside a compact neural presence', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -198,18 +198,18 @@ for (const width of [1280, 1024]) {
           ? [
               'Designers',
               'Assets',
-              'Connections',
+              'Settings',
               'Model tasks',
               'Trash & backups',
             ]
           : [
               '设计师',
               '素材库',
-              '模型连接',
+              '设置',
               '模型任务',
               '废纸篓与备份',
             ]) {
-          await navigateFromUserMenu(page, name);
+          await navigateToWorkspacePage(page, name);
           await expect(page.getByRole('button', { name: /打开用户菜单|Open user menu/ })).toBeVisible();
           const drawer = page.getByRole('dialog');
           if (await drawer.isVisible().catch(() => false)) {
@@ -609,7 +609,7 @@ test('project list scrolls independently while creation controls remain fixed', 
 test('designer repository offers creation and the selected home designer carries into a project', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await gotoTestWorkspace(page);
-  await navigateFromUserMenu(page, '设计师');
+  await navigateToWorkspacePage(page, '设计师');
   await expect(page.getByLabel('设计师档案库')).toBeVisible();
   await page.getByRole('button', { name: '新建档案', exact: true }).click();
   const portfolioDialog = page.getByRole('dialog', { name: /导入作品集分析/ });

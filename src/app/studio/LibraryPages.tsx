@@ -18,6 +18,7 @@ import { AppUpdateSettings } from './AppUpdateSettings';
 import { ProviderImageSettings } from './ProviderImageSettings';
 import { ExportSettings } from './ExportSettings';
 import { ConversationSettings } from './ConversationSettings';
+import { FeishuConnectionSettings } from '../../features/feishu/FeishuConnectionSettings';
 import { Drawer } from './Drawer';
 import { PageToolbarSlot } from './PageToolbar';
 import type { PersonaProfile } from './personas';
@@ -38,16 +39,18 @@ import { getDesktopApi } from '../../platform/runtime';
 import type { ManagedAsset } from '../../features/assets/import-assets';
 import { ProviderSettings, type ProviderSettingsActions } from '../../features/providers/ProviderSettings';
 import type { ProviderConnection } from '../../features/providers/connection';
-import { providerCredentialAccount, providerProfiles, type ProviderConfigMap, type ProviderProfile } from '../../features/providers/config';
+import { removeModelPurpose } from '../../features/providers/model-configuration';
+import { providerConnectionIds, providerCredentialAccount, providerProfiles, type ProviderConfigMap, type ProviderProfile } from '../../features/providers/config';
 import { getProviderProfileStatus, mergeProviderConnectionStatus, type ProviderConnectionStatusMap } from '../../features/providers/status';
 import type { DesignGenerationSlotId, TaskRecord } from '../../features/tasks/state';
 import type { TrashedProject } from '../../features/workspace/project-store';
 import { BACKUP_CHECK_INTERVAL_MS, runtimeBackupScheduler, type BackupSchedule } from '../../features/workspace/backup-schedule';
 import type { WorkspaceSettings } from '../../features/workspace/settings';
+import { defaultAgentSettings, type AgentSettings } from '../../platform/agent-contracts';
 import type { BatchImageTool, ImageToolJob, ImageToolItem } from '../../features/image-tools/jobs';
 import { TaskResultDrawer } from './TaskResultDrawer';
 import { taskFailureMessage, taskLoadErrorMessage } from './task-errors';
-import { SettingsHeading, SettingsHelp } from './SettingsHeading';
+import { SettingsRow } from './SettingsRow';
 import './library.css';
 
 const ImageToolsPage = lazy(async () => {
@@ -140,7 +143,10 @@ const persistBackupPreferences = (libraryId: string, preferences: BackupPreferen
 };
 
 const availableConnections: readonly ProviderConnection[] = [
-  { id: 'openai-compatible', label: 'OpenAI compatible', status: 'not-configured', capabilities: ['conversation', 'vision-analysis', 'image-generation', 'image-editing'] },
+  { id: 'openai-compatible', label: 'OpenAI 兼容接口', status: 'not-configured', capabilities: ['conversation', 'vision-analysis', 'image-generation', 'image-editing'] },
+  { id: 'openai', label: 'OpenAI', status: 'not-configured', capabilities: ['conversation', 'vision-analysis'] },
+  { id: 'anthropic', label: 'Anthropic', status: 'not-configured', capabilities: ['conversation', 'vision-analysis'] },
+  { id: 'gemini', label: 'Google Gemini', status: 'not-configured', capabilities: ['conversation', 'vision-analysis'] },
 ];
 
 const managedAssetToItem = (asset: ManagedAsset): AssetItem => {
@@ -480,9 +486,11 @@ const ConnectionsPage = ({
 }: Pick<PageProps, 'locale'> & { libraryId?: string; dialogOpen?: boolean; onDialogClose?: () => void }) => {
   const [connectionState, setConnectionState] = useState<Record<string, boolean>>({});
   const [providerConfigs, setProviderConfigs] = useState<ProviderConfigMap>({});
+  const providerConfigsRef = useRef(providerConfigs);
   const [providerStatuses, setProviderStatuses] = useState<ProviderConnectionStatusMap>({});
   const [providerActions, setProviderActions] = useState<ProviderSettingsActions | null>(null);
   const [activeProfile, setActiveProfile] = useState<ProviderProfile>('conversation');
+  const [agentSettings, setAgentSettings] = useState<AgentSettings>(structuredClone(defaultAgentSettings));
   const [drawerOpen, setDrawerOpen] = useState(false);
   const statusAware = Boolean(getDesktopApi().loadProviderConnectionStatuses);
   const isDialogOpen = dialogOpen ?? drawerOpen;
@@ -509,11 +517,17 @@ const ConnectionsPage = ({
       Promise.all(checks),
       getDesktopApi().loadProviderConfigs?.() ?? Promise.resolve(null),
       getDesktopApi().loadProviderConnectionStatuses?.() ?? Promise.resolve(null),
-    ]).then(([entries, configs, statuses]) => {
+      getDesktopApi().loadAgentSettings?.() ?? Promise.resolve(null),
+    ]).then(([entries, configs, statuses, settings]) => {
       if (cancelled) return;
       setConnectionState(Object.fromEntries(entries));
       setProviderConfigs(configs ?? {});
+      providerConfigsRef.current = configs ?? {};
       setProviderStatuses(statuses ?? {});
+      if (settings) {
+        const nextSettings = { ...structuredClone(defaultAgentSettings), ...settings };
+        setAgentSettings(nextSettings);
+      }
     }).catch(() => undefined);
     return () => { cancelled = true; };
   }, []);
@@ -521,7 +535,7 @@ const ConnectionsPage = ({
     const profileStatuses = Object.fromEntries(providerProfiles.map((profile) => [
       profile,
       statusAware
-        ? getProviderProfileStatus(providerStatuses, connection.id as 'openai-compatible', profile, providerConfigs)
+        ? getProviderProfileStatus(providerStatuses, connection.id as typeof providerConnectionIds[number], profile, providerConfigs)
         : connectionState[providerCredentialAccount(connection.id, profile)] ? 'connected' : 'unknown',
     ])) as Record<ProviderProfile, ReturnType<typeof getProviderProfileStatus>>;
     const connected = providerProfiles.some((profile) => connectionState[providerCredentialAccount(connection.id, profile)] && profileStatuses[profile] === 'connected');
@@ -530,8 +544,8 @@ const ConnectionsPage = ({
   });
   const hasConnected = connections.some((connection) => connection.status === 'connected');
   const hasFailure = connections.some((connection) => connection.status === 'error');
-  const recordProviderStatus = async (profile: ProviderProfile, status: 'connected' | 'error'): Promise<void> => {
-    const next = mergeProviderConnectionStatus(providerStatuses, 'openai-compatible', profile, status, providerConfigs);
+  const recordProviderStatus = async (connectionId: string, profile: ProviderProfile, status: 'connected' | 'error'): Promise<void> => {
+    const next = mergeProviderConnectionStatus(providerStatuses, connectionId as typeof providerConnectionIds[number], profile, status, providerConfigsRef.current);
     setProviderStatuses(next);
     await (getDesktopApi().saveProviderConnectionStatuses?.(next) ?? Promise.resolve(false)).catch(() => undefined);
   };
@@ -603,21 +617,35 @@ const ConnectionsPage = ({
             connections={connections}
             configs={providerConfigs}
             activeProfile={activeProfile}
+            defaultProviderId={agentSettings.providerId}
+            onSetDefaultProvider={async (connectionId) => {
+              const next = { ...agentSettings, providerId: connectionId as AgentSettings['providerId'] };
+              const saved = await (getDesktopApi().saveAgentSettings?.(next) ?? false);
+              if (saved) { setAgentSettings(next); window.dispatchEvent(new Event('designhub:provider-settings-changed')); }
+              return saved;
+            }}
+            onDiscoverModels={async (connectionId, draft) => getDesktopApi().discoverProviderModels?.(connectionId as typeof providerConnectionIds[number], draft) ?? null}
+            onTestNativeSearch={async (connectionId) => getDesktopApi().probeProviderSearch?.(connectionId as typeof providerConnectionIds[number]) ?? null}
             onActionsChange={setProviderActions}
             onActiveProfileChange={openDialog}
             onSaveProviderConfig={async (connectionId, config) => {
-              const saved = await (getDesktopApi().saveProviderConfig?.({ connectionId: connectionId as 'openai-compatible', config }) ?? false);
-              if (saved) setProviderConfigs((current) => ({ ...current, [connectionId]: config }));
+              const saved = await (getDesktopApi().saveProviderConfig?.({ connectionId: connectionId as typeof providerConnectionIds[number], config }) ?? false);
+              if (saved) {
+                const nextConfigs = { ...providerConfigsRef.current, [connectionId]: config };
+                providerConfigsRef.current = nextConfigs;
+                setProviderConfigs(nextConfigs);
+                window.dispatchEvent(new Event('designhub:provider-settings-changed'));
+              }
               return saved;
             }}
             onTestConversation={libraryId ? async (connectionId, input) => {
               try {
                 const result = await (getDesktopApi().testConversation?.({ libraryId, connectionId, ...input }) ?? null);
                 if (!result) throw new Error('CONVERSATION_TEST_FAILED');
-                await recordProviderStatus('conversation', 'connected');
+                await recordProviderStatus(connectionId, 'conversation', 'connected');
                 return result;
               } catch (error) {
-                await recordProviderStatus('conversation', 'error');
+                await recordProviderStatus(connectionId, 'conversation', 'error');
                 throw error;
               }
             } : undefined}
@@ -625,10 +653,10 @@ const ConnectionsPage = ({
               try {
                 const result = await (getDesktopApi().testImageGeneration?.({ libraryId, connectionId, ...input }) ?? null);
                 if (!result?.image) throw new Error('IMAGE_TEST_FAILED');
-                await recordProviderStatus('image', 'connected');
+                await recordProviderStatus(connectionId, 'image', 'connected');
                 return result;
               } catch (error) {
-                await recordProviderStatus('image', 'error');
+                await recordProviderStatus(connectionId, 'image', 'error');
                 throw error;
               }
             } : undefined}
@@ -677,6 +705,7 @@ const ConnectionsPage = ({
       </div>
     </div>
     {!isDialogOpen && <ConversationSettings locale={locale} libraryId={libraryId} />}
+    {!isDialogOpen && <FeishuConnectionSettings locale={locale} libraryId={libraryId} />}
     {!libraryId && <p className="page-footnote">
       <Icon name="lock" size={15} />
       {t(
@@ -1327,6 +1356,7 @@ const SettingsPage = ({
   'locale' | 'theme' | 'navigate' | 'onThemeChange' | 'onLocaleChange'
 > & { notify?: (message: string) => void; libraryId?: string; readOnly?: boolean; operatorName?: string; onOperatorNameChange?: (name: string) => void }) => {
   const [hasConnectedModel, setHasConnectedModel] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<'models' | 'appearance' | 'general' | 'agent' | 'feishu'>('models');
   useEffect(() => {
     let cancelled = false;
     const api = getDesktopApi();
@@ -1350,106 +1380,147 @@ const SettingsPage = ({
     if (path) notify?.(t(locale, `诊断包已导出到 ${path}`, `Diagnostics exported to ${path}`));
   };
   return (
-  <section className="page-content library-page">
-    <PageHeader
-      title={t(locale, '设置', 'Settings')}
-      eyebrow={t(locale, '应用偏好', 'Application preferences')}
-      description={t(
-        locale,
-        '外观与语言会立即应用；工作区和连接仍由真实桌面能力管理。',
-        'Appearance and language apply immediately; workspace and connections remain managed by real desktop capabilities.',
-      )}
-    />
-    <div className="settings-layout">
-      <AppUpdateSettings locale={locale} />
-      <ExportSettings locale={locale} />
-      <ProviderImageSettings key={libraryId} locale={locale} libraryId={libraryId} readOnly={readOnly} />
-      <section className="settings-section">
-        <SettingsHeading locale={locale} icon="palette" title={t(locale, '外观', 'Appearance')}>
-          {t(locale, '主题不改变布局、字号或图像颜色。', 'Theme does not change layout, typography or artwork color.')}
-        </SettingsHeading>
-        <div className="theme-grid">
-          <ThemeChoice
-            locale={locale}
-            value="system"
-            current={theme}
-            icon="monitor"
-            onChange={onThemeChange}
-          />
-          <ThemeChoice
-            locale={locale}
-            value="dark"
-            current={theme}
-            icon="moon"
-            onChange={onThemeChange}
-          />
-          <ThemeChoice
-            locale={locale}
-            value="light"
-            current={theme}
-            icon="sun"
-            onChange={onThemeChange}
-          />
-        </div>
-      </section>
-      <section className="settings-section">
-        <SettingsHeading locale={locale} icon="user" title={t(locale, '本机操作者', 'Local operator')}>
-          {t(locale, '仅用于版本与时间线署名，不创建账号。', 'Used only for revision attribution; no account is created.')}
-        </SettingsHeading>
-        <div className="settings-control">
-          <Field label={t(locale, '本机操作者', 'Local operator')}>
-            <input aria-label={t(locale, '本机操作者', 'Local operator')} value={operatorName} onChange={(event) => onOperatorNameChange?.(event.target.value)} />
-          </Field>
-        </div>
-      </section>
-      <section className="settings-section">
-        <SettingsHeading locale={locale} icon="type" title={t(locale, '语言与地区', 'Language and region')}>
-          {t(locale, '切换会立即更新本次会话界面，日期与数字跟随所选语言。', 'Changes update this session immediately. Dates and numbers follow the selected language.')}
-        </SettingsHeading>
-        <div className="settings-control">
-          <Field label={t(locale, '语言', 'Language')}>
-            <Select ariaLabel={t(locale, '语言', 'Language')} value={locale} onChange={(value) => onLocaleChange(value as Locale)} options={[{ value: 'zh-CN', label: t(locale, '简体中文', 'Simplified Chinese') }, { value: 'en', label: t(locale, 'English', 'English') }]} />
-          </Field>
-        </div>
-      </section>
-      <section className="settings-section">
-        <SettingsHeading locale={locale} icon="plug" title={t(locale, '模型与诊断', 'Models and diagnostics')}>
-          {t(locale, '检查连接入口与本地诊断包范围。', 'Review connection entry points and the local diagnostic package scope.')}
-        </SettingsHeading>
-        <div className="settings-actions">
-          <button
-            type="button"
-            className="settings-row-button"
-            onClick={() => navigate('connections')}
-          >
-            <span>
-              <strong>{t(locale, '模型连接', 'Model connections')}</strong>
-              <small>
-                {t(
-                  locale,
-                  hasConnectedModel ? '已有已配置连接' : '当前没有已配置连接',
-                  hasConnectedModel ? 'A connection is configured' : 'No connections are configured',
-                )}
-              </small>
-            </span>
-            <Icon name="arrow-up-right" size={17} />
-          </button>
-          <div className="settings-disabled-row">
-            <span>
-              <span className="settings-action-title">
-                <strong>{t(locale, '本地诊断包', 'Local diagnostic package')}</strong>
-                <SettingsHelp locale={locale} title={t(locale, '本地诊断包', 'Local diagnostic package')}>
-                  {t(locale, '导出本机运行诊断信息，保存前可选择文件位置。', 'Export local runtime diagnostics and choose where to save the file.')}
-                </SettingsHelp>
-              </span>
-            </span>
-            <Button icon="download" onClick={() => { void exportDiagnostics(); }}>{t(locale, '导出', 'Export')}</Button>
+  <section className="settings-hub">
+    <nav className="settings-hub-nav" aria-label={t(locale, '设置', 'Settings')}>
+      <h2>{t(locale, '设置', 'Settings')}</h2>
+      <button type="button" aria-current={settingsSection === 'models' ? 'page' : undefined} className={settingsSection === 'models' ? 'is-current' : ''} onClick={() => setSettingsSection('models')}><span>{t(locale, '模型设置', 'Models')}</span></button>
+      <button type="button" aria-current={settingsSection === 'agent' ? 'page' : undefined} className={settingsSection === 'agent' ? 'is-current' : ''} onClick={() => setSettingsSection('agent')}>{t(locale, '对话与搜索', 'Conversation & search')}</button>
+      <button type="button" aria-current={settingsSection === 'feishu' ? 'page' : undefined} className={settingsSection === 'feishu' ? 'is-current' : ''} onClick={() => setSettingsSection('feishu')}>{t(locale, '飞书连接', 'Feishu')}</button>
+      <button type="button" aria-current={settingsSection === 'appearance' ? 'page' : undefined} className={settingsSection === 'appearance' ? 'is-current' : ''} onClick={() => setSettingsSection('appearance')}><span>{t(locale, '外观', 'Appearance')}</span></button>
+      <button type="button" aria-current={settingsSection === 'general' ? 'page' : undefined} className={settingsSection === 'general' ? 'is-current' : ''} onClick={() => setSettingsSection('general')}><span>{t(locale, '常规', 'General')}</span></button>
+    </nav>
+    <main className="settings-hub-main">
+      <header className="settings-hub-heading"><h1>{settingsSection === 'models' ? t(locale, '模型设置', 'Models') : settingsSection === 'appearance' ? t(locale, '外观', 'Appearance') : settingsSection === 'agent' ? t(locale, '对话与搜索', 'Conversation & search') : settingsSection === 'feishu' ? t(locale, '飞书连接', 'Feishu connection') : t(locale, '常规', 'General')}</h1>{(settingsSection === 'agent' || settingsSection === 'feishu') && <p>{settingsSection === 'agent' ? t(locale, '管理工具协议、上下文额度和联网搜索。', 'Manage tool protocols, context limits and web search.') : t(locale, '通过飞书私聊使用本机设计助手。', 'Use your local design agent from Feishu direct messages.')}</p>}</header>
+      <div className="settings-hub-body">
+      <div hidden={settingsSection !== 'models'}><SettingsModelProviders locale={locale} libraryId={libraryId} /></div>
+      {settingsSection === 'agent' && <ConversationSettings locale={locale} libraryId={libraryId} readOnly={readOnly} embedded />}
+      {settingsSection === 'feishu' && <FeishuConnectionSettings locale={locale} libraryId={libraryId} embedded />}
+      {settingsSection === 'appearance' ? <div className="settings-layout settings-row-list">
+        <SettingsRow label={t(locale, '主题', 'Theme')}>
+          <div className="theme-grid" role="radiogroup" aria-label={t(locale, '主题', 'Theme')}>
+            <ThemeChoice locale={locale} value="system" current={theme} icon="monitor" onChange={onThemeChange} />
+            <ThemeChoice locale={locale} value="dark" current={theme} icon="moon" onChange={onThemeChange} />
+            <ThemeChoice locale={locale} value="light" current={theme} icon="sun" onChange={onThemeChange} />
           </div>
-        </div>
-      </section>
-    </div>
+        </SettingsRow>
+        <SettingsRow label={t(locale, '语言', 'Language')}>
+          <Select ariaLabel={t(locale, '语言', 'Language')} value={locale} onChange={(value) => onLocaleChange(value as Locale)} options={[{ value: 'zh-CN', label: t(locale, '简体中文', 'Simplified Chinese') }, { value: 'en', label: 'English' }]} />
+        </SettingsRow>
+      </div> : settingsSection === 'general' ? <div className="settings-layout settings-row-list">
+        <AppUpdateSettings locale={locale} />
+        <ExportSettings locale={locale} />
+        <ProviderImageSettings key={libraryId} locale={locale} libraryId={libraryId} readOnly={readOnly} />
+        <SettingsRow label={t(locale, '本机操作者', 'Local operator')} htmlFor="settings-operator">
+          <input id="settings-operator" aria-label={t(locale, '本机操作者', 'Local operator')} value={operatorName} onChange={(event) => onOperatorNameChange?.(event.target.value)} />
+        </SettingsRow>
+        <SettingsRow label={t(locale, '模型连接', 'Model connections')}>
+          <span className="settings-row__value">{t(locale, hasConnectedModel ? '已配置' : '未配置', hasConnectedModel ? 'Configured' : 'Not configured')}</span>
+          <Button onClick={() => navigate('connections')}>{t(locale, '详细配置', 'Connection details')}</Button>
+        </SettingsRow>
+        <SettingsRow label={t(locale, '本地诊断包', 'Local diagnostics')}>
+          <Button icon="download" onClick={() => { void exportDiagnostics(); }}>{t(locale, '导出', 'Export')}</Button>
+        </SettingsRow>
+      </div> : null}
+      </div>
+    </main>
   </section>
   );
+};
+
+const SettingsModelProviders = ({ locale, libraryId }: { locale: Locale; libraryId?: string }) => {
+  const [configs, setConfigs] = useState<ProviderConfigMap>({});
+  const [agentSettings, setAgentSettings] = useState<AgentSettings>(structuredClone(defaultAgentSettings));
+  useEffect(() => {
+    let active = true;
+    let revision = 0;
+    const refresh = () => {
+      const token = ++revision;
+      void Promise.all([getDesktopApi().loadProviderConfigs?.(), getDesktopApi().loadAgentSettings?.()]).then(([loaded, settings]) => {
+        if (!active || token !== revision) return;
+        if (loaded) setConfigs(loaded);
+        if (settings) setAgentSettings({ ...structuredClone(defaultAgentSettings), ...settings });
+      }).catch(() => undefined);
+    };
+    refresh();
+    window.addEventListener('designhub:provider-settings-changed', refresh);
+    return () => { active = false; window.removeEventListener('designhub:provider-settings-changed', refresh); };
+  }, []);
+  const configsRef = useRef(configs);
+  configsRef.current = configs;
+  const recordStatus = async (id: string, profile: ProviderProfile, status: 'connected' | 'error', snapshot: ProviderConfigMap) => {
+    const api = getDesktopApi();
+    const statuses = await api.loadProviderConnectionStatuses?.() ?? {};
+    await api.saveProviderConnectionStatuses?.(mergeProviderConnectionStatus(statuses, id as typeof providerConnectionIds[number], profile, status, snapshot));
+    window.dispatchEvent(new Event('designhub:provider-settings-changed'));
+  };
+  const connections = availableConnections.map((connection) => ({ ...connection, status: configs[connection.id as keyof ProviderConfigMap]?.conversation.models.conversation ? 'connected' as const : 'not-configured' as const }));
+  return <ProviderSettings
+    locale={locale}
+    connections={connections}
+    configs={configs}
+    conversationOnly
+    modelManagementMode
+    defaultProviderId={agentSettings.providerId}
+    onStoreCredential={async (account, secret) => getDesktopApi().storeCredential?.(account, secret) ?? false}
+    onDeleteCredential={async (account) => getDesktopApi().deleteCredential?.(account) ?? false}
+    onCheckCredential={async (account) => getDesktopApi().hasCredential?.(account) ?? false}
+    onSaveProviderConfig={async (connectionId, config) => {
+      const saved = await (getDesktopApi().saveProviderConfig?.({ connectionId: connectionId as typeof providerConnectionIds[number], config }) ?? false);
+      if (saved) { configsRef.current = { ...configsRef.current, [connectionId]: config }; setConfigs(configsRef.current); window.dispatchEvent(new Event('designhub:provider-settings-changed')); }
+      return saved;
+    }}
+    onSetDefaultProvider={async (connectionId) => {
+      const current = await getDesktopApi().loadAgentSettings?.() ?? agentSettings;
+      const next = { ...current, providerId: connectionId as AgentSettings['providerId'] };
+      const saved = await (getDesktopApi().saveAgentSettings?.(next) ?? false);
+      if (saved) { setAgentSettings(next); window.dispatchEvent(new Event('designhub:provider-settings-changed')); }
+      return saved;
+    }}
+    onRemoveProvider={async (connectionId, profile = 'conversation', purpose) => {
+      const id = connectionId as typeof providerConnectionIds[number];
+      const previous = configs[id] ?? { conversation: { baseUrl: '', models: {} }, image: { baseUrl: '', imageTransport: 'images' as const, models: {} } };
+      const config = purpose ? removeModelPurpose(previous, purpose) : profile === 'image' ? { ...previous, image: { baseUrl: '', imageTransport: previous.image.imageTransport, models: {} } } : { ...previous, conversation: { baseUrl: '', models: {} } };
+      if (profile === 'conversation' && (!purpose || purpose === 'conversation')) delete config.nativeSearch;
+      const saved = await (getDesktopApi().saveProviderConfig?.({ connectionId: id, config }) ?? false);
+      if (!saved) return false;
+      try {
+        const hasKey = await (getDesktopApi().hasCredential?.(providerCredentialAccount(id, profile)) ?? false);
+        if (hasKey && !Object.keys(config[profile].models).length && !await (getDesktopApi().deleteCredential?.(providerCredentialAccount(id, profile)) ?? false)) throw new Error('KEY_DELETE_FAILED');
+      } catch {
+        await getDesktopApi().saveProviderConfig?.({ connectionId: id, config: previous });
+        return false;
+      }
+      setConfigs((current) => ({ ...current, [id]: config }));
+      if (profile === 'conversation' && (!purpose || purpose === 'conversation') && agentSettings.providerId === id) {
+        const fallback = providerConnectionIds.find((candidate) => candidate !== id && configs[candidate]?.conversation.models.conversation) ?? 'openai-compatible';
+        const current = await getDesktopApi().loadAgentSettings?.() ?? agentSettings;
+        const nextSettings = { ...current, providerId: fallback };
+        if (await (getDesktopApi().saveAgentSettings?.(nextSettings) ?? false)) setAgentSettings(nextSettings);
+      }
+      window.dispatchEvent(new Event('designhub:provider-settings-changed'));
+      return true;
+    }}
+    onDiscoverModels={async (connectionId, draft) => getDesktopApi().discoverProviderModels?.(connectionId as typeof providerConnectionIds[number], draft) ?? null}
+    onTestNativeSearch={async (connectionId) => getDesktopApi().probeProviderSearch?.(connectionId as typeof providerConnectionIds[number]) ?? null}
+    onTestConversation={libraryId ? async (connectionId, input) => {
+      const snapshot = configsRef.current;
+      try {
+        const result = await getDesktopApi().testConversation?.({ libraryId, connectionId, ...input });
+        if (!result) throw new Error('CONVERSATION_TEST_FAILED');
+        await recordStatus(connectionId, 'conversation', 'connected', snapshot);
+        return result;
+      } catch (error) { await recordStatus(connectionId, 'conversation', 'error', snapshot); throw error; }
+    } : undefined}
+    onTestImageGeneration={libraryId ? async (connectionId, input) => {
+      const snapshot = configsRef.current;
+      try {
+        const result = await getDesktopApi().testImageGeneration?.({ libraryId, connectionId, ...input });
+        if (!result?.image) throw new Error('IMAGE_TEST_FAILED');
+        await recordStatus(connectionId, 'image', 'connected', snapshot);
+        return result;
+      } catch (error) { await recordStatus(connectionId, 'image', 'error', snapshot); throw error; }
+    } : undefined}
+  />;
 };
 
 export const LibraryPages = ({

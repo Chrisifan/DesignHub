@@ -36,7 +36,8 @@ import type { ProjectCanvasLayout, ProjectMetadata, ProjectMetadataPatch } from 
 import type { ImageTool, ToolParams } from '../../features/image-tools/target';
 import { selectConfiguredConnection } from '../../features/providers/connection';
 import { getProviderProfileStatus } from '../../features/providers/status';
-import type { ProviderConfigMap } from '../../features/providers/config';
+import { providerConnectionIds, type ProviderConfigMap } from '../../features/providers/config';
+import { defaultAgentSettings } from '../../platform/agent-contracts';
 import { rasterizeMask } from '../../features/image-tools/mask-rasterizer';
 import { taskSubmissionErrorMessage } from './task-errors';
 import '../styles/studio.css';
@@ -191,8 +192,14 @@ export const Studio = ({
   useEffect(() => { setProjectSidebarCollapsed(true); }, [selected?.id]);
   const sidebarCollapsed = selected ? projectSidebarCollapsed : homeSidebarCollapsed;
   const [connectionsDialogOpen, setConnectionsDialogOpen] = useState(false);
+  const [settingsDialogOpen, setSettingsDialogOpen] = useState(false);
   const [taskRepairOpen, setTaskRepairOpen] = useState(false);
   const [providerRefreshKey, setProviderRefreshKey] = useState(0);
+  useEffect(() => {
+    const refresh = (): void => setProviderRefreshKey((current) => current + 1);
+    window.addEventListener('designhub:provider-settings-changed', refresh);
+    return () => window.removeEventListener('designhub:provider-settings-changed', refresh);
+  }, []);
   const [focusDesignId, setFocusDesignId] = useState<string>();
   const assetActionInFlightRef = useRef(false);
   const [notice, setNotice] = useState('');
@@ -278,22 +285,20 @@ export const Studio = ({
     }
     const api = getDesktopApi();
     const configsRequest = api.loadProviderConfigs?.() ?? Promise.resolve(null);
-    const credentialRequest = Promise.all([
-      api.hasCredential?.('openai-compatible:conversation') ?? Promise.resolve(false),
-      api.hasCredential?.('openai-compatible:image') ?? Promise.resolve(false),
-    ]);
+    const credentialRequest = Promise.all(providerConnectionIds.flatMap((id) => [
+      `${id}:conversation`, ...(id === 'openai-compatible' ? [`${id}:image`] : []),
+    ]).map(async (account) => [account, await (api.hasCredential?.(account) ?? false)] as const));
     const statusRequest = api.loadProviderConnectionStatuses?.() ?? Promise.resolve(null);
-    void Promise.all([configsRequest, credentialRequest, statusRequest]).then(([configs, [conversationCredential, imageCredential], statuses]) => {
+    const settingsRequest = api.loadAgentSettings?.() ?? Promise.resolve(null);
+    void Promise.all([configsRequest, credentialRequest, statusRequest, settingsRequest]).then(([configs, credentials, statuses, agentSettings]) => {
       if (cancelled) return;
       const normalizedConfigs = configs ?? {};
+      const preferredProviderId = agentSettings?.providerId ?? defaultAgentSettings.providerId;
+      const accounts = credentials.filter(([, available]) => available).map(([account]) => account);
       const statusAware = Boolean(api.loadProviderConnectionStatuses);
-      const conversationHealthy = !statusAware || getProviderProfileStatus(statuses, 'openai-compatible', 'conversation', normalizedConfigs) === 'connected';
-      const nextConversationId = conversationCredential
-        ? selectConfiguredConnection('conversation', normalizedConfigs, ['openai-compatible:conversation'])
-        : null;
-      const nextImageId = imageCredential
-        ? selectConfiguredConnection('image-editing', normalizedConfigs, ['openai-compatible:image'])
-        : null;
+      const nextConversationId = selectConfiguredConnection('conversation', normalizedConfigs, accounts, preferredProviderId);
+      const conversationHealthy = !statusAware || !nextConversationId || getProviderProfileStatus(statuses, nextConversationId as typeof providerConnectionIds[number], 'conversation', normalizedConfigs) === 'connected';
+      const nextImageId = selectConfiguredConnection('image-editing', normalizedConfigs, accounts, 'openai-compatible');
       setProviderConfigs(configs);
       setConversationConnectionId(nextConversationId);
       setImageConnectionId(nextImageId);
@@ -348,6 +353,10 @@ export const Studio = ({
   };
   const navigate = (next: View) => {
     if (selected) setLastProjectId(selected.id);
+    if (next === 'settings') {
+      setSettingsDialogOpen(true);
+      return;
+    }
     if (next !== 'connections') setDirectoryOpen(false);
     if (next === 'designers') {
       const currentIndex = viewOrder.indexOf(view);
@@ -360,7 +369,7 @@ export const Studio = ({
       return;
     }
     if (next === 'connections') {
-      setConnectionsDialogOpen(true);
+      setSettingsDialogOpen(true);
       return;
     }
     const currentIndex = viewOrder.indexOf(view);
@@ -831,10 +840,9 @@ export const Studio = ({
           loadFailed={projectsLoadFailed} onRetry={() => setProjectsReloadKey((key) => key + 1)}
           collapsed={sidebarCollapsed} width={sidebarWidth}
           onWidthChange={(width) => { setSidebarWidth(width); savePaneWidth('designhub.sidebar.width', width); }}
-          onToggle={() => {
-            if (selected) setProjectSidebarCollapsed((value) => !value);
+          onCollapsedChange={(next) => {
+            if (selected) setProjectSidebarCollapsed(next);
             else {
-              const next = !homeSidebarCollapsed;
               setHomeSidebarCollapsed(next);
               try { localStorage.setItem('designhub.sidebar.collapsed', String(next)); } catch { /* Keep the local preference. */ }
             }
@@ -1016,7 +1024,7 @@ export const Studio = ({
         inspectEnvironment={getDesktopApi().inspectEnvironment}
         repairTasks={getDesktopApi().repairTasks}
         onRepaired={() => { setProjectsReloadKey((key) => key + 1); setProviderRefreshKey((key) => key + 1); }}
-        onOpenConnections={() => { setTaskRepairOpen(false); setConnectionsDialogOpen(true); }}
+        onOpenConnections={() => { setTaskRepairOpen(false); setSettingsDialogOpen(true); }}
         onClose={() => setTaskRepairOpen(false)}
         onViewTasks={() => { setTaskRepairOpen(false); navigate('tasks'); }}
       />}
@@ -1062,6 +1070,22 @@ export const Studio = ({
           </div>
         </Modal>
       )}
+      {settingsDialogOpen && <Modal title={t(locale, '设置', 'Settings')} locale={locale} wide className="settings-dialog" onClose={() => setSettingsDialogOpen(false)}>
+        <LibraryPages
+          locale={locale}
+          view="settings"
+          libraryId={workspace?.libraryId}
+          readOnly={workspace?.openMode === 'read-only'}
+          notify={notify}
+          navigate={navigate}
+          theme={theme}
+          onThemeChange={onThemeChange}
+          onLocaleChange={onLocaleChange}
+          operatorName={operatorName}
+          onOperatorNameChange={updateOperatorName}
+          active
+        />
+      </Modal>}
     </>
   );
 };

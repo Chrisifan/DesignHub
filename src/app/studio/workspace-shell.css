@@ -111,7 +111,14 @@ body, .app-shell { background: transparent; }
 .workspace-resizer { position: absolute; z-index: 8; width: 6px; touch-action: none; cursor: col-resize; }
 .workspace-resizer::after { content: ''; position: absolute; top: 12px; bottom: 12px; left: 2px; width: 2px; border-radius: 2px; background: transparent; }
 .workspace-resizer:hover::after, .workspace-resizer:focus-visible::after, .workspace-resizer:active::after { background: var(--outline); }
-.studio-sidebar__resizer { right: -3px; top: 0; bottom: 0; }
+.studio-sidebar__resizer { position: absolute; z-index: 8; right: -27px; top: var(--studio-titlebar-height); bottom: 0; width: 32px; cursor: ew-resize; touch-action: none; user-select: none; -webkit-app-region: no-drag; outline: none; }
+.studio-sidebar__resizer svg { position: absolute; width: 80px; height: 160px; top: 50%; left: 50%; transform: translate(-50%, -50%); overflow: visible; pointer-events: none; }
+.studio-sidebar__resizer path { fill: none; stroke: var(--workbench-secondary); stroke-linecap: round; }
+.studio-sidebar__resizer path:first-child { stroke: var(--workbench-app); }
+.studio-sidebar__resizer:focus-visible::after { content: ''; position: absolute; top: 50%; left: 50%; width: 24px; height: 100px; transform: translate(-50%, -50%); border: 2px solid var(--workbench-secondary); border-radius: 14px; pointer-events: none; }
+.studio.studio-frame[data-sidebar-resizing] { grid-template-columns: var(--sidebar-resize-width) minmax(0, 1fr); transition: none; }
+body:has(.studio-sidebar__resizer[data-dragging]), body:has(.studio-sidebar__resizer[data-dragging]) * { cursor: ew-resize !important; user-select: none !important; }
+@media (prefers-reduced-motion: reduce) { .studio.studio-frame { transition: none; } }
 .studio-frame .ui-button--primary { background: var(--primary); color: var(--on-primary); box-shadow: none; }
 .studio-frame .ui-button--primary:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 90%, transparent); box-shadow: none; }
 .studio-frame .icon-button { border-radius: 6px; }

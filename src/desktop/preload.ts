@@ -1,4 +1,6 @@
 import { environmentHealthChannel } from './ipc/environment-health';
+import { feishuChannels } from './ipc/feishu-channels';
+import type { FeishuConnectionStatus } from '../platform/feishu-contracts';
 import { contextBridge, ipcRenderer } from 'electron';
 import { designAgentChannels } from './ipc/design-agent-channels';
 import { exportPreferenceChannels } from './ipc/register-export-preferences';
@@ -20,12 +22,23 @@ import { projectPackageImportChannel } from './ipc/package';
 import { settingsLoadChannel, settingsSaveChannel } from './ipc/settings';
 import { searchQueryChannel, searchRebuildChannel } from './ipc/search';
 import { exportHistoryListChannel } from './ipc/export-history';
-import { providerConfigLoadChannel, providerConfigSaveChannel } from './ipc/providers';
+import { providerConfigLoadChannel, providerConfigSaveChannel, providerModelDiscoveryChannel, providerSearchProbeChannel } from './ipc/providers';
 import { projectLibraryChooseChannel, projectLibraryStatusChannel } from './ipc/project-library';
 import { profileLoadChannel, profileSaveChannel } from './ipc/profile';
 import { imageToolCancelChannel, imageToolCancelItemChannel, imageToolChooseInputChannel, imageToolChooseOutputChannel, imageToolCreateChannel, imageToolGetChannel, imageToolImportResultChannel, imageToolListChannel, imageToolOpenOutputChannel, imageToolOpenResultChannel, imageToolPauseChannel, imageToolQueryChannel, imageToolReadResultChannel, imageToolResumeChannel, imageToolRetryChannel, imageToolRevealResultChannel, imageToolScanChannel } from './ipc/image-tools-channels';
 
 const api: DesktopApi = {
+  getFeishuStatus: () => ipcRenderer.invoke(feishuChannels.status),
+  startFeishuRegistration: () => ipcRenderer.invoke(feishuChannels.register),
+  openFeishuRegistration: () => ipcRenderer.invoke(feishuChannels.open),
+  connectFeishu: () => ipcRenderer.invoke(feishuChannels.connect),
+  disconnectFeishu: () => ipcRenderer.invoke(feishuChannels.disconnect),
+  forgetFeishu: () => ipcRenderer.invoke(feishuChannels.forget),
+  onFeishuStatusChanged: (listener) => {
+    const receive = (_event: Electron.IpcRendererEvent, status: FeishuConnectionStatus) => listener(status);
+    ipcRenderer.on(feishuChannels.changed, receive);
+    return () => { ipcRenderer.removeListener(feishuChannels.changed, receive); };
+  },
   onAgentRunChanged: (listener) => {
     const receive = (_event: Electron.IpcRendererEvent, run: AgentRun) => listener(run);
     ipcRenderer.on(designAgentChannels.changed, receive);
@@ -104,6 +117,8 @@ const api: DesktopApi = {
   hasCredential: (connectionId) => ipcRenderer.invoke(credentialStatusChannel, connectionId),
   loadProviderConfigs: () => ipcRenderer.invoke(providerConfigLoadChannel),
   saveProviderConfig: (input) => ipcRenderer.invoke(providerConfigSaveChannel, input),
+  discoverProviderModels: (connectionId, draft) => ipcRenderer.invoke(providerModelDiscoveryChannel, { connectionId, ...(draft ? { draft } : {}) }),
+  probeProviderSearch: (connectionId) => ipcRenderer.invoke(providerSearchProbeChannel, { connectionId }),
   loadProviderConnectionStatuses: () => ipcRenderer.invoke(providerStatusLoadChannel),
   saveProviderConnectionStatuses: (statuses) => ipcRenderer.invoke(providerStatusSaveChannel, statuses),
   listTasks: (libraryId) => ipcRenderer.invoke(taskListChannel, libraryId),

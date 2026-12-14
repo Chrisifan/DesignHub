@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { expect, test } from 'playwright/test';
 
-import { gotoTestWorkspace, navigateFromUserMenu } from './test-workspace';
+import { gotoTestWorkspace, navigateToWorkspacePage } from './test-workspace';
 import { backupCreatedAt, installSupportBridge, readSupportCalls, supportPaths, supportTrash } from './support-workflows-workspace';
 
 const libraryId = 'library-e2e';
@@ -14,7 +14,7 @@ for (const surface of ['file control', 'drop', 'paste'] as const) {
   test(`Assets imports PNG through the rendered ${surface} and reloads the managed copy`, async ({ page }) => {
     await installSupportBridge(page);
     await gotoTestWorkspace(page, null, { projectCount: 2 });
-    await navigateFromUserMenu(page, '素材库');
+    await navigateToWorkspacePage(page, '素材库');
     const active = page.locator('.destination--active');
     await expect(active.getByRole('heading', { name: '暂无素材', exact: true })).toBeVisible();
     const name = `${surface.replace(' ', '-')}.png`;
@@ -40,7 +40,7 @@ for (const surface of ['file control', 'drop', 'paste'] as const) {
     // User-menu navigation clears the canvas selection; the first of two projects is the current fallback.
     const beforeReload = (await readSupportCalls(page)).filter(({ method }) => method === 'listAssets').length;
     await page.reload();
-    await navigateFromUserMenu(page, '素材库');
+    await navigateToWorkspacePage(page, '素材库');
     await expect(asset).toBeVisible();
     expect((await readSupportCalls(page)).filter(({ method }) => method === 'listAssets').length).toBeGreaterThan(beforeReload);
     expect((await readSupportCalls(page)).filter(({ method }) => method === 'listAssets').every(({ input }) => JSON.stringify(input) === JSON.stringify({ libraryId, projectId }))).toBe(true);
@@ -56,7 +56,7 @@ for (const surface of ['file control', 'drop', 'paste'] as const) {
 test('Trash shows real entry metadata, restores, and respects purge confirmation across reload', async ({ page }) => {
   await installSupportBridge(page);
   await gotoTestWorkspace(page);
-  await navigateFromUserMenu(page, '废纸篓与备份');
+  await navigateToWorkspacePage(page, '废纸篓与备份');
   const active = page.locator('.destination--active');
   const restoreRow = active.locator('.trash-row').filter({ hasText: supportTrash[0].projectId });
   await expect(restoreRow.getByText(supportTrash[0].projectId, { exact: true })).toBeVisible();
@@ -86,7 +86,7 @@ test('Trash shows real entry metadata, restores, and respects purge confirmation
   ]);
   const beforeReload = (await readSupportCalls(page)).filter(({ method }) => method === 'listTrash').length;
   await page.reload();
-  await navigateFromUserMenu(page, '废纸篓与备份');
+  await navigateToWorkspacePage(page, '废纸篓与备份');
   await expect(active.getByRole('heading', { name: '废纸篓为空', exact: true })).toBeVisible();
   expect((await readSupportCalls(page)).filter(({ method }) => method === 'listTrash').length).toBeGreaterThan(beforeReload);
 });
@@ -94,7 +94,7 @@ test('Trash shows real entry metadata, restores, and respects purge confirmation
 test('Backup persists destination and schedule, creates an artifact, and restores to a selected parent', async ({ page }) => {
   await installSupportBridge(page, { directories: [supportPaths.destination, supportPaths.artifact, supportPaths.restoreParent] });
   await gotoTestWorkspace(page);
-  await navigateFromUserMenu(page, '废纸篓与备份');
+  await navigateToWorkspacePage(page, '废纸篓与备份');
   const active = page.locator('.destination--active');
   await active.getByRole('button', { name: '备份', exact: true }).click();
   await expect(active.getByRole('heading', { name: '尚未配置备份位置', exact: true })).toBeVisible();
@@ -108,7 +108,7 @@ test('Backup persists destination and schedule, creates an artifact, and restore
   // Force hydration from the persisted host setting, independently of the renderer fallback.
   await page.evaluate(() => localStorage.removeItem('designhub.backup.library-e2e'));
   await page.reload();
-  await navigateFromUserMenu(page, '废纸篓与备份');
+  await navigateToWorkspacePage(page, '废纸篓与备份');
   await active.getByRole('button', { name: '备份', exact: true }).click();
   await expect(active.getByText(supportPaths.destination, { exact: true })).toBeVisible();
   await expect(active.getByRole('combobox', { name: '备份周期', exact: true })).toHaveValue('weekly');
@@ -134,7 +134,7 @@ test('Backup persists destination and schedule, creates an artifact, and restore
 test('Cancelled backup destination, restore source and restore destination leave no false notice or mutation', async ({ page }) => {
   await installSupportBridge(page, { directories: [null, null, supportPaths.artifact, null] });
   await gotoTestWorkspace(page);
-  await navigateFromUserMenu(page, '废纸篓与备份');
+  await navigateToWorkspacePage(page, '废纸篓与备份');
   const active = page.locator('.destination--active');
   await active.getByRole('button', { name: '备份', exact: true }).click();
   await expect(page.getByRole('status')).toHaveCount(0);
@@ -156,34 +156,40 @@ test('Settings exports only redacted diagnostics, handles cancellation and persi
   await installSupportBridge(page, { diagnosticDestinations: [null, supportPaths.diagnostics] });
   await gotoTestWorkspace(page);
   await context.setOffline(true);
-  await navigateFromUserMenu(page, '设置');
-  const active = page.locator('.destination--active');
-  await expect(active.getByRole('heading', { name: '外观', exact: true })).toBeVisible();
-  await expect(page.getByRole('status')).toHaveCount(0);
+  await navigateToWorkspacePage(page, '设置');
+  const active = page.getByRole('dialog', { name: '设置', exact: true });
+  await active.getByRole('button', { name: '常规', exact: true }).click();
+  await expect(page.locator('.studio-toast')).toHaveCount(0);
   await active.getByRole('button', { name: '导出', exact: true }).click();
   await expect.poll(async () => (await readSupportCalls(page)).filter(({ method }) => method === 'exportDiagnostics').length).toBe(1);
-  await expect(page.getByRole('status')).toHaveCount(0);
+  await expect(page.locator('.studio-toast')).toHaveCount(0);
   await active.getByRole('button', { name: '导出', exact: true }).click();
-  await expect(page.getByRole('status')).toHaveText(`诊断包已导出到 ${supportPaths.diagnostics}`);
+  await expect(page.locator('.studio-toast')).toHaveText(`诊断包已导出到 ${supportPaths.diagnostics}`);
   expect((await readSupportCalls(page)).filter(({ method }) => method === 'exportDiagnostics')).toEqual([
     { method: 'exportDiagnostics', input: { runtime: 'Electron', errorCode: null } },
     { method: 'exportDiagnostics', input: { runtime: 'Electron', errorCode: null } },
   ]);
+  await active.getByRole('button', { name: '外观', exact: true }).click();
   await active.locator('label').filter({ has: page.getByRole('radio', { name: '深色', exact: true }) }).click();
   await expect(active.getByRole('radio', { name: '深色', exact: true })).toBeChecked();
   await active.getByRole('combobox', { name: '语言', exact: true }).click();
-  await active.getByRole('option', { name: 'English', exact: true }).click();
-  // Existing locale hydration returns to Projects; re-enter Settings through its current route.
-  await expect(page.getByRole('heading', { name: 'Creative library', exact: true })).toBeVisible();
-  await navigateFromUserMenu(page, 'Settings');
-  await expect(active.getByRole('heading', { name: 'Appearance', exact: true })).toBeVisible();
+  await page.getByRole('option', { name: 'English', exact: true }).click();
+  const translated = page.getByRole('dialog', { name: 'Settings', exact: true });
+  await expect(translated.getByRole('heading', { name: 'Appearance', exact: true })).toBeVisible();
+  await translated.getByRole('button', { name: 'Close', exact: true }).click();
+  await navigateToWorkspacePage(page, 'Settings');
+  const reopened = page.getByRole('dialog', { name: 'Settings', exact: true });
+  await reopened.getByRole('button', { name: 'Appearance', exact: true }).click();
+  await expect(reopened.getByRole('heading', { name: 'Appearance', exact: true })).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   expect(await page.evaluate(() => ({ theme: localStorage.getItem('designhub.ui.theme'), locale: localStorage.getItem('designhub.ui.locale') }))).toEqual({ theme: 'dark', locale: 'en' });
   await context.setOffline(false);
   await page.reload();
   await context.setOffline(true);
-  await navigateFromUserMenu(page, 'Settings');
-  await expect(active.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked();
-  await expect(active.getByRole('combobox', { name: 'Language', exact: true })).toHaveValue('en');
+  await navigateToWorkspacePage(page, 'Settings');
+  const afterReload = page.getByRole('dialog', { name: 'Settings', exact: true });
+  await afterReload.getByRole('button', { name: 'Appearance', exact: true }).click();
+  await expect(afterReload.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked();
+  await expect(afterReload.getByRole('combobox', { name: 'Language', exact: true })).toHaveValue('en');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 });

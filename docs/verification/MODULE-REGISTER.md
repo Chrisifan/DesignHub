@@ -473,3 +473,22 @@ OneLoop 对齐计划（CONVERSATION-ONElOOP-20261206-04）：只读参考 `/User
 规划改用现有 adapter.streamChat，原生工具模式的公开 content 增量经节流持久化，由现有 400ms 轮询展示；结构化模式仍在完整 envelope 校验后显示公开文本，提供方无公开文本时保留真实思考阶段提示，不伪造思考。未读取 reasoning 字段。进度绑定消息与规划 revision，旧请求在中断/引导后不能写入新方向。使用现有 React details、CSS animation、provider streaming，无新增依赖。
 
 先观察消息层级 2 项、runtime 进度 1 项和 service 流式进度 1 项失败，再修复。聚焦 9 files/128 tests、扩展消费者回归 10 files/145 tests、最后修改后的 3 files/78 tests 通过；浏览器 1/1 覆盖实时更新、三阶段工具、完成折叠、任务详情、扫光及 reduced-motion，Electron source 与最新 macOS arm64 packaged 同一完整引导—生图—检查—导出—恢复各 1/1 通过。原生测试在规划未结束前断言公开文本可见、在图片尚未返回前断言生成工具与动画可见。已查看明暗主题、1024 与原生思考/执行/完成截图。类型、全量 lint、build、package、docs、diff 检查通过。证据 `/tmp/designhub-conversation-progress-*.log`、`/tmp/designhub-progress-*.png`、`/tmp/designhub-conversation-review-*.png`。仅本机 fixture provider，无真实付费请求；既有全库失败与外部发布门禁未标记完成。
+
+## 2026-12-12 飞书本机 Agent 接入
+
+- 影响：加密凭据与可信 IPC、项目/素材及 Agent 对话桥接、设置页面、后台生命周期和 macOS 打包。
+- 飞书模块 35 tests / 5 files；含设置、项目/Agent IPC 与生命周期的聚焦回归 116 tests / 10 files；浏览器流程 1/1；typecheck、完整 lint、build、docs 与契约检查通过。
+- macOS arm64 测试包已在仓库外、独立配置下启动并完成真实项目存储 smoke。
+- 既有设计 Agent 服务/runtime 扩大回归有 26 处失败；真实飞书账号授权、付费出图与 Windows 待验证。见[验证记录](2026-12-12-feishu-local-agent.md)。
+
+## 2026-12-13 设置项行式布局
+
+- 对话与搜索、外观、常规以及适用的飞书/模型编辑字段改为左侧名称、右侧控件；普通行 64px、控件 36px，窄屏行统一 84px。
+- 常规设置删除重复标题和大段提示，保留简短状态与必要错误，更新说明按需展开。
+- 93 项组件测试、9 项浏览器测试通过；TypeScript、聚焦 ESLint 和 renderer build 通过。见[验证记录](2026-12-13-settings-row-layout.md)。
+
+## 2026-12-13 飞书授权加载与布局修复
+
+- 修复 Electron 主进程误用二维码浏览器入口导致无法生成 PNG；二维码准备限制为 15 秒，超时/授权过期可重试，取消后忽略旧回调及凭据。官方浏览器授权入口在二维码渲染失败时仍可用。
+- 加载、授权及连接状态在内容区居中，操作保留底部右侧，删除常驻的前置条件说明；轮询恢复遗漏的状态事件。
+- 聚焦回归 96 tests / 7 files、浏览器 2/2、生产主进程 bundle 二维码原生回归 1/1 通过；TypeScript、聚焦 ESLint、完整 build 通过。隔离 Electron 探针 187ms 获取真实飞书授权链接并生成 PNG 后取消，未完成账号授权或设计生成。见[验证记录](2026-12-13-feishu-registration-repair.md)。

@@ -1,9 +1,9 @@
 import type { BrowserWindow } from 'electron';
 import { loadSettingsHandler, saveSettingsHandler, settingsLoadChannel, settingsSaveChannel } from './settings';
-import { createProviderConfigLoadHandler, createProviderConfigSaveHandler, createProviderStatusLoadHandler, createProviderStatusSaveHandler, providerConfigLoadChannel, providerConfigSaveChannel, providerStatusLoadChannel, providerStatusSaveChannel } from './providers';
+import { createProviderConfigLoadHandler, createProviderConfigSaveHandler, createProviderModelDiscoveryHandler, createProviderSearchProbeHandler, createProviderStatusLoadHandler, createProviderStatusSaveHandler, providerConfigLoadChannel, providerConfigSaveChannel, providerModelDiscoveryChannel, providerSearchProbeChannel, providerStatusLoadChannel, providerStatusSaveChannel } from './providers';
 import type { ProjectLibraryHandle } from '../../features/project-library/open-project-library';
 import type { WorkspaceSettings } from '../../features/workspace/settings';
-import type { ProviderConfigMap, ProviderConfigSaveInput } from '../../features/providers/config';
+import type { ProviderConfigMap, ProviderConfigSaveInput, ProviderConnectionId, ProviderSearchCapability } from '../../features/providers/config';
 import type { ProviderConnectionStatusMap } from '../../features/providers/status';
 
 type IpcMainLike = {
@@ -19,6 +19,8 @@ export type RegisterSettingsProviderOptions = {
   saveSettings: (workspace: ProjectLibraryHandle, libraryId: string, settings: WorkspaceSettings) => Promise<boolean>;
   loadProviderConfigs: () => Promise<ProviderConfigMap>;
   saveProviderConfig: (input: ProviderConfigSaveInput) => Promise<boolean>;
+  discoverProviderModels: (connectionId: ProviderConnectionId, draft?: import('../../features/providers/config').ProviderDiscoveryDraft) => Promise<string[]>;
+  probeProviderSearch: (connectionId: ProviderConnectionId) => Promise<ProviderSearchCapability>;
   loadProviderStatuses?: () => Promise<ProviderConnectionStatusMap>;
   saveProviderStatuses?: (statuses: ProviderConnectionStatusMap) => Promise<boolean>;
 };
@@ -32,6 +34,8 @@ export const registerSettingsProviderHandlers = ({
   saveSettings,
   loadProviderConfigs,
   saveProviderConfig,
+  discoverProviderModels,
+  probeProviderSearch,
   loadProviderStatuses,
   saveProviderStatuses,
 }: RegisterSettingsProviderOptions): void => {
@@ -64,6 +68,14 @@ export const registerSettingsProviderHandlers = ({
     return context
       ? createProviderConfigSaveHandler(context.window, context.trustedUrl, saveProviderConfig)(event as never, input)
       : false;
+  });
+  ipc.handle(providerModelDiscoveryChannel, (event, input) => {
+    const context = getContext();
+    return context ? createProviderModelDiscoveryHandler(context.window, context.trustedUrl, discoverProviderModels)(event as never, input) : null;
+  });
+  ipc.handle(providerSearchProbeChannel, (event, input) => {
+    const context = getContext();
+    return context ? createProviderSearchProbeHandler(context.window, context.trustedUrl, probeProviderSearch)(event as never, input) : null;
   });
   ipc.handle(providerStatusLoadChannel, (event) => {
     const context = getContext();

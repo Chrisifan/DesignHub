@@ -7,6 +7,7 @@ import type { GeneratedImage, ImageResponseLog, ProviderRequestLog, VisionReques
 import { createProviderAdapterResolver } from '../provider-adapter-resolver';
 import { normalizeProviderImage } from '../provider-image-input';
 import { loadProviderConfigs } from '../security/provider-config';
+import { providerConnectionIds } from '../../features/providers/config';
 import type { SystemCredentialStore } from '../security/credentials';
 import { createAgentTaskService, type AgentTaskService, type ImageEditInput } from '../../features/agent/task-service';
 import { createTaskRuntime, type TaskRuntime } from '../../features/tasks/runtime';
@@ -299,8 +300,8 @@ const createLibraryService = async ({
   };
 
   const resolveAdapter = async (connectionId: string) => {
-    if (connectionId !== 'openai-compatible') throw new Error('PROVIDER_NOT_CONFIGURED');
-    const savedConfig = (await loadProviderConfigs(providerConfigPath))['openai-compatible'];
+    if (!providerConnectionIds.includes(connectionId as typeof providerConnectionIds[number])) throw new Error('PROVIDER_NOT_CONFIGURED');
+    const savedConfig = (await loadProviderConfigs(providerConfigPath))[connectionId as typeof providerConnectionIds[number]];
     const adapter = await createProviderAdapterResolver({
       connectionId,
       config: savedConfig,

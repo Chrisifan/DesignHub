@@ -218,9 +218,25 @@ export const gotoTestWorkspace = async (
   await page.getByRole('textbox', { name: /设计需求|Design request/ }).waitFor();
 };
 
-export const navigateFromUserMenu = async (page: Page, name: string | RegExp): Promise<void> => {
-  await page.getByRole('button', { name: /打开用户菜单|Open user menu/ }).click();
-  await page.getByRole('menuitem', { name, exact: typeof name === 'string' }).click();
+export const navigateToWorkspacePage = async (page: Page, name: string | RegExp): Promise<void> => {
+  const sidebar = page.getByRole('navigation', { name: /项目导航|Project navigation/ });
+  const sidebarPages: Record<string, string> = { '素材库': '素材库', Assets: 'Library', '设计师': '设计师', Designers: 'Designers' };
+  const imageTools = ['去除背景', '放大图像', '尺寸转换', '格式转换'];
+  const imageTool = typeof name === 'string' && imageTools.includes(name);
+  const sidebarPage = typeof name === 'string' ? sidebarPages[name] : undefined;
+  if (sidebarPage || imageTool) {
+    if (await sidebar.getAttribute('data-collapsed') === 'true') {
+      await sidebar.getByRole('button', { name: /展开侧栏|Expand sidebar/ }).click();
+    }
+    await sidebar.getByRole('button', { name: imageTool ? /图像工具|Image tools/ : sidebarPage!, exact: true }).click();
+    if (imageTool) {
+      await page.getByRole('combobox', { name: '批量工具', exact: true }).click();
+      await page.getByRole('option', { name, exact: true }).click();
+    }
+  } else {
+    await page.getByRole('button', { name: /打开用户菜单|Open user menu/ }).click();
+    await page.getByRole('menuitem', { name, exact: typeof name === 'string' }).click();
+  }
   await page.waitForFunction(() => Boolean(
     document.querySelector('.destination.destination--active')
       || document.querySelector('.ui-dialog[open]')

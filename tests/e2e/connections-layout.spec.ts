@@ -1,36 +1,32 @@
 import { expect, test } from 'playwright/test';
-import { gotoTestWorkspace, navigateFromUserMenu } from './test-workspace';
+import { gotoTestWorkspace, navigateToWorkspacePage } from './test-workspace';
 
-test('model connection setup remains inside its panel without horizontal overflow', async ({ page }, testInfo) => {
-  await page.setViewportSize({ width: 1962, height: 1000 });
+test('unified model settings keep image and vision models in the same panel without overflow', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
   await gotoTestWorkspace(page);
-  await navigateFromUserMenu(page, '模型连接');
-  await page.getByRole('button', { name: '图片生成与编辑', exact: true }).click();
-  const drawer = page.getByRole('dialog', { name: '连接配置' });
-  const settings = drawer.locator('.provider-settings');
-  const profile = drawer.getByRole('region', { name: '图片生成与编辑' });
-  await expect(drawer).toBeVisible();
-  await expect(settings).toBeVisible();
-  await expect(profile).toBeVisible();
-  await expect(settings).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath('connections.png'), fullPage: true });
-
-  const drawerBounds = await drawer.boundingBox();
-  const settingsBounds = await settings.boundingBox();
-  const profileBounds = await profile.boundingBox();
-  const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-  const drawerOverflow = await drawer.locator('.ui-drawer__content').evaluate((content) => content.scrollWidth - content.clientWidth);
-  const headingFontSize = await drawer.getByRole('heading', { name: '连接配置' })
-    .evaluate((heading) => getComputedStyle(heading).fontSize);
-
-  expect(drawerBounds).not.toBeNull();
-  expect(settingsBounds).not.toBeNull();
-  expect(profileBounds).not.toBeNull();
-  expect(pageOverflow).toBeLessThanOrEqual(0);
-  expect(drawerOverflow).toBeLessThanOrEqual(0);
-  expect(settingsBounds!.x).toBeGreaterThanOrEqual(drawerBounds!.x);
-  expect(settingsBounds!.x + settingsBounds!.width).toBeLessThanOrEqual(drawerBounds!.x + drawerBounds!.width);
-  expect(profileBounds!.x).toBeGreaterThanOrEqual(drawerBounds!.x);
-  expect(profileBounds!.x + profileBounds!.width).toBeLessThanOrEqual(drawerBounds!.x + drawerBounds!.width);
-  expect(headingFontSize).toBe('16px');
+  await navigateToWorkspacePage(page, '设置');
+  const dialog = page.getByRole('dialog', { name: '设置', exact: true });
+  await expect(dialog.getByRole('button', { name: '图片模型', exact: true })).toHaveCount(0);
+  await expect(dialog.getByText('视觉分析模型', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('规划模型', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('图像生成与编辑', { exact: true })).toBeVisible();
+  const main = dialog.getByRole('heading', { name: '模型设置', exact: true });
+  await expect(main).toHaveCSS('font-size', '18px');
+  const navColor = await dialog.locator('.settings-hub-nav').evaluate(element => getComputedStyle(element).backgroundColor);
+  const mainColor = await dialog.locator('.settings-hub-main').evaluate(element => getComputedStyle(element).backgroundColor);
+  expect(navColor).not.toBe(mainColor);
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+    await page.screenshot({ path: `/tmp/designhub-unified-models-${theme}.png`, animations: 'disabled' });
+  }
+  await dialog.getByRole('button', { name: '对话与搜索', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: '对话与搜索', exact: true })).toHaveCount(1);
+  await expect(dialog.getByRole('heading', { name: '工具与上下文', exact: true })).toHaveCSS('font-size', '12px');
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+    await page.screenshot({ path: `/tmp/designhub-unified-settings-conversation-${theme}.png`, animations: 'disabled' });
+  }
+  await page.setViewportSize({ width: 600, height: 650 });
+  expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('settings-narrow.png') });
 });

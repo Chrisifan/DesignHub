@@ -1,4 +1,4 @@
-import { providerConfigLoadChannel, providerConfigSaveChannel, providerStatusLoadChannel, providerStatusSaveChannel } from './providers';
+import { providerConfigLoadChannel, providerConfigSaveChannel, providerModelDiscoveryChannel, providerSearchProbeChannel, providerStatusLoadChannel, providerStatusSaveChannel } from './providers';
 import { settingsLoadChannel, settingsSaveChannel } from './settings';
 import { registerSettingsProviderHandlers } from './register-settings-provider';
 
@@ -14,6 +14,8 @@ describe('registerSettingsProviderHandlers', () => {
       saveSettings: vi.fn(),
       loadProviderConfigs: vi.fn(),
       saveProviderConfig: vi.fn(),
+      discoverProviderModels: vi.fn(),
+      probeProviderSearch: vi.fn(),
     });
 
     expect([...registrations.keys()]).toEqual([
@@ -21,6 +23,8 @@ describe('registerSettingsProviderHandlers', () => {
       settingsSaveChannel,
       providerConfigLoadChannel,
       providerConfigSaveChannel,
+      providerModelDiscoveryChannel,
+      providerSearchProbeChannel,
       providerStatusLoadChannel,
       providerStatusSaveChannel,
     ]);

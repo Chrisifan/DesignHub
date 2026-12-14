@@ -11,7 +11,7 @@ import type { ConversationImageAttachment, ConversationTestResult, DesignerArtwo
 import type { WorkspaceSettings } from '../features/workspace/settings';
 import type { SearchIndexItem, SearchQuery, SearchRecord } from '../features/library/indexer';
 import type { ExportHistoryRecord } from '../features/delivery/export-history';
-import type { ProviderConfigMap, ProviderConfigSaveInput } from '../features/providers/config';
+import type { ProviderConfigMap, ProviderConfigSaveInput, ProviderConnectionId, ProviderSearchCapability } from '../features/providers/config';
 import type { ProviderConnectionStatusMap } from '../features/providers/status';
 import type { ProjectLibraryDescriptor, ProjectLibraryStatus } from '../features/project-library/open-project-library';
 import type { AppProfile } from '../features/profile/model';
@@ -88,7 +88,7 @@ export type ExportProjectDesignInput = {
   archiveCopy?: boolean;
 };
 
-export type DesktopApi = import('./agent-contracts').AgentDesktopApi & {
+export type DesktopApi = import('./agent-contracts').AgentDesktopApi & import('./feishu-contracts').FeishuDesktopApi & {
   inspectEnvironment?: import('../features/health/model').HealthApi;
   [key: string]: unknown;
   getAppUpdateStatus?: () => Promise<import('../features/updates/model').UpdateStatus | null>;
@@ -132,6 +132,8 @@ export type DesktopApi = import('./agent-contracts').AgentDesktopApi & {
   hasCredential?: (connectionId: string) => Promise<boolean>;
   loadProviderConfigs?: () => Promise<ProviderConfigMap | null>;
   saveProviderConfig?: (input: ProviderConfigSaveInput) => Promise<boolean>;
+  discoverProviderModels?: (connectionId: ProviderConnectionId, draft?: import('../features/providers/config').ProviderDiscoveryDraft) => Promise<string[] | null>;
+  probeProviderSearch?: (connectionId: ProviderConnectionId) => Promise<ProviderSearchCapability | null>;
   loadProviderConnectionStatuses?: () => Promise<ProviderConnectionStatusMap | null>;
   saveProviderConnectionStatuses?: (statuses: ProviderConnectionStatusMap) => Promise<boolean>;
   listTasks?: (libraryId: string) => Promise<TaskRecord[] | null>;

@@ -1,7 +1,10 @@
 import { recordToolOperation } from './services/tool-activity';
+import { createFeishuLocalAgent } from './services/feishu-local-agent';
+import { registerFeishuHandlers } from './ipc/register-feishu';
+import { feishuChannels } from './ipc/feishu-channels';
 import { listToolActivities } from './storage/tool-activity-store';
 import { copyFileToClipboard } from './services/file-clipboard';
-import { createAgentDiagnosticWriter, withTraceContext } from './agent-diagnostics';
+import { createAgentDiagnosticWriter, currentTraceContext, withTraceContext } from './agent-diagnostics';
 import { createHealthMaintenanceGate } from './services/health-maintenance';
 import { createEnvironmentHealthService } from './services/environment-health';
 import { inspectHealthDependencies } from './services/health-dependencies';
@@ -71,8 +74,10 @@ import { createAgentTaskServiceForLibrary } from './services/task-service-factor
 import { createImageToolService } from './services/image-tool-service';
 import { createProjectPackageService } from './services/project-package-service';
 import { importProjectPackageArchive } from './storage/project-package-import';
-import { providerCredentialAccount, providerProfiles } from '../features/providers/config';
+import { providerConnectionIds, providerCredentialAccount, providerProfiles } from '../features/providers/config';
 import { createDesignAgentService } from './services/design-agent-service';
+import { discoverProviderModels } from './services/provider-model-catalog';
+import { probeProviderNativeSearch, searchProviderWeb } from './services/provider-web-search';
 import { createAgentSettingsStore } from './storage/agent-settings';
 import { createAgentCheckpointStore } from './storage/agent-checkpoints';
 import { createAgentExportService } from './services/agent-export';
@@ -127,6 +132,7 @@ type DesignAgentService = Awaited<ReturnType<typeof createDesignAgentService>>;
 let designAgentPromise: Promise<DesignAgentService> | null = null;
 let agentExportService: ReturnType<typeof createAgentExportService> | null = null;
 const createdDesignAgents = new Set<DesignAgentService>();
+let feishuLocalAgent: ReturnType<typeof createFeishuLocalAgent> | null = null;
 let credentialStore: SystemCredentialStore = createUnavailableCredentialStore();
 let credentialBoundary: CredentialBoundary = createCredentialBoundary(credentialStore);
 const portfolioSourceInspector = createPortfolioSourceInspector();
@@ -168,6 +174,7 @@ const closeActiveProjectLibrary = (): Promise<void> => {
   const closing = libraryClosing.then(async () => {
     let failure: unknown;
     try {
+      await feishuLocalAgent?.flush();
       if (designAgent) {
         try { const agent = await designAgent; try { await agent.runtime.shutdown(); } finally { createdDesignAgents.delete(agent); } }
         catch (error) { failure = error; }
@@ -187,6 +194,7 @@ const closeActiveProjectLibrary = (): Promise<void> => {
 const activateProjectLibrary = async (handle: ProjectLibraryHandle): Promise<void> => {
   await closeActiveProjectLibrary();
   activeProjectLibraryHandle = handle;
+  void feishuLocalAgent?.restoreForLibrary().catch(() => undefined);
 };
 
 const createSystemCredentialStore = async (): Promise<SystemCredentialStore> => {
@@ -255,7 +263,7 @@ const createWindow = (): { window: BrowserWindow; trustedUrl: string } => {
     if (activeWindow !== window) return;
     activeWindow = null;
     activeTrustedUrl = null;
-    void closeActiveProjectLibrary().catch(() => undefined);
+    if (!feishuLocalAgent?.connection.keepAlive()) void closeActiveProjectLibrary().catch(() => undefined);
     portfolioSourceInspector.discardAll();
   });
   return { window, trustedUrl };
@@ -296,15 +304,32 @@ const getDesignAgentService = async (workspace: ProjectLibraryHandle): Promise<D
   agentExportService = exports;
   const pending = getAgentTaskService().then((taskService) => createDesignAgentService({
     workspace, taskService, loadSettings: settings.load, onDiagnostic: logAgentDiagnostic, withDiagnosticContext: withTraceContext,
-    onChanged: (run) => { if (workspace === activeProjectLibraryHandle) publishAgentRunChanged(activeWindow, activeTrustedUrl, workspace.library.libraryId, run); },
+    onChanged: (run) => {
+      if (workspace === activeProjectLibraryHandle) {
+        publishAgentRunChanged(activeWindow, activeTrustedUrl, workspace.library.libraryId, run);
+        void feishuLocalAgent?.onRunChanged(run).catch(() => undefined);
+      }
+    },
     getCredential: async (account) => credentialStore.getCredential?.(account) ?? null,
+    nativeSearch: async ({ connectionId, query, signal }) => {
+      const config = (await loadProviderConfigs(providerConfigPath()))[connectionId];
+      const apiKey = await credentialStore.getCredential?.(providerCredentialAccount(connectionId, 'conversation')) ?? '';
+      if (!config?.conversation?.models.conversation) throw new Error('PROVIDER_SEARCH_CONFIG_REQUIRED');
+      if (config.nativeSearch?.status !== 'supported' || config.nativeSearch.model !== config.conversation.models.conversation) throw new Error('PROVIDER_SEARCH_UNVERIFIED');
+      const result = await searchProviderWeb({ connectionId, baseUrl: config.conversation.baseUrl, apiKey, model: config.conversation.models.conversation, query, signal, onProviderRequest: logProviderRequest, getDiagnosticContext: currentTraceContext });
+      return result.status === 'supported' ? result.sources : [];
+    },
     recognize: recognizeAgentText,
-    resolveAdapter: async () => createProviderAdapterResolver({
-      connectionId: 'openai-compatible', config: (await loadProviderConfigs(providerConfigPath()))['openai-compatible'],
-      environment: { baseUrl: process.env.DESIGNHUB_PROVIDER_BASE_URL, apiKey: process.env.DESIGNHUB_PROVIDER_API_KEY },
-      getCredential: async (account) => credentialStore.getCredential?.(account) ?? null,
-      onImageResponse: logImageResponse, onProviderRequest: logProviderRequest,
-    })(),
+    resolveAdapter: async () => {
+      const [agentSettings, configs] = await Promise.all([settings.load(), loadProviderConfigs(providerConfigPath())]);
+      const connectionId = providerConnectionIds.includes(agentSettings.providerId) ? agentSettings.providerId : 'openai-compatible';
+      return createProviderAdapterResolver({
+        connectionId, config: configs[connectionId],
+        environment: { baseUrl: process.env.DESIGNHUB_PROVIDER_BASE_URL, apiKey: process.env.DESIGNHUB_PROVIDER_API_KEY },
+        getCredential: async (account) => credentialStore.getCredential?.(account) ?? null,
+        onImageResponse: logImageResponse, onProviderRequest: logProviderRequest,
+      })();
+    },
     exportImage: ({ run, step, assetId, format, signal }) => exports.export({ projectId: run.projectId, runId: run.id, stepId: step.id, assetId, format, signal }),
   })).then((agent) => { createdDesignAgents.add(agent); return agent; }).catch((error: unknown) => {
     if (designAgentPromise === pending) designAgentPromise = null;
@@ -315,7 +340,7 @@ const getDesignAgentService = async (workspace: ProjectLibraryHandle): Promise<D
 };
 
 if (!ownsSingleInstanceLock && !squirrelStartup) app.quit();
-else app.on('second-instance', () => { focusExistingWindow(activeWindow); });
+else app.on('second-instance', () => { if (!activeWindow) createWindow(); focusExistingWindow(activeWindow); });
 
 if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
   credentialStore = await createSystemCredentialStore();
@@ -364,6 +389,22 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
   });
   app.once('will-quit', updates.dispose);
   const agentSettings = createAgentSettingsStore(app.getPath('userData'));
+  feishuLocalAgent = createFeishuLocalAgent({
+    directory: app.getPath('userData'), credentials: credentialStore, getLibrary: () => activeProjectLibraryHandle,
+    getRuntime: async (workspace) => {
+      if (workspace !== activeProjectLibraryHandle || !(await agentSettings.load()).enabled) throw new Error('FEISHU_AGENT_UNAVAILABLE');
+      const service = await getDesignAgentService(workspace);
+      if (workspace !== activeProjectLibraryHandle) throw new Error('FEISHU_LIBRARY_CHANGED');
+      return service.runtime;
+    },
+    openExternal: (url) => shell.openExternal(url),
+    onChanged: (status) => {
+      if (activeWindow && !activeWindow.isDestroyed() && activeTrustedUrl && activeWindow.webContents.mainFrame.url === activeTrustedUrl) activeWindow.webContents.send(feishuChannels.changed, status);
+    },
+    runGuarded: (operation) => updateWorkGate.run('feishu:message', () => healthMaintenance.run('feishu:message', operation)),
+  });
+  registerFeishuHandlers({ ipc: guardedIpc, getWindow: () => activeWindow, getTrustedUrl: () => activeTrustedUrl, connection: feishuLocalAgent.connection });
+  void feishuLocalAgent.connection.restore().catch(() => undefined);
   const exportDirectory = createExportDirectoryStore(app.getPath('userData'));
   const chooseExportDirectory = async () => {
     const window = activeWindow;
@@ -524,6 +565,21 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
       const saved = await saveProviderConfigs(providerConfigPath(), { ...current, [saveInput.connectionId]: saveInput.config });
       return saved;
     },
+    discoverProviderModels: async (connectionId, draft) => {
+      const config = (await loadProviderConfigs(providerConfigPath()))[connectionId];
+      const profile = draft?.profile ?? 'conversation';
+      const apiKey = draft?.apiKey?.trim() || await credentialStore.getCredential?.(providerCredentialAccount(connectionId, profile)) || '';
+      const baseUrl = draft?.baseUrl ?? config?.[profile].baseUrl;
+      if (!baseUrl) throw new Error('PROVIDER_NOT_CONFIGURED');
+      return discoverProviderModels({ connectionId, baseUrl, apiKey });
+    },
+    probeProviderSearch: (connectionId) => withTraceContext({ purpose: 'connection-test', traceId: `search-test-${randomUUID()}` }, async () => {
+      const config = (await loadProviderConfigs(providerConfigPath()))[connectionId];
+      const apiKey = await credentialStore.getCredential?.(providerCredentialAccount(connectionId, 'conversation')) ?? '';
+      if (!config?.conversation) throw new Error('PROVIDER_NOT_CONFIGURED');
+      const result = await probeProviderNativeSearch({ connectionId, baseUrl: config.conversation.baseUrl, apiKey, model: config.conversation.models.conversation ?? '', onProviderRequest: logProviderRequest, getDiagnosticContext: currentTraceContext });
+      return { status: result.status, sourceCount: result.sources.length, ...(result.reason ? { reason: result.reason } : {}) };
+    }),
     loadProviderStatuses: () => loadProviderConnectionStatuses(join(app.getPath('userData'), 'provider-status.json')),
     saveProviderStatuses: (statuses) => saveProviderConnectionStatuses(join(app.getPath('userData'), 'provider-status.json'), statuses),
   });
@@ -840,6 +896,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
 });
 
 if (ownsSingleInstanceLock) app.on('window-all-closed', () => {
+  if (feishuLocalAgent?.connection.keepAlive()) return;
   void closeActiveProjectLibrary().catch(() => undefined);
   if (process.platform !== 'darwin') app.quit();
 });
@@ -848,7 +905,9 @@ let quitDrained = false;
 if (ownsSingleInstanceLock) app.on('before-quit', (event) => {
   if (quitDrained) return;
   event.preventDefault();
-  void closeActiveProjectLibrary().finally(() => { quitDrained = true; app.quit(); }).catch(() => undefined);
+  void (async () => {
+    try { await feishuLocalAgent?.shutdown(); } finally { await closeActiveProjectLibrary(); }
+  })().finally(() => { quitDrained = true; app.quit(); }).catch(() => undefined);
 });
 
 if (ownsSingleInstanceLock) app.on('activate', () => {

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from 'playwright/test';
-import { gotoTestWorkspace, navigateFromUserMenu } from './test-workspace';
+import { gotoTestWorkspace, navigateToWorkspacePage } from './test-workspace';
 
 test.use({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/144.0.0.0 Safari/537.36' });
 
@@ -99,7 +99,7 @@ for (const preference of ['system', 'light', 'dark'] as const) {
 
 test('settings headings and icons render locally in both themes', async ({ page }) => {
   await gotoTestWorkspace(page);
-  await navigateFromUserMenu(page, '设置');
+  await navigateToWorkspacePage(page, '设置');
   for (const theme of ['light', 'dark']) {
     await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
     const material = await page.locator('.studio-sidebar').evaluate((element) => {

@@ -10,10 +10,12 @@ const interruptionCopy: Record<string, [zh: string, en: string]> = {
   PROVIDER_STAGE_TIMEOUT: ['模型响应超时，本轮处理已暂停。请稍后发送“继续”重试。', 'The model response timed out and this request is paused. Send “continue” to retry later.'],
   PROVIDER_RESPONSE_INVALID: ['模型服务已返回响应，但内容无法解析。本轮已暂停；请检查模型或 API 兼容设置，调整后再继续。', 'The model returned a response that could not be parsed. This request is paused; check model or API compatibility settings before continuing.'],
   PROVIDER_HTTP_ERROR: ['模型请求失败或连接超时。本轮已暂停；请检查网络、API 地址和服务状态，确认恢复后再继续。', 'The model request failed or timed out connecting. This request is paused; check the network, API address, and service status before continuing.'],
+  GENERATED_IMAGE_DOWNLOAD_TIMEOUT: ['图片已生成，但下载结果超时。本轮已暂停；发送“继续”会重试取回已生成图片，不会重新生图。', 'The image was generated, but downloading it timed out. This request is paused; send “continue” to retry fetching the existing image without generating it again.'],
   AGENT_PLAN_INVALID: ['模型返回的执行方案无法使用，本轮处理已暂停。发送“继续”可重新规划。', 'The model returned an unusable plan and this request is paused. Send “continue” to plan again.'],
   PROVIDER_TOOL_RESPONSE_INVALID: ['模型返回的执行方案无法使用，本轮处理已暂停。发送“继续”可重新规划。', 'The model returned an unusable plan and this request is paused. Send “continue” to plan again.'],
   AGENT_TOOL_PARAMS_INVALID: ['模型提供的操作参数无法使用，本轮处理已暂停。发送“继续”可重新规划。', 'The model supplied unusable operation parameters and this request is paused. Send “continue” to plan again.'],
   AGENT_REPEATED_TOOL_FAILURE: ['同一操作连续失败，已暂停自动重试以避免重复执行。请补充或调整要求后继续。', 'The same operation failed repeatedly. Automatic retries are paused to prevent a loop. Clarify or change the request before continuing.'],
+  AGENT_CORRECTION_NO_PROGRESS: ['无法确认这次修正改善了原问题，已暂停重复编辑。请提供参考图，或明确指出需要修改的部位和目标效果。', 'The correction did not show verified improvement, so further edits are paused. Provide a reference image or specify the area and desired change.'],
   AGENT_TOOL_UNAVAILABLE: ['本轮需要的工具当前不可用，处理已暂停。你可以调整要求后继续。', 'A tool needed for this request is unavailable and processing is paused. Change your requirements to proceed.'],
   AGENT_APPROVAL_REJECTED: ['你已拒绝本次确认，后续处理已暂停。可以发送新的要求或调整处理方式。', 'You declined the confirmation, so further processing is paused. Send a new request or change the approach.'],
   AGENT_BUDGET_POLICY_UPDATED: ['执行额度规则已更新，旧任务已暂停。发送“继续”可按当前规则接着处理。', 'Execution limits have changed and the previous request is paused. Send “continue” to proceed under the current rules.'],
@@ -32,7 +34,7 @@ export const agentRunInterruptionCopy = (locale: Locale, run: AgentRun): string 
 };
 
 const operationLabels: Record<AgentTool, [zh: string, en: string]> = {
-  'read-project': ['读取项目', 'Read project'],
+  'read-project': ['读取项目上下文', 'Read project context'],
   'generate-image': ['生成图片', 'Generate image'],
   'edit-image': ['编辑图片', 'Edit image'],
   'remove-background': ['移除背景', 'Remove background'],
@@ -61,7 +63,7 @@ const checkCopy = new Map<string, [zh: string, en: string]>([
   ['Image saved for inspection', ['图片已保存，等待检查', 'Image saved for inspection']],
   ['Intermediate image saved and used in the workflow', ['中间图片已用于后续步骤', 'Intermediate image used in a later step']],
   ['Image requirement resolved by a later inspection', ['后续检查已通过', 'Resolved by later inspection']],
-  ['Current project context loaded', ['已读取项目信息', 'Project context loaded']],
+  ['Current project context loaded', ['已读取项目上下文', 'Project context loaded']],
   ['Checked image exported', ['已导出通过检查的图片', 'Checked image exported']],
   ['Memory recorded with source provenance', ['已保存项目记忆和出处', 'Project memory and its source saved']],
   ['Response provided', ['已回复', 'Response provided']],

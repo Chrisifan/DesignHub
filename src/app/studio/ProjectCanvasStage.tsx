@@ -17,14 +17,24 @@ export type DesignDimensions = Pick<ProjectDesign, 'id' | 'width' | 'height'> & 
 };
 
 const orderAnchoredDesigns = (designs: readonly DesignDimensions[]): DesignDimensions[] => {
+  const ids = new Set(designs.map((design) => design.id));
   const anchored = new Map<string, DesignDimensions[]>();
   designs.forEach((design) => {
     if (!design.anchorId) return;
     anchored.set(design.anchorId, [...(anchored.get(design.anchorId) ?? []), design]);
   });
-  return designs.flatMap((design) => design.anchorId && designs.some((candidate) => candidate.id === design.anchorId)
-    ? []
-    : [design, ...(anchored.get(design.id) ?? [])]);
+  const ordered: DesignDimensions[] = [];
+  const visited = new Set<string>();
+  const append = (design: DesignDimensions): void => {
+    if (visited.has(design.id)) return;
+    visited.add(design.id);
+    ordered.push(design);
+    anchored.get(design.id)?.forEach(append);
+  };
+  designs.forEach((design) => { if (!design.anchorId || !ids.has(design.anchorId)) append(design); });
+  // Saved anchor cycles must not hide images or recurse forever.
+  designs.forEach(append);
+  return ordered;
 };
 
 const pendingStatusLabel = (design: DesignDimensions): string => {

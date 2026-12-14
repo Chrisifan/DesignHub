@@ -62,7 +62,7 @@ it('renders an open select menu outside the modal scroll surface', () => {
   const portalMenu = menu as HTMLElement;
   expect(portalMenu).toHaveClass('ui-select__menu--portal');
   expect(portalMenu).toHaveAttribute('popover', 'manual');
-  expect(portalMenu.parentElement).toBe(document.body);
+  expect(portalMenu.parentElement).toBe(screen.getByRole('dialog'));
   expect(portalMenu.closest('.dialog-content')).not.toBeInTheDocument();
 });
 

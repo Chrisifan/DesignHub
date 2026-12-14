@@ -12,15 +12,17 @@ test('saves the export folder in Settings and retains it when reopening the page
   const settings = async () => {
     await page.getByRole('button', { name: '打开用户菜单' }).click();
     await page.getByRole('menuitem', { name: '设置', exact: true }).click();
+    await page.getByRole('dialog', { name: '设置', exact: true }).getByRole('button', { name: '常规', exact: true }).click();
   };
   await settings();
-  const section = page.getByRole('region', { name: '文件导出', exact: true });
+  const dialog = page.getByRole('dialog', { name: '设置', exact: true });
+  const section = dialog.getByRole('region', { name: '文件导出', exact: true });
   await expect(section.getByText('尚未设置导出目录')).toBeVisible();
   await section.getByRole('button', { name: '选择导出目录' }).click();
   await expect(section.getByText('/Users/designer/设计导出')).toBeVisible();
   await expect(section.getByRole('status')).toHaveText('已保存');
   await page.screenshot({ path: '/tmp/designhub-export-settings-light.png', animations: 'disabled' });
-  await page.getByRole('button', { name: '返回首页', exact: true }).click();
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
   await settings();
   await expect(section.getByText('/Users/designer/设计导出')).toBeVisible();
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });

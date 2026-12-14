@@ -19,13 +19,20 @@ export type ProviderToolCapability = {
   parameterRanges?: Record<string, { min?: number; max?: number }>;
 };
 
-export const providerConnectionIds = ['openai-compatible'] as const;
+/** Provider IDs double as stable keyring scopes; keep the legacy ID as the default for old setups. */
+export const providerConnectionIds = ['openai-compatible', 'openai', 'anthropic', 'gemini'] as const;
+export const nativeProviderTypes = ['openai', 'anthropic', 'gemini', 'openai-compatible'] as const;
 export const imageTransports = ['images', 'responses'] as const;
 export const providerProfiles = ['conversation', 'image'] as const;
 
 export type ProviderCapability = (typeof providerCapabilities)[number];
 export type ProviderModelConfig = Partial<Record<ProviderCapability, string>>;
 export type ProviderConnectionId = (typeof providerConnectionIds)[number];
+export type NativeProviderType = (typeof nativeProviderTypes)[number];
+export const providerSearchReasons = ['no-search-call', 'no-sources', 'invalid-json', 'unexpected-response'] as const;
+export type ProviderSearchReason = (typeof providerSearchReasons)[number];
+export type ProviderSearchCapability = { status: 'supported' | 'unsupported' | 'unverified'; sourceCount: number; reason?: ProviderSearchReason };
+export type ProviderSearchVerification = { model: string; status: ProviderSearchCapability['status']; testedAt: string; reason?: ProviderSearchReason };
 export type ImageTransport = (typeof imageTransports)[number];
 export type ProviderProfile = (typeof providerProfiles)[number];
 export type ProviderConversationCapability = 'conversation' | 'vision-analysis';
@@ -35,15 +42,21 @@ export type ProviderImageModels = Partial<Record<ProviderImageCapability, string
 export type ProviderConversationConfig = {
   baseUrl: string;
   models: ProviderConversationModels;
+  /** Model IDs discovered or manually added for this provider; models.conversation remains the selected default. */
+  availableModels?: readonly string[];
 };
 export type ProviderImageConfig = {
   baseUrl: string;
   imageTransport: ImageTransport;
   models: ProviderImageModels;
+  availableModels?: readonly string[];
 };
+export type ProviderDiscoveryDraft = { baseUrl: string; apiKey?: string; profile?: ProviderProfile };
 export type ProviderConfig = {
+  displayName?: string;
   conversation: ProviderConversationConfig;
   image: ProviderImageConfig;
+  nativeSearch?: ProviderSearchVerification;
   toolCapabilities?: readonly ProviderToolCapability[];
 };
 export type ProviderConfigMap = Partial<Record<ProviderConnectionId, ProviderConfig>>;
@@ -185,34 +198,51 @@ const normalizeModels = <T extends string>(value: unknown, allowed: readonly T[]
 };
 
 const normalizeConversationConfig = (value: unknown): ProviderConversationConfig | null => {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['baseUrl', 'models'])) return null;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['baseUrl', 'models', 'availableModels'])) return null;
   const baseUrl = normalizeBaseUrl(value.baseUrl, true);
   const models = normalizeModels(value.models, conversationCapabilities);
-  return baseUrl !== null && models ? { baseUrl, models } : null;
+  const rawAvailableModels = value.availableModels;
+  if (rawAvailableModels !== undefined && (!Array.isArray(rawAvailableModels) || rawAvailableModels.length > 200 || rawAvailableModels.some((model) => typeof model !== 'string' || !model.trim() || model.trim().length > 128 || /[\u0000-\u001F]/u.test(model)))) return null;
+  const availableModels = rawAvailableModels === undefined ? undefined : [...new Set(rawAvailableModels.map((model) => (model as string).trim()))];
+  return baseUrl !== null && models ? { baseUrl, models, ...(availableModels?.length ? { availableModels } : {}) } : null;
 };
 
 const normalizeImageConfig = (value: unknown): ProviderImageConfig | null => {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['baseUrl', 'imageTransport', 'models'])) return null;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['baseUrl', 'imageTransport', 'models', 'availableModels'])) return null;
   const baseUrl = normalizeBaseUrl(value.baseUrl, true);
   const imageTransport = value.imageTransport === undefined ? 'images' : isImageTransport(value.imageTransport) ? value.imageTransport : null;
   const models = normalizeModels(value.models, imageCapabilities);
-  return baseUrl !== null && imageTransport && models ? { baseUrl, imageTransport, models } : null;
+  const catalog = normalizeConversationConfig({ baseUrl: value.baseUrl, models: {}, ...(value.availableModels !== undefined ? { availableModels: value.availableModels } : {}) });
+  return baseUrl !== null && imageTransport && models && catalog ? { baseUrl, imageTransport, models, ...(catalog.availableModels ? { availableModels: catalog.availableModels } : {}) } : null;
 };
 
 const normalizeCanonicalProviderConfig = (value: Record<string, unknown>): ProviderConfig | null => {
-  if (!hasOnlyKeys(value, ['conversation', 'image', 'toolCapabilities'])) return null;
+  if (!hasOnlyKeys(value, ['conversation', 'image', 'toolCapabilities', 'nativeSearch', 'displayName'])) return null;
   const conversation = normalizeConversationConfig(value.conversation);
   const image = normalizeImageConfig(value.image);
   const toolCapabilities = normalizeProviderToolCapabilities(value.toolCapabilities);
+  if (value.displayName !== undefined && (typeof value.displayName !== 'string' || !value.displayName.trim() || value.displayName.length > 100 || /[\u0000-\u001F]/u.test(value.displayName))) return null;
+  const nativeSearchValue = value.nativeSearch;
+  let nativeSearch: ProviderSearchVerification | undefined;
+  if (nativeSearchValue !== undefined) {
+    if (!isRecord(nativeSearchValue) || !hasOnlyKeys(nativeSearchValue, ['model', 'status', 'testedAt', 'reason'])
+      || typeof nativeSearchValue.model !== 'string' || !nativeSearchValue.model.trim() || nativeSearchValue.model.length > 128
+      || !['supported', 'unsupported', 'unverified'].includes(String(nativeSearchValue.status))
+      || typeof nativeSearchValue.testedAt !== 'string' || !Number.isFinite(Date.parse(nativeSearchValue.testedAt))
+      || nativeSearchValue.reason !== undefined && (nativeSearchValue.status !== 'unverified' || !providerSearchReasons.includes(nativeSearchValue.reason as ProviderSearchReason))) return null;
+    nativeSearch = { model: nativeSearchValue.model.trim(), status: nativeSearchValue.status as ProviderSearchCapability['status'], testedAt: nativeSearchValue.testedAt, ...(nativeSearchValue.reason === undefined ? {} : { reason: nativeSearchValue.reason as ProviderSearchReason }) };
+  }
   return conversation && image && toolCapabilities !== null ? {
     conversation,
     image,
+    ...(typeof value.displayName === 'string' ? { displayName: value.displayName.trim() } : {}),
+    ...(nativeSearch ? { nativeSearch } : {}),
     ...(toolCapabilities === undefined ? {} : { toolCapabilities }),
   } : null;
 };
 
 const normalizeLegacyProviderConfig = (value: Record<string, unknown>): ProviderConfig | null => {
-  if (!hasOnlyKeys(value, ['baseUrl', 'imageTransport', 'models'])) return null;
+  if (!hasOnlyKeys(value, ['baseUrl', 'imageTransport', 'models', 'availableModels'])) return null;
   const baseUrl = normalizeBaseUrl(value.baseUrl);
   const imageTransport = value.imageTransport === undefined ? 'images' : isImageTransport(value.imageTransport) ? value.imageTransport : null;
   const models = normalizeModels(value.models, providerCapabilities);

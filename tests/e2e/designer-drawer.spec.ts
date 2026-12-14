@@ -5,7 +5,7 @@ import type { PersonaProfile } from '../../src/app/studio/personas';
 import type { DesignerLibraryState } from '../../src/features/designers/persistence';
 import type { TaskRecord } from '../../src/features/tasks/state';
 import type { DesktopApi, PortfolioSelectionInput } from '../../src/platform/contracts';
-import { gotoTestWorkspace, navigateFromUserMenu } from './test-workspace';
+import { gotoTestWorkspace, navigateToWorkspacePage } from './test-workspace';
 
 type DesignerSaveInput = Parameters<NonNullable<DesktopApi['saveDesignerState']>>;
 type DesignerWorkflowWindow = typeof window & {
@@ -37,7 +37,7 @@ test('designer inspector persists default, archive and restore through repositor
       return true;
     };
   });
-  await navigateFromUserMenu(page, '设计师');
+  await navigateToWorkspacePage(page, '设计师');
   const repository = page.getByLabel('设计师档案库');
   await repository.getByRole('button', { name: '清晰商业', exact: true }).click();
   const inspector = page.getByRole('dialog', { name: '设计师检查器', exact: true });
@@ -58,7 +58,7 @@ test('designer inspector persists default, archive and restore through repositor
   await expect.poll(() => page.evaluate(() => (window as DesignerWorkflowWindow).designerState.profiles.find((profile) => profile.id === 'e2e-commerce')?.status)).toBe('published');
   await inspector.getByRole('button', { name: '关闭', exact: true }).click();
   await page.getByRole('button', { name: '返回项目', exact: true }).click();
-  await navigateFromUserMenu(page, '设计师');
+  await navigateToWorkspacePage(page, '设计师');
   await page.getByRole('button', { name: '全部', exact: true }).click();
   await repository.getByRole('button', { name: '清晰商业', exact: true }).click();
   await expect(inspector.getByRole('button', { name: '设默认', exact: true })).toBeEnabled();
@@ -72,7 +72,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 720, height: 720 
     await page.route('designhub-artwork://**', (route) => route.fulfill({ contentType: 'image/png', body: avatarPng }));
     await page.addInitScript(() => localStorage.setItem('designhub.ui.theme', 'dark'));
     await gotoTestWorkspace(page);
-    await navigateFromUserMenu(page, '设计师');
+    await navigateToWorkspacePage(page, '设计师');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByLabel('设计师档案库')).toBeVisible();
     await page.getByRole('button', { name: '新建档案', exact: true }).click();

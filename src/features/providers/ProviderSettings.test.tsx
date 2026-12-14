@@ -21,9 +21,101 @@ it('omits redundant connection chrome when only one provider is available', () =
   );
 
   expect(screen.queryByRole('heading', { name: 'Connection setup' })).not.toBeInTheDocument();
-  expect(screen.queryByLabelText('Connection')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Provider type')).not.toBeInTheDocument();
   expect(screen.queryByText(/^Capabilities:/)).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Image generation and editing' })).toBeInTheDocument();
+});
+
+it('uses an OMG-style provider list before opening provider details', async () => {
+  render(<ProviderSettings
+    locale="en"
+    connections={[connection, { ...connection, id: 'anthropic', label: 'Anthropic', capabilities: ['conversation', 'vision-analysis'] }]}
+    onStoreCredential={vi.fn(async () => true)}
+    onDeleteCredential={vi.fn(async () => true)}
+    onDiscoverModels={vi.fn(async () => [])}
+  />);
+
+  expect(screen.getByRole('searchbox', { name: 'Search providers' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Add model provider' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /OpenAI compatible/ })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Anthropic/ })).toBeInTheDocument();
+  expect(screen.queryByLabelText('Conversation base URL')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: /Anthropic/ }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Back to providers' })).toBeInTheDocument());
+  expect(screen.getByRole('heading', { name: 'Anthropic' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Fetch available models' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Back to providers' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add model provider' }));
+  expect(screen.getByRole('tab', { name: 'Third-party provider' })).toBeInTheDocument();
+  expect(screen.getByRole('tab', { name: 'Custom model API' })).toBeInTheDocument();
+});
+
+it('offers a searchable model combobox and explicit add action in provider setup', async () => {
+  render(<ProviderSettings
+    locale="en"
+    connections={[{ ...connection, id: 'anthropic', label: 'Anthropic', capabilities: ['conversation', 'vision-analysis'] }]}
+    onStoreCredential={vi.fn(async () => true)}
+    onDeleteCredential={vi.fn(async () => true)}
+  />);
+
+  await waitFor(() => expect(screen.getByRole('combobox', { name: 'Enter a model ID' })).toBeInTheDocument());
+  expect(screen.getByRole('button', { name: 'Add model' })).toBeInTheDocument();
+});
+
+it('adds discovered models to the configured list and persists a chosen default', async () => {
+  const save = vi.fn(async () => true);
+  render(<ProviderSettings
+    locale="en"
+    connections={[{ ...connection, id: 'anthropic', label: 'Anthropic', capabilities: ['conversation', 'vision-analysis'] }]}
+    onStoreCredential={vi.fn(async () => true)}
+    onDeleteCredential={vi.fn(async () => true)}
+    onCheckCredential={vi.fn(async () => true)}
+    onDiscoverModels={vi.fn(async () => ['claude-sonnet', 'claude-haiku'])}
+    onSaveProviderConfig={save}
+  />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Fetch available models' }));
+  fireEvent.change(screen.getByRole('combobox', { name: 'Enter a model ID' }), { target: { value: 'claude-sonnet' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
+  expect(screen.getByText('claude-sonnet')).toBeInTheDocument();
+  fireEvent.change(screen.getByRole('combobox', { name: 'Enter a model ID' }), { target: { value: 'claude-haiku' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
+  fireEvent.click(screen.getByRole('radio', { name: /claude-haiku/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save config' }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith('anthropic', expect.objectContaining({
+    conversation: expect.objectContaining({ models: expect.objectContaining({ conversation: 'claude-haiku' }), availableModels: ['claude-sonnet', 'claude-haiku'] }),
+  })));
+});
+
+it('keeps a manually selected provider instead of snapping back to the default', async () => {
+  render(<ProviderSettings locale="en" connections={[connection, { ...connection, id: 'anthropic', label: 'Anthropic', capabilities: ['conversation', 'vision-analysis'] }]} defaultProviderId="openai-compatible" onStoreCredential={vi.fn(async () => true)} onDeleteCredential={vi.fn(async () => true)} />);
+  fireEvent.click(screen.getByRole('button', { name: /Anthropic/ }));
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'Anthropic' })).toBeInTheDocument());
+  expect(screen.getByRole('textbox', { name: 'Conversation base URL' })).toHaveValue('https://api.anthropic.com/v1');
+});
+
+it('discovers models manually and shows native-search verification separately', async () => {
+  const discover = vi.fn(async () => ['claude-sonnet']);
+  const search = vi.fn(async () => ({ status: 'supported' as const, sourceCount: 2 }));
+  render(<ProviderSettings
+    locale="en"
+    connections={[{ ...connection, id: 'anthropic', label: 'Anthropic', capabilities: ['conversation', 'vision-analysis'] }]}
+    onStoreCredential={vi.fn(async () => true)}
+    onDeleteCredential={vi.fn(async () => true)}
+    onCheckCredential={vi.fn(async () => true)}
+    onSaveProviderConfig={vi.fn(async () => true)}
+    onDiscoverModels={discover}
+    onTestNativeSearch={search}
+  />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Fetch available models' }));
+  await waitFor(() => expect(discover).toHaveBeenCalledWith('anthropic'));
+  fireEvent.change(screen.getByRole('combobox', { name: 'Enter a model ID' }), { target: { value: 'claude-sonnet' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
+  fireEvent.click(screen.getByRole('radio', { name: /claude-sonnet/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Test web search' }));
+  await waitFor(() => expect(search).toHaveBeenCalledWith('anthropic'));
+  expect(await screen.findByText('Verified')).toBeInTheDocument();
+  expect(screen.getByText(/Search verified.*2 sources/u)).toBeInTheDocument();
 });
 
 it('clears the conversation secret after a successful save and exposes both profiles', async () => {
@@ -169,12 +261,14 @@ it('saves nested profile configuration without mixing the two model groups', asy
 
   expect(screen.getByLabelText('Conversation base URL')).toHaveValue('https://text.example/v1');
   expect(screen.getByLabelText('Image base URL')).toHaveValue('https://image.example/v1');
-  fireEvent.change(screen.getByLabelText('Conversation model'), { target: { value: 'chat-new' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Enter a model ID' }), { target: { value: 'chat-new' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
+  fireEvent.click(screen.getByRole('radio', { name: /chat-new/ }));
   fireEvent.change(screen.getByLabelText('Image generation model'), { target: { value: 'image-new' } });
   fireEvent.click(screen.getAllByRole('button', { name: 'Save config' })[0]!);
 
   await waitFor(() => expect(saveConfig).toHaveBeenCalledWith('openai-compatible', {
-    conversation: { baseUrl: 'https://text.example/v1', models: { conversation: 'chat-new' } },
+    conversation: { baseUrl: 'https://text.example/v1', models: { conversation: 'chat-new' }, availableModels: ['chat-new'] },
     image: { baseUrl: 'https://image.example/v1', imageTransport: 'images', models: { 'image-generation': 'image-new' } },
   }));
 });
@@ -265,12 +359,14 @@ it('saves the current form before testing the conversation connection', async ()
   );
 
   fireEvent.change(screen.getByLabelText('Conversation base URL'), { target: { value: 'https://new.example/v1' } });
-  fireEvent.change(screen.getByLabelText('Conversation model'), { target: { value: 'new-model' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Enter a model ID' }), { target: { value: 'new-model' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
+  fireEvent.click(screen.getByRole('radio', { name: /new-model/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
 
   await waitFor(() => expect(testConversation).toHaveBeenCalledWith('openai-compatible', { model: 'new-model' }));
   expect(saveConfig).toHaveBeenCalledWith('openai-compatible', expect.objectContaining({
-    conversation: { baseUrl: 'https://new.example/v1', models: { conversation: 'new-model' } },
+    conversation: { baseUrl: 'https://new.example/v1', models: { conversation: 'new-model' }, availableModels: ['new-model'] },
   }));
   expect(saveConfig.mock.invocationCallOrder[0]).toBeLessThan(testConversation.mock.invocationCallOrder[0]!);
 });

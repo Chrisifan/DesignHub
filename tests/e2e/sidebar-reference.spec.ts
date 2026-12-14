@@ -118,7 +118,7 @@ test('long quick access lists scroll without pushing the account out of the side
   await expect(account).toBeInViewport();
   await account.click();
   await page.getByRole('menuitem', { name: '设置', exact: true }).click();
-  await expect(page.locator('.toolbar-page-title')).toHaveText('设置');
+  await expect(page.getByRole('dialog', { name: '设置', exact: true })).toBeVisible();
   await expect(page.getByRole('radio', { name: '跟随系统', exact: true })).toBeVisible();
 });
 
@@ -172,8 +172,10 @@ test('history restores the project context of an earlier asset-library visit', a
   });
   const sidebar = page.getByRole('navigation', { name: '项目导航' });
   const visitLibrary = async () => {
-    await sidebar.getByRole('button', { name: '打开用户菜单', exact: true }).click();
-    await page.getByRole('menuitem', { name: '素材库', exact: true }).click();
+    if (await sidebar.getAttribute('data-collapsed') === 'true') {
+      await sidebar.getByRole('button', { name: '展开侧栏', exact: true }).click();
+    }
+    await sidebar.getByRole('button', { name: '素材库', exact: true }).click();
   };
   await sidebar.getByRole('button', { name: '打开项目 春间市集', exact: true }).click();
   await visitLibrary();

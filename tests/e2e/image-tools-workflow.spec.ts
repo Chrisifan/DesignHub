@@ -2,7 +2,7 @@ import { expect, test } from 'playwright/test';
 
 import type { ImageToolJobSnapshot } from '../../src/platform/contracts';
 import { createImageToolJobFixture } from '../fixtures/image-tool-job';
-import { gotoTestWorkspace, navigateFromUserMenu } from './test-workspace';
+import { gotoTestWorkspace, navigateToWorkspacePage } from './test-workspace';
 import { imageToolPaths, installImageToolBridge, publishImageToolSnapshot, readImageToolCalls } from './image-tools-workspace';
 
 const libraryId = 'library-e2e';
@@ -25,10 +25,10 @@ for (const [tool, title, provider] of [
   ['resize', '尺寸转换', false],
   ['format-convert', '格式转换', false],
 ] as const) {
-  test(`user menu opens the production ${tool} batch page`, async ({ page }) => {
+  test(`sidebar opens the production ${tool} batch page`, async ({ page }) => {
     await gotoTestWorkspace(page);
     await installImageToolBridge(page, createSnapshot());
-    await navigateFromUserMenu(page, title);
+    await navigateToWorkspacePage(page, title);
     const active = page.locator('.destination--active');
     await expect(active.getByRole('heading', { name: title, exact: true })).toBeVisible();
     await expect(active.getByRole('combobox', { name: '批量工具', exact: true })).toHaveValue(tool);
@@ -47,7 +47,7 @@ test('local resize scans, creates, refreshes and opens/reveals/imports persisted
   await gotoTestWorkspace(page);
   const snapshot = createSnapshot();
   await installImageToolBridge(page, snapshot);
-  await navigateFromUserMenu(page, '尺寸转换');
+  await navigateToWorkspacePage(page, '尺寸转换');
   const active = page.locator('.destination--active');
   await active.getByRole('button', { name: '新建作业 / 选择文件', exact: true }).click();
   const composer = page.getByRole('dialog', { name: '新建作业 · 尺寸转换', exact: true });
@@ -135,7 +135,7 @@ test('lifecycle controls refresh paused/resumed/cancelled jobs and retry failed 
   }));
   recovery.job.itemIds = recovery.items.map((item) => item.id);
   await installImageToolBridge(page, snapshot, [snapshot, recovery]);
-  await navigateFromUserMenu(page, '尺寸转换');
+  await navigateToWorkspacePage(page, '尺寸转换');
   const active = page.locator('.destination--active');
   await active.getByRole('button', { name: '暂停', exact: true }).click();
   await expect(active.getByRole('button', { name: '继续', exact: true })).toBeVisible();

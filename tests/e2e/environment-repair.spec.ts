@@ -40,7 +40,7 @@ test('environment repair previews changes, preserves manual issues and keeps act
   await expect(dialog.getByText('缺少模型密钥', { exact: true })).toBeVisible();
   const download = page.waitForEvent('download');
   await dialog.getByRole('button', { name: '导出检查报告' }).click();
-  expect((await download).suggestedFilename()).toBe('designhub-environment-health.json');
+  expect((await download).suggestedFilename()).toBe('formelier-environment-health.json');
   await dialog.getByRole('button', { name: '模型连接', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: '连接配置' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: '设置', exact: true })).toBeVisible();
 });

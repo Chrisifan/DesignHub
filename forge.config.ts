@@ -57,6 +57,9 @@ const isSharpRuntimeFile = (file: string): boolean => sharpRuntimePackages.some(
 
 const retainViteOutputAndNativeStorage = (file: string): boolean => Boolean(file)
   && file !== '/package.json'
+  && file !== '/THIRD_PARTY_NOTICES.md'
+  && file !== '/licenses'
+  && !file.startsWith('/licenses/')
   && !file.startsWith('/.vite')
   && file !== '/node_modules'
   && file !== '/node_modules/better-sqlite3'

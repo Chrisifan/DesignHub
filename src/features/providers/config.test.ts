@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 
-import { defaultProviderToolCapabilities, normalizeProviderConfig, normalizeProviderToolCapabilities, providerCredentialAccount, validateProviderToolCapability, type ProviderConfig } from './config';
+import { defaultProviderToolCapabilities, normalizeProviderConfig, normalizeProviderConfigs, normalizeProviderToolCapabilities, providerCredentialAccount, validateProviderToolCapability, type ProviderConfig } from './config';
 
 it('accepts canonical conversation and image profiles with independent model maps', () => {
   expect(normalizeProviderConfig({
@@ -24,6 +24,36 @@ it('accepts canonical conversation and image profiles with independent model map
       models: { 'image-generation': 'image-model', 'image-editing': 'edit-model' },
     },
   } satisfies ProviderConfig);
+});
+
+it('persists native-search verification only for the exact provider model tested', () => {
+  expect(normalizeProviderConfig({
+    conversation: { baseUrl: 'https://api.anthropic.com/v1', models: { conversation: 'claude-sonnet' } },
+    image: { baseUrl: '', imageTransport: 'images', models: {} },
+    nativeSearch: { model: 'claude-sonnet', status: 'supported', testedAt: '2026-12-11T00:00:00.000Z' },
+  })).toMatchObject({ nativeSearch: { model: 'claude-sonnet', status: 'supported', testedAt: '2026-12-11T00:00:00.000Z' } });
+  expect(normalizeProviderConfig({
+    conversation: { baseUrl: 'https://api.anthropic.com/v1', models: {} },
+    image: { baseUrl: '', imageTransport: 'images', models: {} },
+    nativeSearch: { model: 'claude-sonnet', status: 'maybe', testedAt: 'invalid' },
+  })).toBeNull();
+});
+
+it('preserves a bounded native-search diagnosis and rejects arbitrary response text', () => {
+  const config = { conversation: { baseUrl: 'https://api.openai.com/v1', models: { conversation: 'test-model' } }, image: { baseUrl: '', imageTransport: 'images', models: {} }, nativeSearch: { model: 'test-model', status: 'unverified', testedAt: '2026-12-14T00:00:00Z', reason: 'no-search-call' } };
+  expect(normalizeProviderConfig(config)).toMatchObject({ nativeSearch: { reason: 'no-search-call' } });
+  expect(normalizeProviderConfig({ ...config, nativeSearch: { ...config.nativeSearch, reason: 'raw provider response body' } })).toBeNull();
+});
+
+it('normalizes an optional model catalog while leaving legacy provider shapes unchanged', () => {
+  expect(normalizeProviderConfig({
+    conversation: { baseUrl: 'https://api.example.test/v1', models: { conversation: 'chat-default' }, availableModels: ['chat-default', 'chat-fast', 'chat-default'] },
+    image: { baseUrl: '', imageTransport: 'images', models: {} },
+  })?.conversation).toEqual({ baseUrl: 'https://api.example.test/v1', models: { conversation: 'chat-default' }, availableModels: ['chat-default', 'chat-fast'] });
+  expect(normalizeProviderConfig({
+    conversation: { baseUrl: 'https://legacy.example/v1', models: { conversation: 'legacy-chat' } },
+    image: { baseUrl: '', imageTransport: 'images', models: {} },
+  })?.conversation).toEqual({ baseUrl: 'https://legacy.example/v1', models: { conversation: 'legacy-chat' } });
 });
 
 it('migrates flat historical configuration into two profiles', () => {
@@ -52,6 +82,23 @@ it('migrates flat historical configuration into two profiles', () => {
 it('derives profile-specific credential accounts', () => {
   expect(providerCredentialAccount('openai-compatible', 'conversation')).toBe('openai-compatible:conversation');
   expect(providerCredentialAccount('openai-compatible', 'image')).toBe('openai-compatible:image');
+});
+
+it('accepts native OpenAI, Anthropic, and Gemini conversation providers while retaining the compatible legacy entry', () => {
+  expect(normalizeProviderConfigs({
+    'openai-compatible': {
+      conversation: { baseUrl: 'https://legacy.example/v1', models: { conversation: 'legacy-chat', 'vision-analysis': 'legacy-vision' } },
+      image: { baseUrl: 'https://images.example/v1', imageTransport: 'responses', models: { 'image-generation': 'legacy-image' } },
+    },
+    openai: { conversation: { baseUrl: 'https://api.openai.com/v1', models: { conversation: 'gpt-test' } }, image: { baseUrl: '', imageTransport: 'images', models: {} } },
+    anthropic: { conversation: { baseUrl: 'https://api.anthropic.com/v1', models: { conversation: 'claude-test' } }, image: { baseUrl: '', imageTransport: 'images', models: {} } },
+    gemini: { conversation: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', models: { conversation: 'gemini-test' } }, image: { baseUrl: '', imageTransport: 'images', models: {} } },
+  })).toEqual(expect.objectContaining({
+    'openai-compatible': expect.objectContaining({ conversation: expect.objectContaining({ models: { conversation: 'legacy-chat', 'vision-analysis': 'legacy-vision' } }), image: expect.objectContaining({ models: { 'image-generation': 'legacy-image' }, imageTransport: 'responses' }) }),
+    openai: expect.anything(),
+    anthropic: expect.anything(),
+    gemini: expect.anything(),
+  }));
 });
 
 it('allows an unconfigured canonical profile for independent saving', () => {

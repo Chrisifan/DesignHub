@@ -1,0 +1,345 @@
+/* Shared geometry for settings: one label column, one control column. */
+.settings-hub-body {
+  --settings-row-height: 64px;
+  --settings-control-height: 36px;
+  --settings-control-width: 200px;
+  --settings-label-width: 148px;
+  --settings-column-gap: 20px;
+}
+
+.settings-row,
+.settings-form-rows .ui-field {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: var(--settings-label-width, 148px) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--settings-column-gap, 20px);
+  min-width: 0;
+  height: var(--settings-row-height, 64px);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--loop-border-subtle);
+}
+
+.settings-row__label,
+.settings-form-rows .ui-field__label {
+  min-width: 0;
+  color: var(--loop-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.settings-row__control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+  width: 100%;
+  font-size: 13px;
+}
+
+.settings-row__control > .ui-select,
+.settings-row__control > input:not([type='checkbox']):not([type='radio']),
+.settings-row__control > .theme-grid {
+  width: min(100%, var(--settings-control-width, 200px));
+  min-width: 0;
+}
+
+.settings-row__value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--loop-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.settings-row__control p,
+.settings-row__control .export-settings-path {
+  margin: 0;
+}
+
+.settings-hub-body .settings-layout.settings-row-list {
+  display: block;
+  padding-top: 8px;
+}
+
+.settings-row-list > .settings-section.settings-row-section {
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.settings-row-list > .settings-row-section > .settings-row {
+  border-bottom: 1px solid var(--loop-border-subtle);
+}
+
+.settings-hub-body .settings-form-rows {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+}
+
+.settings-form-rows > .provider-model-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+
+.settings-hub-body .settings-form-rows .settings-group-title {
+  margin: 0;
+  padding: 12px 0 4px;
+  border: 0;
+  color: var(--loop-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.settings-form-rows .provider-profile-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding-top: 20px;
+}
+
+.settings-form-rows [role='status'],
+.settings-row-section > [role='status'],
+.settings-row-feedback,
+.settings-row-note {
+  margin: 0;
+  color: var(--loop-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.settings-row-section > [role='status']:not(:empty),
+.settings-row-section > [role='alert'],
+.settings-row-note,
+.settings-row-feedback:not(:empty) {
+  padding: 4px 0 8px calc(var(--settings-label-width, 148px) + var(--settings-column-gap, 20px));
+}
+
+.settings-row-section > [role='alert'],
+.settings-form-rows > [role='alert'] {
+  margin: 8px 0;
+  color: var(--error);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.settings-hub-body :is(.settings-row__control, .settings-form-rows) input:not([type='checkbox']):not([type='radio']),
+.settings-hub-body .settings-row .ui-select__trigger,
+.settings-hub-body .settings-form-rows .ui-select__trigger,
+.settings-hub-body .ui-button {
+  box-sizing: border-box;
+  height: var(--settings-control-height);
+  min-height: var(--settings-control-height);
+  padding: 0 12px;
+  border: 1px solid var(--loop-control-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--loop-text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.settings-hub-body .ui-button {
+  flex: none;
+  background: var(--loop-muted);
+  white-space: nowrap;
+}
+
+.settings-hub-body .ui-button--primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+}
+
+.settings-hub-body .ui-button:hover:not(:disabled) {
+  background: var(--loop-selected);
+  border-color: var(--loop-tertiary);
+}
+
+.settings-hub-body .ui-button--primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 86%, var(--loop-raised));
+  border-color: var(--primary);
+}
+
+.settings-form-rows .ui-select {
+  min-width: 0;
+  width: min(100%, var(--settings-control-width, 200px));
+  justify-self: end;
+}
+
+.settings-form-rows .ui-field input:not([type='checkbox']):not([type='radio']) {
+  width: min(100%, var(--settings-control-width, 200px));
+  min-width: 0;
+  justify-self: end;
+}
+
+.settings-hub-body .settings-form-rows .ui-field input[type='number'] {
+  width: min(100%, var(--settings-control-width, 200px));
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-hub-body .model-editor-fields,
+.settings-hub-body .model-connection-panel {
+  gap: 0;
+}
+
+.settings-hub-body :is(.model-editor-fields, .model-connection-panel) > label.model-field {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  align-items: center;
+  min-width: 0;
+  height: var(--settings-row-height);
+  gap: 12px;
+  border-bottom: 1px solid var(--loop-border-subtle);
+}
+
+.settings-hub-body .model-field input:not([type='radio']):not([type='checkbox']),
+.settings-hub-body .model-field .ui-select__trigger {
+  box-sizing: border-box;
+  width: min(100%, var(--settings-control-width, 200px));
+  justify-self: end;
+  min-height: var(--settings-control-height);
+  height: var(--settings-control-height);
+}
+
+.settings-hub-body :is(.model-editor-fields, .model-connection-panel) > label.model-field > .ui-select,
+.settings-hub-body .model-key-field {
+  position: relative;
+  width: min(100%, var(--settings-control-width, 200px));
+  justify-self: end;
+}
+
+.settings-hub-body .model-key-field input {
+  flex: none;
+  padding-right: 38px;
+}
+
+.settings-hub-body .model-key-field > .icon-button {
+  position: absolute;
+  right: 0;
+  width: var(--settings-control-height);
+  height: var(--settings-control-height);
+  min-height: var(--settings-control-height);
+}
+
+.app-update-settings__release-notes {
+  margin: 0;
+  padding: 8px 0;
+  color: var(--loop-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+.app-update-settings__release-notes summary { cursor: pointer; }
+
+.settings-hub-body .settings-row .theme-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+}
+
+.settings-hub-body .settings-row .theme-choice {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: var(--settings-control-height);
+  height: var(--settings-control-height);
+  padding: 0 6px;
+  border: 1px solid var(--loop-control-border);
+  border-radius: 0;
+  justify-content: center;
+  background: transparent;
+  color: var(--loop-secondary);
+  cursor: pointer;
+}
+
+.settings-hub-body .settings-row .theme-choice:first-child { border-radius: 6px 0 0 6px; }
+.settings-hub-body .settings-row .theme-choice:last-child { border-radius: 0 6px 6px 0; }
+.settings-hub-body .settings-row .theme-choice + .theme-choice { margin-left: -1px; }
+.settings-hub-body .settings-row .theme-choice > span { font-size: 12px; line-height: 15px; text-align: center; }
+.settings-hub-body .settings-row .theme-choice .ui-icon { display: none; }
+.settings-hub-body .settings-row .theme-choice:hover { background: var(--loop-hover); }
+.settings-hub-body .settings-row .theme-choice.is-selected { position: relative; border-color: var(--loop-tertiary); background: var(--loop-selected); color: var(--loop-text); }
+
+.settings-hub-body .settings-form-rows input.settings-switch {
+  position: relative;
+  justify-self: end;
+  appearance: none;
+  box-sizing: border-box;
+  flex: none;
+  width: 36px;
+  height: 22px;
+  min-width: 36px;
+  min-height: 22px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--loop-control-border);
+  border-radius: 11px;
+  background: var(--loop-selected);
+  cursor: pointer;
+}
+.settings-hub-body .settings-form-rows input.settings-switch::before { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--loop-raised); box-shadow: 0 1px 2px rgb(0 0 0 / 18%); transition: transform 120ms ease; }
+.settings-hub-body .settings-form-rows input.settings-switch:checked { background: var(--primary); border-color: var(--primary); }
+.settings-hub-body .settings-form-rows input.settings-switch:checked::before { transform: translateX(14px); background: var(--on-primary); }
+.settings-hub-body .settings-form-rows input.settings-switch:focus-visible { outline: 2px solid var(--loop-text); outline-offset: 3px; }
+.settings-hub-body .settings-form-rows input.settings-switch:disabled { opacity: .45; cursor: not-allowed; }
+
+.settings-row__control .app-update-settings__details { flex: 1; min-width: 0; gap: 1px; }
+.settings-row__control .app-update-settings__details strong { font-size: 13px; font-weight: 500; }
+.settings-row__control .app-update-settings__details [role='status'] { margin: 0; color: var(--loop-secondary); font-size: 12px; line-height: 17px; }
+.settings-row-section .app-update-settings__notes { margin: 8px 0; font-size: 12px; line-height: 18px; }
+.settings-row-section > progress { margin: 6px 0; }
+
+.settings-row__input-unit { position: relative; display: flex; width: min(100%, var(--settings-control-width, 200px)); align-items: center; }
+.settings-row__input-unit input { flex: 1; min-width: 0; width: 100%; }
+.settings-row__input-unit > span { position: absolute; right: 28px; color: var(--loop-secondary); font-size: 12px; pointer-events: none; }
+.settings-hub-body .settings-row__input-unit input { padding-right: 56px; }
+
+.settings-hub-body .feishu-connection__body > .ui-field {
+  display: grid;
+  grid-template-columns: var(--settings-label-width) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--settings-column-gap);
+  height: var(--settings-row-height);
+  margin: 0;
+}
+.settings-hub-body .feishu-connection__body > .ui-field output { text-align: right; }
+
+@media (max-width: 700px) {
+  .settings-hub-body { --settings-label-width: 118px; --settings-column-gap: 12px; }
+}
+
+@media (max-width: 480px) {
+  .settings-hub-body { --settings-label-width: 100px; --settings-column-gap: 12px; }
+  .settings-hub-body .settings-row,
+  .settings-hub-body .settings-form-rows .ui-field,
+  .settings-hub-body :is(.model-editor-fields, .model-connection-panel) > label.model-field,
+  .settings-hub-body .feishu-connection__body > .ui-field {
+    height: 84px;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    gap: 6px;
+  }
+  .settings-row-section > [role='status']:not(:empty),
+  .settings-row-section > [role='alert'],
+  .settings-row-note,
+  .settings-row-feedback:not(:empty) { padding-left: 0; }
+  .settings-hub-body .settings-row__control .ui-button { padding-inline: 9px; font-size: 12px; }
+  .settings-row__control .app-update-settings__details [role='status'] { font-size: 11px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-hub-body .settings-form-rows input.settings-switch::before { transition: none; }
+}

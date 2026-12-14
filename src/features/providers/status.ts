@@ -17,10 +17,10 @@ const profileConfig = (config: ProviderConfig | undefined, profile: ProviderProf
   return profile === 'conversation' ? config.conversation : config.image;
 };
 
-export const providerConfigFingerprint = (configs: ProviderConfigMap | ProviderConfig | undefined, profile: ProviderProfile): string => {
+export const providerConfigFingerprint = (configs: ProviderConfigMap | ProviderConfig | undefined, profile: ProviderProfile, connectionId: ProviderConnectionId = 'openai-compatible'): string => {
   const config = 'conversation' in (configs ?? {}) || 'image' in (configs ?? {})
     ? configs as ProviderConfig
-    : (configs as ProviderConfigMap | undefined)?.['openai-compatible'];
+    : (configs as ProviderConfigMap | undefined)?.[connectionId];
   return JSON.stringify(profileConfig(config, profile));
 };
 
@@ -31,7 +31,7 @@ export const getProviderProfileStatus = (
   configs: ProviderConfigMap | ProviderConfig | undefined,
 ): ProviderTestStatus => {
   const saved = statuses?.[connectionId]?.[profile];
-  return saved && saved.configFingerprint === providerConfigFingerprint(configs, profile) ? saved.status : 'unknown';
+  return saved && saved.configFingerprint === providerConfigFingerprint(configs, profile, connectionId) ? saved.status : 'unknown';
 };
 
 export const isProviderProfileStatusCacheValid = (
@@ -42,7 +42,7 @@ export const isProviderProfileStatusCacheValid = (
   now = Date.now(),
 ): boolean => {
   const saved = statuses?.[connectionId]?.[profile];
-  if (saved?.status !== 'connected' || saved.configFingerprint !== providerConfigFingerprint(configs, profile)) return false;
+  if (saved?.status !== 'connected' || saved.configFingerprint !== providerConfigFingerprint(configs, profile, connectionId)) return false;
   const testedAt = Date.parse(saved.testedAt);
   if (!Number.isFinite(testedAt)) return false;
   const age = now - testedAt;
@@ -60,6 +60,6 @@ export const mergeProviderConnectionStatus = (
   ...current,
   [connectionId]: {
     ...current[connectionId],
-    [profile]: { status, testedAt, configFingerprint: providerConfigFingerprint(configs, profile) },
+    [profile]: { status, testedAt, configFingerprint: providerConfigFingerprint(configs, profile, connectionId) },
   },
 });

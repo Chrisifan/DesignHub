@@ -1,0 +1,183 @@
+.feishu-connection__body {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+  min-width: 0;
+}
+
+.settings-hub-body > .settings-section.feishu-connection--embedded {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-block-size: 100%;
+  padding-block-end: 0;
+}
+
+.feishu-connection--embedded .feishu-connection__body {
+  flex: 1;
+  width: 100%;
+}
+
+.feishu-connection__instructions {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
+}
+
+.feishu-connection__body p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.feishu-connection__footer {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  padding-block-start: 16px;
+  border-top: 1px solid var(--loop-border);
+}
+
+.feishu-connection__stage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+  gap: 16px;
+  padding-block: 20px;
+  text-align: center;
+}
+
+.feishu-connection__status {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.feishu-connection__stage .feishu-connection__instructions {
+  justify-items: center;
+  max-width: 340px;
+}
+
+.feishu-connection__context-note {
+  color: var(--loop-secondary);
+}
+
+.feishu-connection__signup,
+.feishu-connection__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.feishu-connection__actions {
+  width: 100%;
+  justify-content: flex-end;
+}
+
+.feishu-connection__actions:empty {
+  display: none;
+}
+
+.feishu-connection__remove {
+  margin-inline-end: auto;
+}
+
+.feishu-connection .ui-button {
+  min-block-size: 36px;
+  min-inline-size: 96px;
+  max-inline-size: 100%;
+  padding: 7px 16px;
+  border: 1px solid var(--loop-control-border);
+  border-radius: 6px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: normal;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+}
+
+.feishu-connection .ui-button.ui-button--secondary {
+  background: var(--loop-muted);
+  color: var(--loop-text);
+}
+
+.feishu-connection .ui-button.ui-button--secondary:hover:not(:disabled) {
+  background: var(--loop-selected);
+  border-color: var(--loop-tertiary);
+}
+
+.feishu-connection .ui-button.ui-button--primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+}
+
+.feishu-connection .ui-button.ui-button--primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 86%, var(--loop-raised));
+  border-color: color-mix(in srgb, var(--primary) 86%, var(--loop-raised));
+}
+
+.feishu-connection .ui-button:active:not(:disabled) {
+  transform: scale(.98);
+}
+
+.feishu-connection .ui-button:focus-visible {
+  outline: 2px solid var(--loop-text);
+  outline-offset: 3px;
+}
+
+.feishu-connection .ui-button:disabled {
+  cursor: not-allowed;
+  opacity: .45;
+}
+
+.feishu-connection__signup {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+}
+
+.feishu-connection__signup img {
+  display: block;
+  max-inline-size: 100%;
+  block-size: auto;
+  background: white;
+}
+
+.feishu-connection__pending {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--loop-control-border);
+  border-top-color: var(--loop-text);
+  border-radius: 50%;
+  animation: feishu-connection-spin 900ms linear infinite;
+}
+
+.feishu-connection__command {
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--loop-selected);
+  user-select: text;
+}
+
+.feishu-connection__error {
+  color: var(--on-error-container);
+}
+
+@keyframes feishu-connection-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .feishu-connection .ui-button { transition: none; }
+  .feishu-connection .ui-button:active:not(:disabled) { transform: none; }
+  .feishu-connection__pending { animation: none; }
+}

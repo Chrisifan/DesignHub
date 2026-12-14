@@ -284,7 +284,8 @@ export const Select = ({
       />
       <span className="ui-select__value" aria-hidden="true">{renderValue ? renderValue(selected) : selected?.label}</span>
       <Icon name="chevron-down" size={15} />
-      {usePortalMenu ? createPortal(menu, document.body) : menu}
+      {/* Keep popovers in the active modal's subtree so native dialog inertness allows interaction. */}
+      {usePortalMenu ? createPortal(menu, rootRef.current?.closest('dialog[open]') ?? document.body) : menu}
     </div>
   );
 };
@@ -333,6 +334,7 @@ export const Modal = ({
   wide = false,
   footer,
   initialFocusSelector,
+  className = '',
 }: {
   title: string;
   children: ReactNode;
@@ -341,6 +343,7 @@ export const Modal = ({
   wide?: boolean;
   footer?: ReactNode;
   initialFocusSelector?: string;
+  className?: string;
 }) => {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -373,9 +376,10 @@ export const Modal = ({
       ref={ref}
       tabIndex={-1}
       autoFocus
-      className={`ui-dialog ${wide ? 'ui-dialog--wide' : ''} ${footer ? 'ui-dialog--with-footer' : ''}`.trim()}
+      className={`ui-dialog ${wide ? 'ui-dialog--wide' : ''} ${footer ? 'ui-dialog--with-footer' : ''} ${className}`.trim()}
       aria-labelledby={titleId}
       onFocusCapture={() => {
+        if (className.split(' ').includes('settings-dialog')) return;
         const content = ref.current?.querySelector<HTMLElement>('.dialog-content');
         if (!content) return;
         content.scrollTop = 0;

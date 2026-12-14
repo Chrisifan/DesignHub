@@ -49,6 +49,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@larksuite/channel": "0.7.1",
     "@napi-rs/keyring": "2.0.0",
     "@streamparser/json": "0.0.26",
     "@tesseract.js-data/chi_sim": "1.0.0",
@@ -58,6 +59,7 @@
     "fflate": "0.8.2",
     "konva": "10.5.0",
     "pdf-lib": "1.17.1",
+    "qrcode": "1.5.4",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "react-konva": "19.2.7",
@@ -74,6 +76,7 @@
     "@testing-library/jest-dom": "6.9.1",
     "@testing-library/react": "16.3.3",
     "@types/better-sqlite3": "9.6.0",
+    "@types/qrcode": "1.5.6",
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3",
     "electron": "44.3.0",
