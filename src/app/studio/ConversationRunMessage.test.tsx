@@ -227,3 +227,10 @@ it('shows missing output quantity and recovered failures without hiding their hi
   expect(screen.getByText('已恢复')).toBeInTheDocument();
   expect(screen.getByText(/尚缺 2 张图片/)).toBeInTheDocument();
 });
+
+
+it('distinguishes a saved image from a later planning connection failure', () => {
+  const task: AgentRun = { ...run, state: 'paused', pauseReason: 'PROVIDER_HTTP_ERROR', approvals: [], steps: [{ id: 'edit', tool: 'edit-image', params: {}, dependsOn: [], state: 'completed', attempt: 1 }], artifacts: [{ id: 'saved', projectId: 'project', kind: 'image', assetId: 'asset-result', sourceStepId: 'edit', title: 'Edited image' }] };
+  render(<ConversationRunMessage run={task} locale="zh-CN" readOnly={false} notify={vi.fn()} />);
+  expect(screen.getByText('图片已生成并保存到画布，后续规划因连接异常暂停。发送“继续”可接着处理，已有图片会保留。')).toBeVisible();
+});

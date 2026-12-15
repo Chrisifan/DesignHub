@@ -132,6 +132,8 @@ const safeProviderCodes = new Set([
   'insufficient_user_quota', 'insufficient_quota', 'invalid_image_format', 'invalid_request_error', 'model_not_found',
   'rate_limit_exceeded', 'server_error', 'service_unavailable', 'unsupported_image_format',
   'unsupported_image_type',
+  'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
 ]);
 
 export const isSafeProviderCode = (value: unknown): value is string => typeof value === 'string' && safeProviderCodes.has(value);

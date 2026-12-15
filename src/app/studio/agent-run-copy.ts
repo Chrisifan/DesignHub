@@ -1,3 +1,4 @@
+import { agentRequestSteps } from '../../features/agent/run-model';
 import type { AcceptanceReport, AgentArtifact, AgentRun, AgentStep } from '../../features/agent/run-model';
 import { isAllowedAgentTool, type AgentTool } from '../../features/agent/tool-contracts';
 import { isGeneratedImageDownloadError } from '../../features/tasks/state';
@@ -33,6 +34,9 @@ const interruptionCopy: Record<string, [zh: string, en: string]> = {
 
 export const agentRunInterruptionCopy = (locale: Locale, run: AgentRun): string => {
   if (run.pauseReason === 'PROVIDER_RESULT_UNKNOWN' || run.steps.some((step) => step.state === 'unknown' && step.paid)) return t(locale, '本轮处理已中断，但有图片请求的结果尚未确认。请先核对已有结果；再次提交图片请求可能产生额外费用。', 'This request was interrupted, but an image request still has an unconfirmed result. Check the available results first; submitting another image request may incur an additional charge.');
+  const currentSteps = agentRequestSteps(run);
+  const savedImage = run.artifacts.some((artifact) => artifact.kind === 'image' && currentSteps.some((step) => step.id === artifact.sourceStepId && step.tool !== 'inspect-image' && step.state === 'completed'));
+  if (savedImage && ['PROVIDER_HTTP_ERROR', 'PROVIDER_STAGE_TIMEOUT', 'PROVIDER_RATE_LIMITED'].includes(run.pauseReason ?? '')) return t(locale, '图片已生成并保存到画布，后续规划因连接异常暂停。发送“继续”可接着处理，已有图片会保留。', 'The image was generated and saved to the canvas. A connection problem paused subsequent planning. Send “continue” to proceed; the saved image will be retained.');
   const copy = run.pauseReason && Object.hasOwn(interruptionCopy, run.pauseReason) ? interruptionCopy[run.pauseReason] : undefined;
   if (copy) return t(locale, ...copy);
   if (isGeneratedImageDownloadError(run.pauseReason)) return t(locale, '图片已生成，但下载结果失败。本轮已暂停；请检查网络后发送“继续”，重试取回已有图片，不会重新生图。', 'The image was generated, but downloading it failed. This request is paused; check the network and send “continue” to retrieve the existing image without generating it again.');

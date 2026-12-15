@@ -904,3 +904,73 @@ it.each([true, false])('validates recovery across changed search queries against
   expect(f.runtime.get(run.id)?.state).toBe(sameGoal ? 'completed' : 'partial');
   if (!sameGoal) expect(f.runtime.get(run.id)?.steps[1]?.errorCode).toBe('AGENT_RECOVERY_INVALID');
 });
+
+
+it('retries a transient planner failure without repeating a completed image operation', async () => {
+  vi.useFakeTimers();
+  let calls = 0;
+  const execute = vi.fn(resize.execute);
+  const f = fixture([{ ...resize, execute }], { planner: async (run) => {
+    calls++;
+    if (!run.steps.length) return [{ id: 'image', tool: 'resize', params: {} }];
+    if (calls === 2) throw Object.assign(new Error('connection reset'), { kind: 'http', providerCode: 'ECONNRESET' });
+    return [];
+  } });
+  try {
+    const run = await f.runtime.submit(input); await vi.runAllTimersAsync(); await f.runtime.flush();
+    expect(calls).toBe(3);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', steps: [{ state: 'completed' }], budget: { used: { reasoningCalls: 3 } } });
+  } finally { await f.runtime.shutdown(); vi.useRealTimers(); }
+});
+
+it('bounds planner transport retries and preserves the generated image on exhaustion', async () => {
+  vi.useFakeTimers();
+  const planner = vi.fn(async (run: AgentRun) => {
+    if (!run.steps.length) return [{ id: 'image', tool: 'resize', params: {} }];
+    throw Object.assign(new Error('connection timed out'), { kind: 'http', providerCode: 'UND_ERR_CONNECT_TIMEOUT' });
+  });
+  const execute = vi.fn(resize.execute);
+  const f = fixture([{ ...resize, execute }], { planner });
+  try {
+    const run = await f.runtime.submit(input); await vi.runAllTimersAsync(); await f.runtime.flush();
+    expect(planner).toHaveBeenCalledTimes(4);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(f.runtime.get(run.id)).toMatchObject({ state: 'paused', pauseReason: 'PROVIDER_HTTP_ERROR', artifacts: [{ kind: 'image' }] });
+  } finally { await f.runtime.shutdown(); vi.useRealTimers(); }
+});
+
+it('does not link recovery to a different reference-image request', async () => {
+  const execute = vi.fn(async () => { throw Object.assign(new Error('LOCAL_PREPARATION_FAILED'), { safeToRetry: true }); });
+  const f = fixture([{ name: 'edit-image', imageEdit: true, validate: () => true, execute }], { planner: async (run) => run.steps.length === 0
+    ? [{ id: 'first', tool: 'edit-image', params: { sourceAssetId: 'source', referenceAssetIds: ['face-1'], prompt: 'Use the face' } }]
+    : run.steps.length === 1 ? [{ id: 'different', tool: 'edit-image', recoveryOf: 'first', params: { sourceAssetId: 'source', referenceAssetIds: ['face-2'], prompt: 'Use the other face' } }] : [] });
+  const run = await f.runtime.submit(input); await f.runtime.flush();
+  expect(execute).toHaveBeenCalledOnce();
+  expect(f.runtime.get(run.id)?.steps[1]).toMatchObject({ state: 'failed', attempt: 0, errorCode: 'AGENT_RECOVERY_INVALID' });
+});
+
+
+it('honors planner retry-after and cancels the pending retry when stopped', async () => {
+  vi.useFakeTimers();
+  const planner = vi.fn(async () => { throw Object.assign(new Error('slow down'), { kind: 'rate_limited', status: 429, retryAfterSeconds: 2 }); });
+  const f = fixture([], { planner });
+  try {
+    const run = await f.runtime.submit(input);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(planner).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(planner).toHaveBeenCalledTimes(2);
+    await f.runtime.stop(run.id); await vi.runAllTimersAsync(); await f.runtime.flush();
+    expect(f.runtime.get(run.id)?.state).toBe('stopped');
+    expect(planner).toHaveBeenCalledTimes(2);
+  } finally { await f.runtime.shutdown(); vi.useRealTimers(); }
+});
+
+it.each([401, 403, 400])('does not retry a definitive planner HTTP %i refusal', async (status) => {
+  const planner = vi.fn(async () => { throw Object.assign(new Error('request refused'), { kind: 'http', status }); });
+  const f = fixture([], { planner });
+  const run = await f.runtime.submit(input); await f.runtime.flush();
+  expect(planner).toHaveBeenCalledOnce();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'paused', pauseReason: 'PROVIDER_HTTP_ERROR' });
+});

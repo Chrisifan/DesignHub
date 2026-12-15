@@ -46,7 +46,7 @@ export type TaskRuntime = {
   retryGenerationSlot: (taskId: string, slotId: DesignGenerationSlotId) => TaskRecord | undefined;
   settleGenerationBatch: (taskId: string) => Promise<TaskRecord>;
   retry: (taskId: string) => TaskRecord | undefined;
-  markUnknown: (taskId: string, errorCode?: string) => TaskRecord | undefined;
+  markUnknown: (taskId: string, errorCode?: string, providerFailure?: TaskProviderFailure) => TaskRecord | undefined;
   markStaleUnknown: (taskId: string, options?: TaskHealthOptions) => TaskRecord | undefined;
   repairState: (taskId: string, options?: TaskHealthOptions) => TaskRecord | undefined;
   remove: (taskId: string) => TaskRecord | undefined;
@@ -331,7 +331,7 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
     schedulePersistence();
     return structuredClone(retried);
   };
-  const markUnknown: TaskRuntime['markUnknown'] = (taskId, errorCode = 'RESULT_UNKNOWN_AFTER_RESTART') => {
+  const markUnknown: TaskRuntime['markUnknown'] = (taskId, errorCode = 'RESULT_UNKNOWN_AFTER_RESTART', providerFailure) => {
     const task = tasks.get(taskId);
     if (!task || task.state === 'completed' || task.state === 'failed' || task.state === 'cancelled') return task ? structuredClone(task) : undefined;
     const generationSlots = task.generationSlots?.map((slot) => slot.state === 'queued' || slot.state === 'running'
@@ -342,6 +342,7 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
       state: 'unknown' as const,
       cancelRequested: false,
       errorCode,
+      ...(providerFailure ? { providerFailure: structuredClone(providerFailure) } : {}),
       ...(generationSlots ? { generationSlots } : {}),
       updatedAt: new Date().toISOString(),
     };

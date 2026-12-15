@@ -1,3 +1,4 @@
+import { diagnosticError } from './diagnostics';
 import { abortable } from '../tasks/cancellation';
 
 /** A child deadline aborts the request, without cancelling its owning task. */
@@ -36,3 +37,21 @@ export const createProviderQueue = (limit: number) => {
 };
 
 export const runImageRequest = createProviderQueue(2);
+
+
+/** Only planning is retried automatically; paid image dispatch has separate recovery. */
+export const plannerRetryDelay = (error: unknown, retries: number): number | undefined => {
+  if (retries >= 2) return undefined;
+  const failure = diagnosticError(error);
+  const transient = failure.code === 'PROVIDER_STAGE_TIMEOUT' || failure.kind === 'rate_limited'
+    || failure.kind === 'http' && (failure.status === undefined || [408, 429, 500, 502, 503, 504, 524].includes(failure.status));
+  // A long server cooldown needs a visible pause, not a retry before its deadline.
+  if (!transient || (failure.retryAfterSeconds ?? 0) > 30) return undefined;
+  return Math.max(500 * 3 ** retries, (failure.retryAfterSeconds ?? 0) * 1000);
+};
+
+export const waitForProviderRetry = async (signal: AbortSignal, milliseconds: number): Promise<void> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { await abortable(signal, () => new Promise<void>((resolve) => { timer = setTimeout(resolve, milliseconds); })); }
+  finally { if (timer !== undefined) clearTimeout(timer); }
+};

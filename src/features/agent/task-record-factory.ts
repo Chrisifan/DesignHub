@@ -20,6 +20,7 @@ export type ImageTaskRecordInput = {
   projectDesignOutput?: ProjectDesignOutput;
   region?: Region;
   sourceAssetId?: string;
+  contextAssetIds?: string[];
   sourceDesignId?: string;
   maskAssetId?: string;
   hasMask?: boolean;
@@ -51,6 +52,7 @@ export const createImageTaskRecord = (input: ImageTaskRecordInput): TaskRecord =
     ...(input.projectDesignOutput ? { projectDesignOutput: { ...input.projectDesignOutput } } : {}),
     ...(input.region ? { region: { ...input.region } } : {}),
     ...(input.sourceAssetId ? { sourceAssetId: input.sourceAssetId } : {}),
+    ...(input.contextAssetIds?.length ? { contextAssetIds: [...input.contextAssetIds] } : {}),
     ...(input.sourceDesignId ? { sourceDesignId: input.sourceDesignId } : {}),
     ...(input.maskAssetId ? { maskAssetId: input.maskAssetId } : {}),
     ...(input.capability === 'image-editing' ? { hasMask: input.hasMask === true || Boolean(input.maskAssetId) } : {}),

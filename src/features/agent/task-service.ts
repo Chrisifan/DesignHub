@@ -35,7 +35,7 @@ import {
 } from './visual-context';
 import type { ProjectDesign } from '../projects/metadata';
 import { resolveGenerationRatioSize, type ProjectGenerationRatio } from '../projects/size';
-import { classifyTaskErrorCode, failTask, providerFailure } from './task-policy';
+import { classifyTaskErrorCode, failTask, providerFailure, isAmbiguousImageFailure } from './task-policy';
 import { createImageTaskRecord } from './task-record-factory';
 import { createTaskRecovery } from './task-recovery';
 import { createTaskRuntimeAdapter } from './task-runtime-adapter';
@@ -111,6 +111,7 @@ export type ImageEditInput = {
   prompt: string;
   image: Blob;
   referenceImages?: Blob[];
+  referenceAssetIds?: string[];
   sourceAssetId?: string;
   sourceDesignId?: string;
   maskAssetId?: string;
@@ -670,6 +671,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
       } : {}),
       ...('region' in input ? { region: input.region } : {}),
       ...('sourceAssetId' in input ? { sourceAssetId: input.sourceAssetId } : {}),
+      ...('referenceAssetIds' in input && input.referenceAssetIds?.length ? { contextAssetIds: input.referenceAssetIds } : {}),
       ...(sourceDesignId ? { sourceDesignId } : {}),
       ...('maskAssetId' in input ? { maskAssetId: input.maskAssetId } : {}),
       ...(capability === 'image-editing' ? {
@@ -695,10 +697,18 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
       ? await abortable(signal, () => options.loadSourceImage!({ projectId: input.projectId, assetId: backgroundAssetId }, signal))
       : undefined;
     if (backgroundAssetId && !background) throw new Error('BACKGROUND_ASSET_MISSING');
+    const referenceIds = input.referenceAssetIds ?? [];
+    if (referenceIds.length > 8 || new Set(referenceIds).size !== referenceIds.length || referenceIds.some((id) => typeof id !== 'string' || !id.trim() || id === input.sourceAssetId)) throw new Error('REFERENCE_ASSETS_INVALID');
+    const references = await Promise.all(referenceIds.map(async (assetId) => {
+      const reference = await abortable(signal, async () => options.loadSourceImage ? options.loadSourceImage({ projectId: input.projectId, assetId }, signal) : null);
+      if (!reference) throw new Error('REFERENCE_ASSET_MISSING');
+      return reference;
+    }));
+    const referenceImages = [...(input.referenceImages ?? []), ...references, ...(background ? [background] : [])];
     const loadedInput: ImageEditInput = {
       ...input,
       image,
-      ...(background ? { referenceImages: [background] } : {}),
+      ...(referenceImages.length ? { referenceImages } : {}),
       ...(mask ? { mask } : {}),
     };
     const resolvedInput = options.prepareImageEdit ? await abortable(signal, () => options.prepareImageEdit!(loadedInput, signal)) : loadedInput;
@@ -708,6 +718,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
   const executeImageTask = async (task: TaskRecord, submittedInput: ImageGenerationInput | ImageEditSubmissionInput | DesignerArtworkGenerationInput, operation: 'generate' | 'edit'): Promise<void> => {
     const controller = controllerFor(task);
     const execution = (async (): Promise<void> => {
+      let providerRequested = false;
       try {
         controller.signal.throwIfAborted();
         const input = operation === 'edit' ? await prepareImageSubmission(submittedInput as ImageEditSubmissionInput, controller.signal) : submittedInput as ImageGenerationInput | DesignerArtworkGenerationInput;
@@ -729,6 +740,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
           if (!validation.ok) throw new Error(`PROVIDER_${validation.reason}`);
         }
         let checkpoint = task.imageCheckpoint;
+        providerRequested = !checkpoint && task.capability !== 'local-transform';
         const response: ImageResponse | undefined = checkpoint ? await options.loadCheckpoint!(checkpoint.id) as ImageResponse : task.capability === 'local-transform'
           ? (options.executeLocalImageTool ? await abortable(controller.signal, () => options.executeLocalImageTool!(input as ImageEditInput, controller.signal)) : undefined)
           : operation === 'generate'
@@ -848,7 +860,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
       } catch (error) {
         if (!options.runtime.get(task.id)) return;
         if (controller.signal.aborted) await options.runtime.complete(task.id);
-        else if (error instanceof Error && error.message === 'PROVIDER_RESULT_UNKNOWN' || providerFailure(error)?.status === 524) { options.runtime.markUnknown(task.id, 'PROVIDER_RESULT_UNKNOWN'); await options.runtime.flush(); }
+        else if (providerRequested && isAmbiguousImageFailure(error)) { options.runtime.markUnknown(task.id, 'PROVIDER_RESULT_UNKNOWN', providerFailure(error)); await options.runtime.flush(); }
         else await failTask(options.runtime, task.id, error);
       } finally { await finishCancellation(task.id); controllers.delete(task.id); }
     })();
@@ -1267,7 +1279,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
             ? (error as { diagnostic?: unknown }).diagnostic
             : undefined;
           const classifiedErrorCode = classifyTaskErrorCode(error);
-          const errorCode = failure?.status === 524 ? 'PROVIDER_RESULT_UNKNOWN' : classifiedErrorCode !== 'PROVIDER_REQUEST_FAILED'
+          const errorCode = isAmbiguousImageFailure(error) ? 'PROVIDER_RESULT_UNKNOWN' : classifiedErrorCode !== 'PROVIDER_REQUEST_FAILED'
             ? classifiedErrorCode
             : failureStage.value === 'asset-persistence'
               ? 'IMAGE_ASSET_PERSIST_FAILED'
@@ -1578,6 +1590,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
         connectionId: previous.providerId ?? '',
         prompt: previous.requestText,
         sourceAssetId: previous.sourceAssetId,
+        ...(previous.contextAssetIds?.length ? { referenceAssetIds: [...previous.contextAssetIds] } : {}),
         ...(previous.sourceDesignId ? { sourceDesignId: previous.sourceDesignId } : {}),
         ...(previous.maskAssetId ? { maskAssetId: previous.maskAssetId } : {}),
         ...(previous.model ? { model: previous.model } : {}),

@@ -1,3 +1,4 @@
+import { plannerRetryDelay, waitForProviderRetry } from './execution-policy';
 import { agentDeliveryOutputs, agentImageInput, agentMissingDeliverySlots, bindAgentDeliverySlot, producesAgentImage, resolvePlannedAgentDelivery } from './run-delivery';
 import { agentEffectiveStep, agentRecoveredStepIds, agentUnresolvedSteps } from './run-recovery';
 import { diagnosticError, type AgentDiagnostic, type TraceContext } from './diagnostics';
@@ -114,7 +115,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
       if (step.recoveryOf !== undefined && (!isAgentIdentifier(step.recoveryOf) || !failed)) throw new Error('AGENT_RECOVERY_INVALID');
       if (failed) {
         const sameSource = !(failed.logicalActionId && step.logicalActionId && failed.logicalActionId !== step.logicalActionId) && (comparable(failed.params) === comparable(step.params) || step.tool === 'search-web' && Boolean(failed.logicalActionId && failed.logicalActionId === step.logicalActionId)
-          || Boolean(tools.get(step.tool)?.imageEdit && imageEditLineage(run, failed.params) && imageEditLineage(run, failed.params) === imageEditLineage(run, step.params)));
+          || Boolean(tools.get(step.tool)?.imageEdit && JSON.stringify(failed.params.referenceAssetIds ?? []) === JSON.stringify(step.params.referenceAssetIds ?? []) && imageEditLineage(run, failed.params) && imageEditLineage(run, failed.params) === imageEditLineage(run, step.params)));
         if (failed.state !== 'failed' || failed.tool !== step.tool || !agentRequestSteps(run).includes(failed) || !sameSource) throw new Error('AGENT_RECOVERY_INVALID');
         step.recoveryOf = failed.id;
         step.dependsOn = step.dependsOn?.filter((id) => id !== failed.id);
@@ -295,11 +296,12 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
     };
     try {
       await initialization;
+      let plannerTransportRetries = 0;
       while (run.state === 'running' && !controller.signal.aborted) {
         // Message persistence and plan invalidation share a queue. No old operation may
         // cross this boundary before every accepted message has been saved.
         await mutate(id, async () => {
-          if (run.pendingGuidance && run.state === 'running' && !controller.signal.aborted) { applyGuidance(run); await save(run); }
+          if (run.pendingGuidance && run.state === 'running' && !controller.signal.aborted) { applyGuidance(run); plannerTransportRetries = 0; await save(run); }
         });
         if (run.state !== 'running' || controller.signal.aborted) break;
         for (const step of run.steps) if (step.state === 'pending' && step.dependsOn.some((dependency) => {
@@ -360,6 +362,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
               if (run.pendingGuidance || controller.signal.aborted) continue;
               await emit(run, 'planner.started', {}, planningContext);
               const result = await inContext(planningContext, () => abortable(planningController.signal, () => options.planner!(clone(run), planningController.signal, publishProgress, updateContext, reserveReasoningCall, planningContext.callId!)));
+              plannerTransportRetries = 0;
               const plannerResult = Array.isArray(result) ? 'tool' : 'type' in result ? result.type : result.steps.length ? 'tool' : 'complete';
               await emit(run, 'planner.completed', { durationMs: Date.now() - planningStartedAt, stepCount: Array.isArray(result) ? result.length : 'type' in result && result.type === 'tool' ? 1 : 'steps' in result ? result.steps.length : 0, plannerResult, tool: !Array.isArray(result) && 'type' in result && result.type === 'tool' ? result.step.tool : undefined }, planningContext);
               if (Array.isArray(result)) { proposed = result; if (!result.length) run.planningComplete = true; }
@@ -380,6 +383,17 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
               await emit(run, planningController.signal.aborted ? 'planner.cancelled' : 'planner.failed', { durationMs: Date.now() - planningStartedAt, error: diagnosticError(error) }, planningContext);
               if (planningController.signal.aborted && run.pendingGuidance && !controller.signal.aborted) continue;
               if (required(id).state === 'waiting-approval' && !controller.signal.aborted) { await save(run); break; }
+              const retryDelay = plannerRetryDelay(error, plannerTransportRetries);
+              if (retryDelay !== undefined && !controller.signal.aborted && !planningController.signal.aborted) {
+                plannerTransportRetries++;
+                await emit(run, 'planner.retrying', { attempt: plannerTransportRetries, durationMs: retryDelay, error: diagnosticError(error) }, planningContext);
+                try { await waitForProviderRetry(planningController.signal, retryDelay); }
+                catch (waitingError) {
+                  if (planningController.signal.aborted && (run.pendingGuidance || controller.signal.aborted)) continue;
+                  throw waitingError;
+                }
+                continue;
+              }
               const code = errorCode(error);
               if (['AGENT_PLANNER_MULTIPLE_TOOLS', 'AGENT_TOOL_ARGUMENTS_INVALID', 'AGENT_PLANNER_RESPONSE_EMPTY', 'AGENT_DELIVERY_INVALID'].includes(code)) {
                 if (run.steps.length >= 512) throw new Error('AGENT_PLAN_LIMIT');
@@ -416,7 +430,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
               const rejected = proposed[0];
               const safeTool = rejected && isAgentIdentifier(rejected.tool) ? rejected.tool : 'invalid-tool';
               const safeParams = rejected && isAgentParams(rejected.params) ? clone(rejected.params) : {};
-              const step: AgentStep = { id: rejected && isAgentIdentifier(rejected.id) && !run.steps.some((entry) => entry.id === rejected.id) ? rejected.id : `rejected-${crypto.randomUUID()}`, tool: safeTool, params: safeParams, dependsOn: [], messageId: run.messages?.at(-1)?.id, state: 'failed', attempt: 0, errorCode: reason.slice(0, 200), summary: `Planner action rejected locally (${reason.slice(0, 120)}). Choose one valid tool action and correct its arguments.` };
+              const step: AgentStep = { id: rejected && isAgentIdentifier(rejected.id) && !run.steps.some((entry) => entry.id === rejected.id) ? rejected.id : `rejected-${crypto.randomUUID()}`, tool: safeTool, params: safeParams, dependsOn: [], messageId: run.messages?.at(-1)?.id, state: 'failed', attempt: 0, errorCode: reason.slice(0, 200), summary: reason === 'AGENT_RECOVERY_INVALID' ? 'Recovery must refer to an actually failed step in the current user request using the same tool, source and reference images. Do not link to completed, unknown or rejected actions. Omit recoveryOf for a new request.' : `Planner action rejected locally (${reason.slice(0, 120)}). Choose one valid tool action and correct its arguments.` };
               if (run.steps.length >= 512) throw new Error('AGENT_PLAN_LIMIT');
               run.steps.push(step);
               await rejectPlan(step);

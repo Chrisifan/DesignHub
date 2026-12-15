@@ -36,3 +36,11 @@ export const analysisDiagnostic = (error: unknown): PortfolioAnalysisDiagnostic 
 export const failTask = async (runtime: TaskRuntime, taskId: string, error: unknown): Promise<TaskRecord> => (
   runtime.fail(taskId, classifyTaskErrorCode(error), providerFailure(error), analysisDiagnostic(error))
 );
+
+/** A lost image response cannot prove that the provider did not execute or charge. */
+export const isAmbiguousImageFailure = (error: unknown): boolean => {
+  if (error instanceof Error && error.message === 'PROVIDER_RESULT_UNKNOWN') return true;
+  const failure = providerFailure(error);
+  return failure?.kind === 'invalid_response' || failure?.kind === 'http'
+    && (failure.status === undefined || failure.status === 408 || failure.status >= 500);
+};

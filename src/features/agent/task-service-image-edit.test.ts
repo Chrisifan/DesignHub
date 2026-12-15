@@ -348,3 +348,47 @@ it('normalizes provider images before validation and persistence', async () => {
   expect(validatedBase64).toBe('bm9ybWFsaXplZA==');
   expect(persistedBase64).toBe('bm9ybWFsaXplZA==');
 });
+
+
+it('loads explicit reference images and retains their order after a persisted retry', async () => {
+  const source = new Blob(['source'], { type: 'image/png' });
+  const reference = new Blob(['reference'], { type: 'image/png' });
+  const loadSourceImage = vi.fn(async ({ assetId }: { assetId: string }) => assetId === 'asset-face' ? reference : source);
+  const editImage = vi.fn(async () => { throw Object.assign(new Error('gateway timeout'), { kind: 'http', status: 524 }); });
+  const runtime = createTaskRuntime();
+  const options = { resolveAdapter: async () => ({ chat: async () => ({ text: '', cost: null }), editImage }), loadSourceImage };
+  const service = createAgentTaskService({ runtime, ...options });
+  const task = await service.submitImageEdit({ projectId: 'project-1', connectionId: 'provider-1', prompt: 'Use the reference face', sourceAssetId: 'asset-source', referenceAssetIds: ['asset-face'] });
+  await service.flush();
+  expect(editImage).toHaveBeenCalledWith(expect.objectContaining({ image: source, referenceImages: [reference] }), expect.any(AbortSignal));
+  expect(service.getTask(task.id)).toMatchObject({ state: 'unknown', contextAssetIds: ['asset-face'] });
+  const recovered = createAgentTaskService({ runtime: createTaskRuntime({ initialTasks: runtime.list() }), ...options });
+  const retried = await recovered.retry(task.id); await recovered.flush();
+  expect(retried).toBeDefined();
+  expect(editImage).toHaveBeenCalledTimes(2);
+  expect(editImage.mock.calls[1]).toEqual([expect.objectContaining({ image: source, referenceImages: [reference] }), expect.any(AbortSignal)]);
+});
+
+it('fails before dispatch when a requested reference image is unavailable', async () => {
+  const editImage = vi.fn();
+  const service = createAgentTaskService({ runtime: createTaskRuntime(), resolveAdapter: async () => ({ chat: async () => ({ text: '', cost: null }), editImage }), loadSourceImage: async ({ assetId }) => assetId === 'source' ? new Blob(['image']) : null });
+  const task = await service.submitImageEdit({ projectId: 'project-1', connectionId: 'provider-1', prompt: 'Use the reference', sourceAssetId: 'source', referenceAssetIds: ['missing'] });
+  await service.flush();
+  expect(service.getTask(task.id)).toMatchObject({ state: 'failed', errorCode: 'REFERENCE_ASSET_MISSING' });
+  expect(editImage).not.toHaveBeenCalled();
+});
+
+it.each([
+  { kind: 'http', providerCode: 'ECONNRESET' },
+  { kind: 'http', providerCode: 'UND_ERR_CONNECT_TIMEOUT' },
+  { kind: 'http', status: 502 },
+  { kind: 'http', status: 524, retryAfterSeconds: 120 },
+  { kind: 'invalid_response' },
+])('keeps an ambiguous paid image request unknown: %j', async (failure) => {
+  const editImage = vi.fn(async () => { throw Object.assign(new Error('private provider response'), failure); });
+  const service = createAgentTaskService({ runtime: createTaskRuntime(), resolveAdapter: async () => ({ chat: async () => ({ text: '', cost: null }), editImage }), loadSourceImage: async () => new Blob(['source']) });
+  const task = await service.submitImageEdit({ projectId: 'project-1', connectionId: 'provider-1', prompt: 'Edit', sourceAssetId: 'source' });
+  await service.flush();
+  expect(service.getTask(task.id)).toMatchObject({ state: 'unknown', errorCode: 'PROVIDER_RESULT_UNKNOWN', providerFailure: failure });
+  expect(editImage).toHaveBeenCalledOnce();
+});

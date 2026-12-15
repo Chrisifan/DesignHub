@@ -1,0 +1,147 @@
+{
+  "date": "2026-12-15",
+  "target": "Formelier 0.1.13 Windows x64",
+  "typecheck": "passed",
+  "eslint": "passed",
+  "productionBuild": "passed",
+  "nativeChecks": {
+    "passed": 2,
+    "scope": [
+      "Electron storage startup",
+      "production main-bundle QR rendering"
+    ]
+  },
+  "unitIntegration": {
+    "numTotalTests": 2235,
+    "numPassedTests": 2168,
+    "numFailedTests": 64,
+    "numPendingTests": 3
+  },
+  "failures": [
+    {
+      "file": "src/app-radius-contract.test.ts",
+      "tests": [
+        "application corner radius contract gives only the outer conversation dock the larger shared radius",
+        "application corner radius contract uses the shared radius in window and studio primitives",
+        "application corner radius contract uses the shared radius in primary creation and editing workflows",
+        "application corner radius contract uses the shared radius in designer and library surfaces"
+      ]
+    },
+    {
+      "file": "src/app/Studio.test.tsx",
+      "tests": [
+        "opens model connection settings as a dialog without leaving the current page",
+        "opens the designer library and its creation flow from the user menu",
+        "explains why designer creation cannot open in a read-only workspace",
+        "does not seed an unscoped studio with example projects or designers",
+        "orders asset controls in the workspace toolbar",
+        "reverses the page transition when returning to the project home",
+        "returns from a settings destination to the project home",
+        "keeps sidebar project navigation when returning from another destination",
+        "keeps an empty real workspace free of example projects and designers",
+        "persists asset place from the library into the project canvas",
+        "persists asset reference from the library into the project canvas",
+        "replaces the live canvas selection in the last opened project, retaining layout and title",
+        "blocks asset actions safely for no-selection",
+        "blocks asset actions safely for reference",
+        "blocks asset actions safely for multiple",
+        "blocks asset actions safely for deleted-asset",
+        "blocks asset actions safely for write-failure",
+        "blocks asset actions safely for read-only"
+      ]
+    },
+    {
+      "file": "tests/integration/layout-contract.test.ts",
+      "tests": [
+        "uses semantic colors for status UI without consuming brand or decorative accents",
+        "uses a seamless 30/70 conversation-first home without global divider lines"
+      ]
+    },
+    {
+      "file": "tests/integration/project-canvas-layout.test.ts",
+      "tests": [
+        "defines shared analysis presence anchors and reduced-motion behavior"
+      ]
+    },
+    {
+      "file": "src/features/agent/plan-text-stream.test.ts",
+      "tests": [
+        "reads only public discuss messages while arguments are incomplete, including escaped and split Unicode text",
+        "extracts structured plan messages without publishing the surrounding envelope or other fields",
+        "handles fields arriving after message text without guessing a tool from partial names",
+        "decodes text correctly across every boundary of an escaped message"
+      ]
+    },
+    {
+      "file": "src/features/agent/run-runtime.test.ts",
+      "tests": [
+        "rejects stopped, read-only, busy, malformed and oversized messages without appending history"
+      ]
+    },
+    {
+      "file": "src/app/studio/ConversationRunMessage.test.tsx",
+      "tests": [
+        "shows live thinking and tool calls in the existing process hierarchy with management tucked away",
+        "renders incremental reply text as the answer before the plan completes, then replaces it without duplication",
+        "does not show a previous message reply preview while new guidance is being planned",
+        "puts explicit budget decisions inside a reply without a second goal or start form"
+      ]
+    },
+    {
+      "file": "src/app/studio/LibraryPages.test.tsx",
+      "tests": [
+        "reports configured models in settings when a provider credential exists"
+      ]
+    },
+    {
+      "file": "src/app/studio/Studio.test.tsx",
+      "tests": [
+        "exposes active projects at home and in navigation, opens the project and clears finished activity"
+      ]
+    },
+    {
+      "file": "src/features/providers/config.test.ts",
+      "tests": [
+        "validates tool, mask, dimensions, transparency and parameter range requirements"
+      ]
+    },
+    {
+      "file": "src/features/providers/tool-protocol.test.ts",
+      "tests": [
+        "uses only the explicitly requested structured protocol and normalizes its actions",
+        "handles structured streaming and serializes structured tool results without native fields"
+      ]
+    },
+    {
+      "file": "src/desktop/services/design-agent-service.test.ts",
+      "tests": [
+        "discards unsolicited export and its success reply while finishing the canvas result",
+        "applies the model-generated semantic name to an automatically named first project request",
+        "observes a reference without judging it as the final output or consuming a correction (explicit purpose: true)",
+        "observes a reference without judging it as the final output or consuming a correction (explicit purpose: false)",
+        "checks the requested ratio from metadata and carries its dimensions into automatic correction",
+        "starts a fresh edit and correction allowance on the same failed image in a new user request",
+        "finishes a new successful request independently of old failures and keeps the original size fallback",
+        "does not export an older accepted image that conflicts with the new request ratio",
+        "replans an empty response to a new ratio request instead of returning an old partial outcome",
+        "streams public planning commentary before receiving a complete tool plan",
+        "routes ordinary post-tool conclusion text into the answer channel instead of thinking",
+        "streams discuss arguments in native mode before validation and never executes an unfinished plan",
+        "streams discuss arguments in structured mode before validation and never executes an unfinished plan",
+        "uses the new request allowance for automatic correction after earlier image usage",
+        "replans after a long historical response without dropping the current goal",
+        "runs a planned correction and checks the edited image with the original criteria",
+        "automatically corrects a failed inspection once in a model-planned run",
+        "applies new discussion guidance before any automatic edit for an older failed inspection",
+        "uses the selected model protocol and bounded project context for app-owned planning",
+        "keeps planner subtools inside the single propose_steps call",
+        "retries once with a protocol correction when a structured planner response is invalid",
+        "plans conversation using native with current project references and a disabled compatibility flag",
+        "plans conversation using structured with current project references and a disabled compatibility flag",
+        "fits a 5000-character goal exactly once under default planner limits",
+        "keeps the asset catalog optional and bounded while retaining the attached image"
+      ]
+    }
+  ],
+  "note": "Broad regression suite is not green. Windows CI separately checks update tooling, production QR rendering, installer metadata and packaged storage. Actual installed Windows upgrade and live Feishu authorization remain unverified."
+}

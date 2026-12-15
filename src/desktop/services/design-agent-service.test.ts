@@ -1897,3 +1897,82 @@ it('keeps refusing oversized recent instructions after a bounded successful summ
     expect(resumed.run.state).toBe('paused');
   } finally { await reopened?.runtime.shutdown(); await f.close(); }
 });
+
+
+it('passes a separate managed face reference to the image provider through the native agent tool', async () => {
+  const f = await fixture();
+  try {
+    const reference = await sharp({ create: { width: 20, height: 20, channels: 3, background: '#eeddcc' } }).png().toBuffer();
+    const assets = createAssetStore(f.workspace);
+    const imported = await assets.importAssets({ libraryId: f.libraryId, projectId: f.projectId, items: [{ name: 'face.png', mimeType: 'image/png', data: reference }] });
+    const faceId = imported[0]!.status === 'success' ? imported[0]!.asset.id : '';
+    const edit = vi.fn(f.adapter.editImage); f.adapter.editImage = edit;
+    const chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(singleTool('edit-image', { sourceAssetId: f.sourceAssetId, referenceAssetIds: [faceId], prompt: 'Apply the attached face while preserving the original pose' })).mockResolvedValue(singleTool('discuss', { purpose: 'reply', message: 'Image saved.' }));
+    f.adapter.chat = chat;
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Use this face and keep the original pose' }); await f.service.runtime.flush();
+    expect(edit).toHaveBeenCalledOnce();
+    const sent = edit.mock.calls[0]![0];
+    expect(sent.referenceImages).toHaveLength(1);
+    expect(Buffer.from(await sent.referenceImages![0]!.arrayBuffer())).toEqual(reference);
+    expect(f.taskService.listTasks()[0]?.contextAssetIds).toEqual([faceId]);
+    expect(chat.mock.calls[0]![0].tools?.find((tool) => tool.function.name === 'edit-image')?.function.parameters).toHaveProperty('properties.referenceAssetIds');
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+  } finally { await f.close(); }
+});
+
+it('waits for explicit authorization after a paid edit loses its connection', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.editImage = async () => { f.imageCalls.push('edit'); throw Object.assign(new Error('connection lost'), { kind: 'http', providerCode: 'ECONNRESET' }); };
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Edit this image', steps: [{ id: 'edit', tool: 'edit-image', params: { sourceAssetId: f.sourceAssetId, prompt: 'Change the background' } }] }); await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'waiting-approval', pauseReason: 'PROVIDER_RESULT_UNKNOWN', steps: [{ state: 'unknown' }], approvals: [{ kind: 'retry-unknown', state: 'pending' }] });
+    expect(f.taskService.listTasks()).toEqual([expect.objectContaining({ state: 'unknown', providerFailure: { kind: 'http', providerCode: 'ECONNRESET' } })]);
+    await f.service.runtime.resume(run.id); await f.service.runtime.flush();
+    expect(f.imageCalls).toEqual(['edit']);
+  } finally { await f.close(); }
+});
+
+
+it('retains the face reference in an automatic corrective edit', async () => {
+  const f = await fixture();
+  try {
+    const reference = await sharp({ create: { width: 20, height: 20, channels: 3, background: '#ffeecc' } }).png().toBuffer();
+    const imported = await createAssetStore(f.workspace).importAssets({ libraryId: f.libraryId, projectId: f.projectId, items: [{ name: 'face.png', mimeType: 'image/png', data: reference }] });
+    const faceId = imported[0]!.status === 'success' ? imported[0]!.asset.id : '';
+    const edit = vi.fn(f.adapter.editImage); f.adapter.editImage = edit;
+    f.adapter.analyzeVision = async () => ({ text: '{"verdict":"needs-review","summary":"Face needs correction","issues":["Match the reference face"]}', cost: null });
+    let calls = 0;
+    f.adapter.chat = async () => {
+      calls++;
+      if (calls === 1) return singleTool('edit-image', { sourceAssetId: f.sourceAssetId, referenceAssetIds: [faceId], prompt: 'Use the attached face' });
+      if (calls === 2) {
+        const current = f.service.runtime.list(f.projectId)[0]!;
+        return singleTool('inspect-image', { sourceStepId: current.steps[0]!.id, purpose: 'output', brief: 'Check the face' });
+      }
+      return singleTool('discuss', { purpose: 'reply', message: 'Review the result.' });
+    };
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Use the attached face and check the result' }); await f.service.runtime.flush();
+    expect(edit).toHaveBeenCalledTimes(2);
+    expect(edit.mock.calls[1]![0].referenceImages).toHaveLength(1);
+    expect(Buffer.from(await edit.mock.calls[1]![0].referenceImages![0]!.arrayBuffer())).toEqual(reference);
+    expect(f.service.runtime.get(run.id)?.budget.used.imageCalls).toBe(2);
+  } finally { await f.close(); }
+});
+
+
+it('binds a native corrective edit to the failed inspection without spending an invalid tool attempt', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.analyzeVision = async () => ({ text: '{"verdict":"needs-review","summary":"The requested face has not changed","issues":["Apply the requested face"]}', cost: null });
+    f.adapter.chat = vi.fn(f.adapter.chat)
+      .mockResolvedValueOnce(singleTool('inspect-image', { sourceAssetId: f.sourceAssetId, purpose: 'output', brief: 'Check whether the requested change is visible' }))
+      .mockResolvedValueOnce(singleTool('edit-image', { sourceAssetId: f.sourceAssetId, prompt: 'Make the requested change visible' }))
+      .mockResolvedValue(singleTool('discuss', { purpose: 'reply', message: 'Review the updated image.' }));
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '这不就是原图吗？' }); await f.service.runtime.flush();
+    const result = f.service.runtime.get(run.id)!;
+    expect(f.imageCalls).toEqual(['edit']);
+    expect(result.steps[1]).toMatchObject({ tool: 'edit-image', state: 'completed', correctionOf: result.steps[0]!.id, dependsOn: [result.steps[0]!.id], attempt: 1 });
+    expect(result.steps.some((step) => step.errorCode === 'AGENT_CORRECTION_LINEAGE_INVALID')).toBe(false);
+    expect(result.budget.used.imageCalls).toBe(1);
+  } finally { await f.close(); }
+});
