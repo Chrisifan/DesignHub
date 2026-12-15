@@ -21,6 +21,38 @@ const openAddEditor = async () => {
   fireEvent.click(button);
 };
 
+it('does not invent a planning model from a saved credential when only an image model is configured', async () => {
+  const config: ProviderConfig = { ...legacy, conversation: { baseUrl: '', models: {} } };
+  render(<ProviderModelManager {...props()} configs={{ 'openai-compatible': config }} onCheckCredential={async (account) => account.startsWith('openai-compatible:')} />);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add model configuration' })).toBeEnabled());
+  const list = screen.getByLabelText('Configured providers');
+  expect(within(list).getAllByRole('region')).toHaveLength(1);
+  expect(within(list).getByRole('region', { name: 'OpenAI compatible · Image generation & editing' })).toHaveTextContent('image-old');
+  expect(within(list).queryByRole('region', { name: /Planning/ })).not.toBeInTheDocument();
+});
+
+it.each([
+  ['credentials alone', {}, true],
+  ['endpoints and unassigned model catalogs', { 'openai-compatible': {
+    conversation: { baseUrl: 'https://relay.example/v1', models: {}, availableModels: ['chat-unassigned'] },
+    image: { baseUrl: 'https://images.example/v1', imageTransport: 'images' as const, models: {}, availableModels: ['image-unassigned'] },
+  } }, false],
+])('does not show model configurations for %s', async (_name, configs, hasKey) => {
+  render(<ProviderModelManager {...props()} configs={configs} onCheckCredential={async () => hasKey} />);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add model configuration' })).toBeEnabled());
+  expect(within(screen.getByLabelText('Configured providers')).queryAllByRole('region')).toHaveLength(0);
+});
+
+it('keeps assigned models visible and editable when their credential is missing', async () => {
+  render(<ProviderModelManager {...props()} onCheckCredential={async () => false} />);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add model configuration' })).toBeEnabled());
+  const row = screen.getByRole('region', { name: 'OpenAI compatible · Planning' });
+  expect(within(row).getByText('chat-old')).toBeVisible();
+  expect(within(row).getByRole('img', { name: 'Missing key' })).toBeVisible();
+  fireEvent.click(within(row).getByRole('button', { name: 'Edit' }));
+  expect(screen.getByRole('radio', { name: /chat-old/ })).toBeChecked();
+});
+
 it.each([
   ['no-search-call', 'completed native search'], ['no-sources', 'usable sources'],
   ['invalid-json', 'valid JSON'], ['unexpected-response', 'API protocol'],

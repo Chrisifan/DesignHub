@@ -1,5 +1,6 @@
-import { createLarkChannel, registerApp } from '@larksuite/channel';
+import { createLarkChannel, registerApp, normalize, type NormalizedMessage } from '@larksuite/channel';
 import { toDataURL } from 'qrcode/lib/server.js';
+import type { FeishuInboundMessage } from './feishu-agent-bridge';
 import type { FeishuRegistrationOptions, FeishuTransport, FeishuTransportOptions } from './feishu-connection';
 
 const ignore = () => undefined;
@@ -31,6 +32,14 @@ export const registerFeishuApp = ({ signal, onQRCodeReady }: FeishuRegistrationO
     }).then(resolve, reject).finally(() => { signal.removeEventListener('abort', aborted); });
   });
 };
+
+export const toFeishuInboundMessage = (message: NormalizedMessage): FeishuInboundMessage => ({
+  messageId: message.messageId, chatId: message.chatId, chatType: message.chatType,
+  senderId: message.senderId, senderType: message.senderType, senderIsBot: message.senderIsBot,
+  content: message.content, rawContentType: message.rawContentType,
+  replyToMessageId: message.replyToMessageId, rootId: message.rootId, threadId: message.threadId,
+  resources: message.resources.map(({ type, fileKey, fileName }) => ({ type, fileKey, fileName })),
+});
 
 export const createFeishuSdkTransport = (options: FeishuTransportOptions): FeishuTransport => {
   let stopped = false;
@@ -66,7 +75,7 @@ export const createFeishuSdkTransport = (options: FeishuTransportOptions): Feish
     logger: silentLogger,
     handshakeTimeoutMs: 8_000,
     safety: {
-      chatQueue: { enabled: true, mergeWhileBusy: false },
+      chatQueue: { enabled: false, mergeWhileBusy: false },
       batch: { text: { delayMs: 0, longDelayMs: 0, maxMessages: 1 }, media: { delayMs: 0, maxItems: 1 } },
     },
     keepalive: { enabled: true, onUnrecoverable: () => { observeRecovery(); reportError(); } },
@@ -74,16 +83,7 @@ export const createFeishuSdkTransport = (options: FeishuTransportOptions): Feish
   const unsubscribe = channel.on({
     message: async (message) => {
       if (message.chatType !== 'p2p' || message.senderType !== 'user' || message.senderIsBot) return;
-      await options.onMessage({
-        messageId: message.messageId,
-        chatId: message.chatId,
-        chatType: message.chatType,
-        senderId: message.senderId,
-        senderType: message.senderType,
-        senderIsBot: message.senderIsBot,
-        content: message.content,
-        resources: message.resources.map(({ type, fileKey, fileName }) => ({ type, fileKey, fileName })),
-      });
+      await options.onMessage(toFeishuInboundMessage(message));
     },
     reconnecting: () => {
       if (stopped) return;
@@ -103,8 +103,21 @@ export const createFeishuSdkTransport = (options: FeishuTransportOptions): Feish
       try { channel.rawWsClient?.close({ force: true }); }
       finally { await channel.disconnect(); }
     },
-    sendText: async (chatId, text) => { await channel.send(chatId, { text }); },
-    sendImage: async (chatId, bytes) => { await channel.send(chatId, { image: { source: Buffer.from(bytes) } }); },
+    sendText: async (chatId, text) => (await channel.send(chatId, { text })).messageId,
+    sendImage: async (chatId, bytes) => (await channel.send(chatId, { image: { source: Buffer.from(bytes) } })).messageId,
+    readMessage: async (id) => {
+      // SDK fetchMessage fabricates an empty chat_id. Normalize the raw API items
+      // with their verified conversation ID instead of discarding every quotation.
+      const items = await channel.fetchRawMessage(id);
+      const parent = items.find(item => item.message_id === id);
+      const chatId = (parent as (typeof parent & { chat_id?: unknown }))?.chat_id;
+      if (!parent || typeof chatId !== 'string' || !chatId) return undefined;
+      const message = await normalize({
+        sender: { sender_id: { open_id: parent.sender?.id }, sender_type: parent.sender?.sender_type },
+        message: { message_id: id, chat_id: chatId, chat_type: 'p2p', message_type: parent.msg_type ?? 'text', content: parent.body?.content ?? '{}', create_time: parent.create_time === undefined ? undefined : String(parent.create_time), mentions: parent.mentions },
+      }, { botIdentity: { openId: '', name: '' }, stripBotMentions: false, fetchSubMessages: mid => mid === id ? Promise.resolve(items) : channel.fetchRawMessage(mid) });
+      return toFeishuInboundMessage(message);
+    },
     downloadImage: (messageId, fileKey) => channel.downloadResource(messageId, fileKey, 'image'),
   };
 };

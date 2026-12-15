@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import sharp from 'sharp';
 import type { EvidenceSource } from '../../features/agent/evidence';
 import { withDeadline } from '../../features/agent/execution-policy';
 
@@ -29,12 +30,15 @@ const publicUrl = async (source: string, resolve: (hostname: string) => Promise<
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.port && !['80', '443'].includes(url.port)
     || !hostname.includes('.') && !isIP(hostname) || /(?:^|\.)(?:localhost|local|internal|test|invalid)$/u.test(hostname)) throw new Error('SEARCH_URL_NOT_PUBLIC');
   const addresses = isIP(hostname) ? [hostname] : await resolve(hostname);
-  if (!addresses.length || addresses.some((address) => !publicAddress(address))) throw new Error('SEARCH_URL_NOT_PUBLIC');
+  // Fake-IP proxies preserve the original HTTPS hostname for routing and certificate
+  // verification. Never allow this exception for literal IPs, HTTP, or private LAN IPs.
+  const proxyAddress = (address: string) => url.protocol === 'https:' && !isIP(hostname) && /^198\.(?:18|19)\./u.test(address) && isIP(address) === 4;
+  if (!addresses.length || addresses.some((address) => !publicAddress(address) && !proxyAddress(address))) throw new Error('SEARCH_URL_NOT_PUBLIC');
   url.hash = '';
   return url.href;
 };
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
-const readResponse = async (response: Response, maximum: number, signal: AbortSignal): Promise<unknown> => {
+const readBytes = async (response: Response, maximum: number, signal: AbortSignal): Promise<Uint8Array> => {
   if (Number(response.headers.get('content-length')) > maximum) throw new Error('SEARCH_RESPONSE_TOO_LARGE');
   const reader = response.body?.getReader();
   if (!reader) throw new Error('SEARCH_RESPONSE_INVALID');
@@ -56,7 +60,7 @@ const readResponse = async (response: Response, maximum: number, signal: AbortSi
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-  try { return JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new Error('SEARCH_RESPONSE_INVALID'); }
+  return bytes;
 };
 export const createAgentSearch = (options: AgentSearchOptions) => {
   const resolve = options.resolveHost ?? (async (hostname: string) => (await lookup(hostname, { all: true, verbatim: true })).map(({ address }) => address));
@@ -73,7 +77,9 @@ export const createAgentSearch = (options: AgentSearchOptions) => {
     const requested = endpoint === 'extract' ? await Promise.all((body.urls as string[]).map((url) => publicUrl(url, resolve))) : undefined;
     const response = await (options.fetch ?? fetch)(`${base.href.replace(/\/$/u, '')}/${endpoint}`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, ...(requested ? { urls: requested } : {}) }), signal: child, redirect: 'error' });
     if (!response.ok) throw new Error(`SEARCH_HTTP_${response.status}`);
-    const payload = await readResponse(response, maximum, child);
+    const bytes = await readBytes(response, maximum, child);
+    let payload: unknown;
+    try { payload = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new Error('SEARCH_RESPONSE_INVALID'); }
     if (!record(payload) || !Array.isArray(payload.results)) throw new Error('SEARCH_RESPONSE_INVALID');
     const sources: EvidenceSource[] = [];
     for (const result of payload.results.slice(0, 5)) {
@@ -94,6 +100,23 @@ export const createAgentSearch = (options: AgentSearchOptions) => {
     throw new Error('SEARCH_REQUEST_FAILED');
   });
   return {
+    readImage: (url: string, signal?: AbortSignal): Promise<{ base64: string; mimeType: string }> => withDeadline(signal, options.timeoutMs ?? 30000, 'SEARCH_TIMEOUT', async (child) => {
+      if (!options.settings.enabled) throw new Error('SEARCH_NOT_CONFIGURED');
+      const checked = await publicUrl(url, resolve);
+      const response = await (options.fetch ?? fetch)(checked, { signal: child, redirect: 'error' });
+      if (!response.ok) throw new Error(`SEARCH_HTTP_${response.status}`);
+      if (!/^image\/(?:png|jpeg|webp|gif|avif)(?:;|$)/iu.test(response.headers.get('content-type') ?? '')) throw new Error('SEARCH_IMAGE_INVALID');
+      const bytes = await readBytes(response, 8 * 1024 * 1024, child);
+      try {
+        const output = await sharp(Buffer.from(bytes), { animated: false, limitInputPixels: 40_000_000 }).resize({ width: 2048, height: 2048, fit: 'inside', withoutEnlargement: true }).png().toBuffer();
+        child.throwIfAborted();
+        return { base64: output.toString('base64'), mimeType: 'image/png' };
+      } catch (error) { child.throwIfAborted(); throw new Error('SEARCH_IMAGE_INVALID', { cause: error }); }
+    }).catch((error: unknown) => {
+      signal?.throwIfAborted();
+      if (error instanceof Error && /^SEARCH_[A-Z0-9_]+$/u.test(error.message)) throw error;
+      throw new Error('SEARCH_REQUEST_FAILED');
+    }),
     search: async (query: string, signal?: AbortSignal): Promise<EvidenceSource[]> => {
       if (typeof query !== 'string' || !query.trim() || query.length > 2000) throw new Error('SEARCH_QUERY_INVALID');
       return request('search', { query: query.trim(), max_results: 5, search_depth: 'basic', include_answer: false, include_raw_content: false }, signal);

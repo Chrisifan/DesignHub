@@ -37,3 +37,22 @@ it('rejects an oversized update before replacing the last readable state', async
   })).rejects.toThrow('FEISHU_STATE_INVALID');
   expect(await store.load()).toMatchObject({ appId: 'cli_saved', ownerId: 'owner', bindings: [] });
 });
+
+it('restores optional reply and thread mappings while retaining compatibility with old bindings', async () => {
+  const root = await directory(); const store = createFeishuStateStore(root);
+  await store.update(state => { state.bindings.push({ chatId: 'chat', libraryId: 'library', projectId: 'old', active: true, sentKeys: [] }); });
+  expect((await createFeishuStateStore(root).load()).bindings[0].messageLinks).toBeUndefined();
+  await store.update(state => { state.bindings[0].messageLinks = [{ messageId: 'message', runId: 'run' }]; state.bindings[0].threadIds = ['thread']; });
+  expect((await createFeishuStateStore(root).load()).bindings[0]).toMatchObject({ messageLinks: [{ messageId: 'message', runId: 'run' }], threadIds: ['thread'] });
+  await expect(store.update(state => { state.bindings[0].messageLinks = [{ messageId: '' }]; })).rejects.toThrow('FEISHU_STATE_INVALID');
+});
+
+it('preserves scoped interaction tokens and consumption across restart and rejects malformed records', async () => {
+  const root = await directory(); const store = createFeishuStateStore(root);
+  const interaction = { token: 'fi-' + 'a'.repeat(32), runId: 'run', kind: 'approval' as const, targetId: 'approval', fingerprint: 'b'.repeat(64), appId: 'cli_test', ownerId: 'owner', messageId: 'prompt', status: 'pending' as const };
+  await store.update(state => { state.bindings.push({ chatId: 'chat', libraryId: 'library', projectId: 'project', runId: 'run', active: true, sentKeys: [], interactions: [interaction] }); });
+  await createFeishuStateStore(root).update(state => { state.bindings[0].interactions![0].status = 'consumed'; });
+  expect((await store.load()).bindings[0].interactions![0]).toEqual({ ...interaction, status: 'consumed' });
+  await expect(store.update(state => { state.bindings[0].interactions![0].fingerprint = 'not-a-hash'; })).rejects.toThrow('FEISHU_STATE_INVALID');
+  await expect(store.update(state => { state.bindings[0].interactions!.push(interaction); })).rejects.toThrow('FEISHU_STATE_INVALID');
+});

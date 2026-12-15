@@ -1,4 +1,5 @@
 import { imageTools, type ImageTool } from '../image-tools/target';
+import { normalizeModelContextMetadata, type ModelContextMetadata } from './model-context';
 
 export const providerCapabilities = [
   'conversation',
@@ -44,6 +45,8 @@ export type ProviderConversationConfig = {
   models: ProviderConversationModels;
   /** Model IDs discovered or manually added for this provider; models.conversation remains the selected default. */
   availableModels?: readonly string[];
+  modelLimits?: Readonly<Record<string, ModelContextMetadata>>;
+  modelLimitsScope?: string;
 };
 export type ProviderImageConfig = {
   baseUrl: string;
@@ -198,13 +201,21 @@ const normalizeModels = <T extends string>(value: unknown, allowed: readonly T[]
 };
 
 const normalizeConversationConfig = (value: unknown): ProviderConversationConfig | null => {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['baseUrl', 'models', 'availableModels'])) return null;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['baseUrl', 'models', 'availableModels', 'modelLimits', 'modelLimitsScope'])) return null;
+  if (value.modelLimitsScope !== undefined && (typeof value.modelLimitsScope !== 'string' || !/^[a-f0-9]{64}$/u.test(value.modelLimitsScope))) return null;
   const baseUrl = normalizeBaseUrl(value.baseUrl, true);
   const models = normalizeModels(value.models, conversationCapabilities);
   const rawAvailableModels = value.availableModels;
   if (rawAvailableModels !== undefined && (!Array.isArray(rawAvailableModels) || rawAvailableModels.length > 200 || rawAvailableModels.some((model) => typeof model !== 'string' || !model.trim() || model.trim().length > 128 || /[\u0000-\u001F]/u.test(model)))) return null;
   const availableModels = rawAvailableModels === undefined ? undefined : [...new Set(rawAvailableModels.map((model) => (model as string).trim()))];
-  return baseUrl !== null && models ? { baseUrl, models, ...(availableModels?.length ? { availableModels } : {}) } : null;
+  let modelLimits: Record<string, ModelContextMetadata> | undefined;
+  if (value.modelLimits !== undefined) {
+    if (!isRecord(value.modelLimits) || Object.keys(value.modelLimits).length > 200) return null;
+    const entries = Object.entries(value.modelLimits).map(([id, entry]) => [id, normalizeModelContextMetadata(entry)] as const);
+    if (entries.some(([id, entry]) => !entry || entry.modelId !== id)) return null;
+    modelLimits = Object.fromEntries(entries) as Record<string, ModelContextMetadata>;
+  }
+  return baseUrl !== null && models ? { baseUrl, models, ...(availableModels?.length ? { availableModels } : {}), ...(modelLimits === undefined ? {} : { modelLimits }), ...(typeof value.modelLimitsScope === 'string' ? { modelLimitsScope: value.modelLimitsScope } : {}) } : null;
 };
 
 const normalizeImageConfig = (value: unknown): ProviderImageConfig | null => {

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AgentSettings } from '../../platform/agent-contracts';
+import type { ProviderConfigMap } from '../../features/providers/config';
 import { ConversationSettings } from './ConversationSettings';
 import { LibraryPages } from './LibraryPages';
 
@@ -10,6 +11,7 @@ const settings: AgentSettings = { enabled: false, toolMode: 'native', providerId
 const setup = () => {
   const api = {
     loadAgentSettings: vi.fn(async (): Promise<AgentSettings | null> => structuredClone(settings)),
+    loadProviderConfigs: vi.fn(async (): Promise<ProviderConfigMap | null> => ({})),
     saveAgentSettings: vi.fn<(input: AgentSettings) => Promise<boolean>>(async () => true),
     storeCredential: vi.fn<(account: string, secret: string) => Promise<boolean>>(async () => true),
   };
@@ -17,6 +19,46 @@ const setup = () => {
   return api;
 };
 const ready = async () => { await waitFor(() => expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()); };
+
+it('automatically recognizes model aliases and displays a source-backed capacity and input budget', async () => {
+  const api = setup();
+  api.loadAgentSettings.mockResolvedValue({ ...settings, contextMode: 'auto', context: { maxInputTokens: 16000, modelContextTokens: 20096, reservedOutputTokens: 4096 } });
+  api.loadProviderConfigs.mockResolvedValue({ 'openai-compatible': { conversation: { baseUrl: 'https://proxy.example/v1', models: { conversation: 'gpt-6.1-sol' } }, image: { baseUrl: '', imageTransport: 'images', models: {} } } });
+  render(<ConversationSettings locale="en" />); await ready();
+  expect(screen.getByRole('combobox', { name: 'Context sizing' })).toHaveValue('auto');
+  expect(screen.getByText('ChatGPT 6.1 Sol', { selector: 'strong' })).toBeInTheDocument();
+  expect(screen.getByRole('spinbutton', { name: 'Input context limit' })).toHaveValue(64000);
+  expect(screen.getByRole('spinbutton', { name: 'Model context window' })).toHaveValue(1050000);
+  expect(screen.getByRole('spinbutton', { name: 'Model context window' })).toBeDisabled();
+  expect(screen.getByText(/Official model catalog/u)).toBeInTheDocument();
+  fireEvent.change(screen.getByRole('combobox', { name: 'Context sizing' }), { target: { value: 'manual' } });
+  expect(screen.getByRole('spinbutton', { name: 'Input context limit' })).toBeEnabled();
+});
+
+it('marks an unrecognized model capacity unverified instead of claiming that the fallback is its true window', async () => {
+  const api = setup();
+  api.loadAgentSettings.mockResolvedValue({ ...settings, contextMode: 'auto' });
+  api.loadProviderConfigs.mockResolvedValue({ 'openai-compatible': { conversation: { baseUrl: 'https://proxy.example/v1', models: { conversation: 'unknown-local-model' } }, image: { baseUrl: '', imageTransport: 'images', models: {} } } });
+  render(<ConversationSettings locale="en" />); await ready();
+  expect(screen.getByText(/Capacity unverified/u)).toBeInTheDocument();
+});
+
+it('refreshes a changed default provider without discarding unsaved conversation edits', async () => {
+  const api = setup();
+  api.loadAgentSettings.mockResolvedValue({ ...settings, contextMode: 'auto' });
+  api.loadProviderConfigs.mockResolvedValue({
+    'openai-compatible': { conversation: { baseUrl: 'https://first.example/v1', models: { conversation: 'gpt-6.1-sol' } }, image: { baseUrl: '', imageTransport: 'images', models: {} } },
+    openai: { conversation: { baseUrl: 'https://second.example/v1', models: { conversation: 'gpt-4.1' } }, image: { baseUrl: '', imageTransport: 'images', models: {} } },
+  });
+  render(<ConversationSettings locale="en" />); await ready();
+  expect(screen.getByText('ChatGPT 6.1 Sol', { selector: 'strong' })).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Tavily service URL'), { target: { value: 'https://unsaved.example' } });
+  api.loadAgentSettings.mockResolvedValue({ ...settings, providerId: 'openai', contextMode: 'auto' });
+  fireEvent(window, new Event('designhub:provider-config-changed'));
+  await waitFor(() => expect(screen.getByText('GPT-4.1', { selector: 'strong' })).toBeInTheDocument());
+  expect(screen.getByRole('spinbutton', { name: 'Model context window' })).toHaveValue(1047576);
+  expect(screen.getByLabelText('Tavily service URL')).toHaveValue('https://unsaved.example');
+});
 
 it('loads conversation configuration without exposing an agent opt-in or a task form', async () => {
   setup();
@@ -46,7 +88,7 @@ it('saves edited settings with conversation enabled and keeps secrets only in th
   fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
   expect(await screen.findByText('Saved')).toBeInTheDocument();
   expect(api.storeCredential).toHaveBeenCalledWith('tavily:search', 'secret-value');
-  expect(api.saveAgentSettings).toHaveBeenCalledWith({ enabled: true, toolMode: 'structured', providerId: 'openai-compatible', context: { maxInputTokens: 20000, modelContextTokens: 32768, reservedOutputTokens: 8000 }, search: { enabled: false, baseUrl: 'https://search.new.example' } });
+  expect(api.saveAgentSettings).toHaveBeenCalledWith({ enabled: true, toolMode: 'structured', providerId: 'openai-compatible', contextMode: 'manual', context: { maxInputTokens: 20000, modelContextTokens: 32768, reservedOutputTokens: 8000 }, search: { enabled: false, baseUrl: 'https://search.new.example' } });
   expect(screen.getByLabelText('Tavily API key')).toHaveValue('');
 });
 
@@ -58,7 +100,7 @@ it('preserves saved credentials when the secret input is blank and fills legacy 
   fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
   expect(await screen.findByText('Saved')).toBeInTheDocument();
   expect(api.storeCredential).not.toHaveBeenCalled();
-  expect(api.saveAgentSettings).toHaveBeenCalledWith({ enabled: true, toolMode: 'structured', providerId: 'openai-compatible', context: { maxInputTokens: 16000, modelContextTokens: 20096, reservedOutputTokens: 4096 }, search: { enabled: false, baseUrl: 'https://api.tavily.com' } });
+  expect(api.saveAgentSettings).toHaveBeenCalledWith({ enabled: true, toolMode: 'structured', providerId: 'openai-compatible', contextMode: 'auto', context: { maxInputTokens: 16000, modelContextTokens: 20096, reservedOutputTokens: 4096 }, search: { enabled: false, baseUrl: 'https://api.tavily.com' } });
 });
 
 it('blocks writes after a failed load and lets the user retry loading', async () => {

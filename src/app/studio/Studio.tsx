@@ -140,6 +140,7 @@ export const Studio = ({
   const [view, setView] = useState<View>('projects');
   const [surface, setSurface] = useState<StudioSurface>('projects');
   const [transitionDirection, setTransitionDirection] = useState<'forward' | 'backward'>('forward');
+  const projectListRequestVersion = useRef(0);
   const [projects, setProjects] = useState<Project[]>(initialProjects);
   const renameProjectFromRun = useCallback((run: import('../../features/agent/run-model').AgentRun) => {
     if (!isAgentRun(run) || !run.generatedProjectName || run.messages?.length !== 1 || run.libraryId !== workspace?.libraryId) return;
@@ -251,17 +252,18 @@ export const Studio = ({
       // The home view is vertically centered, so removing the rail here causes a visible layout jump.
       setDesignerOptions(initialDesignerOptions);
       setDraft((current) => ({ ...current, personaId: '' }));
+      const requestVersion = ++projectListRequestVersion.current;
       const request = getDesktopApi().listActiveProjects?.(workspace.libraryId);
       if (!request) {
         setProjects([]);
         setProjectsLoadFailed(true);
       }
       void request?.then((entries) => {
-        if (cancelled) return;
+        if (cancelled || requestVersion !== projectListRequestVersion.current) return;
         if (!entries) { setProjects([]); setProjectsLoadFailed(true); return; }
         setProjectsLoadFailed(false);
         setProjects(entries.map((entry) => toStudioProject(entry, workspace.libraryId)));
-      }).catch(() => { if (!cancelled) { setProjects([]); setProjectsLoadFailed(true); } });
+      }).catch(() => { if (!cancelled && requestVersion === projectListRequestVersion.current) { setProjects([]); setProjectsLoadFailed(true); } });
     }
     setSelected(null);
     setDirectoryOpen(false);
@@ -274,6 +276,51 @@ export const Studio = ({
     setTransitionDirection('forward');
     return () => { cancelled = true; };
   }, [initialDesignerOptions, initialProjects, workspace?.libraryId, locale, projectsReloadKey]);
+  // Refresh externally committed projects without resetting navigation or an open canvas.
+  useEffect(() => {
+    const libraryId = workspace?.libraryId;
+    if (!libraryId) return;
+    let disposed = false;
+    let refreshing = false;
+    let queued = false;
+    let scheduled = false;
+    const refresh = async () => {
+      if (disposed || activeWorkspaceRef.current?.libraryId !== libraryId) return;
+      if (refreshing) { queued = true; return; }
+      const list = getDesktopApi().listActiveProjects;
+      if (!list) return;
+      refreshing = true;
+      const version = ++projectListRequestVersion.current;
+      try {
+        const entries = await list(libraryId);
+        if (!disposed && activeWorkspaceRef.current?.libraryId === libraryId && version === projectListRequestVersion.current && entries) {
+          setProjects(entries.map((entry) => toStudioProject(entry, libraryId)));
+          setProjectsLoadFailed(false);
+        }
+      } catch { /* Retain visible projects during a transient background refresh failure. */ }
+      finally {
+        refreshing = false;
+        if (queued && !disposed) { queued = false; void refresh(); }
+      }
+    };
+    const schedule = () => {
+      if (scheduled || disposed) return;
+      scheduled = true;
+      queueMicrotask(() => { scheduled = false; if (!disposed) void refresh(); });
+    };
+    const unsubscribe = getDesktopApi().onProjectsChanged?.((change) => {
+      if (change?.libraryId === libraryId && typeof change.projectId === 'string' && change.projectId) schedule();
+    });
+    const onVisible = () => { if (document.visibilityState === 'visible') schedule(); };
+    window.addEventListener('focus', schedule);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+      window.removeEventListener('focus', schedule);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [workspace?.libraryId]);
   useEffect(() => {
     let cancelled = false;
     if (!workspace) {

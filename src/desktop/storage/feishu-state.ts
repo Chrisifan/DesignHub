@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export type FeishuBinding = { chatId: string; libraryId: string; projectId: string; runId?: string; active: boolean; sentKeys: string[] };
+export type FeishuInteraction = { token: string; runId: string; kind: 'approval' | 'input' | 'acceptance' | 'clarification'; targetId: string; fingerprint: string; appId: string; ownerId: string; messageId?: string; status: 'pending' | 'consumed' };
+export type FeishuBinding = { chatId: string; libraryId: string; projectId: string; runId?: string; active: boolean; messageLinks?: { messageId: string; runId?: string }[]; threadIds?: string[]; sentKeys: string[]; interactions?: FeishuInteraction[] };
 export type FeishuState = { version: 1; enabled: boolean; appId?: string; ownerId?: string; bindings: FeishuBinding[]; receipts: { id: string; status: 'pending' | 'done' }[] };
 export type FeishuStateStore = { load: () => Promise<FeishuState>; update: (change: (state: FeishuState) => void) => Promise<FeishuState> };
 const emptyState = (): FeishuState => ({ version: 1, enabled: false, bindings: [], receipts: [] });
@@ -14,8 +15,11 @@ const valid = (value: unknown): value is FeishuState => {
   if (value.appId !== undefined && (!text(value.appId) || !/^cli_[a-z0-9_-]+$/iu.test(value.appId))) return false;
   if (value.ownerId !== undefined && !text(value.ownerId)) return false;
   if (!Array.isArray(value.bindings) || value.bindings.length > 200 || !value.bindings.every((binding) => record(binding)
-    && keys(binding, ['chatId', 'libraryId', 'projectId', 'runId', 'active', 'sentKeys'])
+    && keys(binding, ['chatId', 'libraryId', 'projectId', 'runId', 'active', 'sentKeys', 'messageLinks', 'threadIds', 'interactions'])
     && [binding.chatId, binding.libraryId, binding.projectId].every(text) && (binding.runId === undefined || text(binding.runId))
+    && (binding.threadIds === undefined || Array.isArray(binding.threadIds) && binding.threadIds.length <= 128 && binding.threadIds.every(text))
+    && (binding.messageLinks === undefined || Array.isArray(binding.messageLinks) && binding.messageLinks.length <= 256 && binding.messageLinks.every(link => record(link) && keys(link, ['messageId', 'runId']) && text(link.messageId) && (link.runId === undefined || text(link.runId))))
+    && (binding.interactions === undefined || Array.isArray(binding.interactions) && binding.interactions.length <= 512 && binding.interactions.every(entry => record(entry) && keys(entry, ['token', 'runId', 'kind', 'targetId', 'fingerprint', 'appId', 'ownerId', 'messageId', 'status']) && [entry.token, entry.runId, entry.targetId, entry.fingerprint, entry.appId, entry.ownerId].every(text) && /^fi-[a-f0-9]{32}$/u.test(String(entry.token)) && /^[a-f0-9]{64}$/u.test(String(entry.fingerprint)) && ['approval', 'input', 'acceptance', 'clarification'].includes(String(entry.kind)) && ['pending', 'consumed'].includes(String(entry.status)) && (entry.messageId === undefined || text(entry.messageId))) && new Set(binding.interactions.map(entry => entry.token)).size === binding.interactions.length)
     && typeof binding.active === 'boolean' && Array.isArray(binding.sentKeys) && binding.sentKeys.length <= 1024 && binding.sentKeys.every(text))) return false;
   return Array.isArray(value.receipts) && value.receipts.length <= 2000 && value.receipts.every((receipt) => record(receipt)
     && keys(receipt, ['id', 'status']) && text(receipt.id) && ['pending', 'done'].includes(String(receipt.status)));

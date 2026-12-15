@@ -28,3 +28,14 @@ it('migrates saved settings without a provider selection to the compatible provi
     await expect(store.load()).resolves.toMatchObject({ providerId: 'openai-compatible' });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+it('persists an explicit automatic/manual policy and rejects unknown modes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-context-mode-'));
+  try {
+    const store = createAgentSettingsStore(root);
+    const settings = { ...await store.load(), contextMode: 'auto' as const };
+    await store.save(settings);
+    expect(await store.load()).toMatchObject({ contextMode: 'auto' });
+    await expect(store.save({ ...settings, contextMode: 'guessed' } as never)).rejects.toThrow('AGENT_SETTINGS_INVALID');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

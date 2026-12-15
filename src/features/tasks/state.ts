@@ -39,6 +39,8 @@ export const designGenerationSlotIds = ['primary', 'composition', 'expressive'] 
 export const drawingGenerationSlotIds = [...designGenerationSlotIds, 'image-4', 'image-5', 'image-6', 'image-7', 'image-8'] as const;
 export type DesignGenerationSlotId = typeof drawingGenerationSlotIds[number];
 export type DesignGenerationSlotState = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+export const isGeneratedImageDownloadError = (code?: string): boolean => code === 'GENERATED_IMAGE_DOWNLOAD_TIMEOUT'
+  || /^GENERATED_IMAGE_URL_(?:FETCH_FAILED|HTTP_\d{3}|NOT_IMAGE|EMPTY)$/u.test(code ?? '');
 export const canResumeGeneratedOutput = (errorCode?: string): boolean => ![
   'RESULT_ASPECT_RATIO_INVALID', 'RESULT_DIMENSIONS_INVALID', 'INVALID_PROVIDER_IMAGE',
   'WATERMARK_REMOVAL_INCOMPLETE', 'TRANSPARENCY_REQUIRED', 'IMAGE_RESULT_EMPTY',

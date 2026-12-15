@@ -149,3 +149,26 @@ it('validates client diagnostic events and preserves a supplied trace as the tas
   expect(f.sendMessage).toHaveBeenCalledWith('run', 'PRIVATE', undefined, undefined, 'message-follow-up');
   expect(JSON.stringify(records)).not.toContain('PRIVATE');
 });
+
+it('returns persisted delivery and recovery metadata through the trusted agent IPC without changing its shape', async () => {
+  const { createAgentRunRuntime } = await import('../../features/agent/run-runtime');
+  const { resolveAgentDelivery } = await import('../../features/agent/run-delivery');
+  const { isAgentRun } = await import('../../features/agent/run-model');
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const sender = { mainFrame: { url: 'http://localhost:5173/' }, getURL: () => 'http://localhost:5173/' };
+  const library = { library: { libraryId: 'library', openMode: 'writable' } };
+  let searches = 0;
+  const runtime = createAgentRunRuntime({ initializeDelivery: resolveAgentDelivery, persist: async run => { expect(isAgentRun(run)).toBe(true); }, tools: [
+    { name: 'search-web', validate: () => true, execute: async () => { if (++searches === 1) throw new Error('SEARCH_TIMEOUT'); return { acceptance: { status: 'passed', checks: [] } }; } },
+    { name: 'generate-image', validate: () => true, execute: async ({ run }) => ({ artifacts: [{ id: 'output', projectId: run.projectId, kind: 'image', title: 'Poster', assetId: 'image' }], acceptance: { status: 'unverified', checks: [] } }) },
+    { name: 'discuss', validate: () => true, execute: async () => ({ summary: 'Delivered.', acceptance: { status: 'passed', checks: [] } }) },
+  ], planner: async run => run.steps.length < 2 ? { type: 'tool', step: { id: `search-${run.steps.length}`, tool: 'search-web', params: { query: 'official reference' } } }
+    : run.steps.length === 2 ? { type: 'tool', step: { id: 'draw', tool: 'generate-image', params: { prompt: 'Poster' } } } : { type: 'final', text: 'Delivered.' } });
+  registerDesignAgentHandlers({ ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, projectExists: async () => true, resolveService: async () => ({ runtime }), loadSettings: async () => ({ enabled: true }), saveSettings: vi.fn(), chooseExport: vi.fn() } as never);
+  try {
+    const event = { sender, senderFrame: sender.mainFrame };
+    await handlers.get('design-agent:message')!(event, { libraryId: 'library', projectId: 'project', message: 'Create one poster' }); await runtime.flush();
+    const listed = await handlers.get(designAgentChannels.list)!(event, { libraryId: 'library', projectId: 'project' });
+    expect(listed).toMatchObject([{ state: 'completed', delivery: { expectedImageCount: 1 }, steps: [{ state: 'failed' }, { recoveryOf: 'search-0' }, { deliverySlotId: 'image-1' }, { state: 'completed' }] }]);
+  } finally { await runtime.shutdown(); }
+});

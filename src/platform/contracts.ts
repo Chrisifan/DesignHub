@@ -88,6 +88,8 @@ export type ExportProjectDesignInput = {
   archiveCopy?: boolean;
 };
 
+export type ProjectChange = { libraryId: string; projectId: string };
+
 export type DesktopApi = import('./agent-contracts').AgentDesktopApi & import('./feishu-contracts').FeishuDesktopApi & {
   inspectEnvironment?: import('../features/health/model').HealthApi;
   [key: string]: unknown;
@@ -100,6 +102,7 @@ export type DesktopApi = import('./agent-contracts').AgentDesktopApi & import('.
   saveProfile?: (input: { displayName?: string; avatar?: ProfileAvatarInput | null; onboarding?: Partial<AppProfile['onboarding']> }) => Promise<AppProfile | null>;
   getProjectLibraryStatus?: () => Promise<ProjectLibraryStatus | null>;
   chooseProjectLibrary?: () => Promise<ProjectLibraryDescriptor | null>;
+  onProjectsChanged?: (listener: (change: ProjectChange) => void) => () => void;
   listActiveProjects?: (libraryId: string) => Promise<ActiveProject[] | null>;
   createProjectContainer?: (input: CreateProjectContainerInput) => Promise<CreateProjectContainerResult | null>;
   duplicateProject?: (input: DuplicateProjectInput) => Promise<CreateProjectContainerResult | null>;

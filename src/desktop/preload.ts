@@ -6,7 +6,8 @@ import { designAgentChannels } from './ipc/design-agent-channels';
 import { exportPreferenceChannels } from './ipc/register-export-preferences';
 import { providerStatusLoadChannel, providerStatusSaveChannel } from './ipc/providers';
 
-import type { DesktopApi } from '../platform/contracts';
+import { projectChangedChannel } from './ipc/project-events';
+import type { DesktopApi, ProjectChange } from '../platform/contracts';
 import type { AgentRun } from '../features/agent/run-model';
 import { credentialDeleteChannel, credentialStatusChannel, credentialStoreChannel } from './ipc/credentials';
 import { designerArtworkReadChannel, designerLoadChannel, designerSaveChannel } from './ipc/designers';
@@ -55,7 +56,7 @@ const api: DesktopApi = {
   listAgentEvidence: (input) => ipcRenderer.invoke(designAgentChannels.evidence, input),
   openAgentEvidence: (input) => ipcRenderer.invoke(designAgentChannels.evidenceOpen, input),
   loadAgentSettings: () => ipcRenderer.invoke(designAgentChannels.settingsLoad),
-  saveAgentSettings: (input) => ipcRenderer.invoke(designAgentChannels.settingsSave, input),
+  saveAgentSettings: (input) => ipcRenderer.invoke(designAgentChannels.settingsSave, input).then(saved => { if (saved === true) window.dispatchEvent(new Event('designhub:provider-config-changed')); return saved; }),
   chooseAgentExportDirectory: (input) => ipcRenderer.invoke(designAgentChannels.chooseExport, input),
   loadExportDirectory: () => ipcRenderer.invoke(exportPreferenceChannels.load),
   chooseExportDirectory: () => ipcRenderer.invoke(exportPreferenceChannels.choose),
@@ -85,6 +86,11 @@ const api: DesktopApi = {
   saveProfile: (input) => ipcRenderer.invoke(profileSaveChannel, input),
   getProjectLibraryStatus: () => ipcRenderer.invoke(projectLibraryStatusChannel),
   chooseProjectLibrary: () => ipcRenderer.invoke(projectLibraryChooseChannel),
+  onProjectsChanged: (listener) => {
+    const receive = (_event: Electron.IpcRendererEvent, change: ProjectChange) => listener(change);
+    ipcRenderer.on(projectChangedChannel, receive);
+    return () => { ipcRenderer.removeListener(projectChangedChannel, receive); };
+  },
   listActiveProjects: (libraryId) => ipcRenderer.invoke('project:list-active', libraryId),
   createProjectContainer: (input) => ipcRenderer.invoke('project:create', input),
   duplicateProject: (input) => ipcRenderer.invoke('project:duplicate', input),
@@ -116,7 +122,7 @@ const api: DesktopApi = {
   deleteCredential: (connectionId) => ipcRenderer.invoke(credentialDeleteChannel, connectionId),
   hasCredential: (connectionId) => ipcRenderer.invoke(credentialStatusChannel, connectionId),
   loadProviderConfigs: () => ipcRenderer.invoke(providerConfigLoadChannel),
-  saveProviderConfig: (input) => ipcRenderer.invoke(providerConfigSaveChannel, input),
+  saveProviderConfig: (input) => ipcRenderer.invoke(providerConfigSaveChannel, input).then(saved => { if (saved === true) window.dispatchEvent(new Event('designhub:provider-config-changed')); return saved; }),
   discoverProviderModels: (connectionId, draft) => ipcRenderer.invoke(providerModelDiscoveryChannel, { connectionId, ...(draft ? { draft } : {}) }),
   probeProviderSearch: (connectionId) => ipcRenderer.invoke(providerSearchProbeChannel, { connectionId }),
   loadProviderConnectionStatuses: () => ipcRenderer.invoke(providerStatusLoadChannel),

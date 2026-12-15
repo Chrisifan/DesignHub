@@ -122,3 +122,78 @@ it('updates the open project name when the first-message model summary arrives',
   act(() => listeners.forEach((listener) => listener(run)));
   await waitFor(() => expect(screen.getByLabelText('Project name')).toHaveTextContent('Blue poster'));
 });
+
+it('refreshes projects created through Feishu immediately without closing the current canvas', async () => {
+  let persisted = projects;
+  let receive!: (change: { libraryId: string; projectId: string }) => void;
+  const unsubscribe = vi.fn();
+  const listActiveProjects = vi.fn(async () => persisted);
+  window.designhub = { listActiveProjects, onProjectsChanged: listener => { receive = listener; return unsubscribe; } };
+  const view = renderStudio();
+  fireEvent.click(await screen.findByRole('button', { name: 'Open project A older' }));
+  persisted = [...projects, { projectId: 'feishu-new', name: 'From Feishu', updatedAt: '2026-12-14T01:00:00Z' }];
+  act(() => receive({ libraryId: library.libraryId, projectId: 'feishu-new' }));
+  await screen.findByRole('button', { name: 'Open project From Feishu' });
+  expect(screen.getByLabelText('Project name')).toHaveTextContent('A older');
+  view.unmount();
+  expect(unsubscribe).toHaveBeenCalledOnce();
+});
+
+it('ignores foreign project events and catches up project creation on window focus', async () => {
+  let persisted = projects;
+  let receive!: (change: { libraryId: string; projectId: string }) => void;
+  const listActiveProjects = vi.fn(async () => persisted);
+  window.designhub = { listActiveProjects, onProjectsChanged: listener => { receive = listener; return () => undefined; } };
+  renderStudio();
+  await screen.findByRole('button', { name: 'Open project A older' });
+  act(() => receive({ libraryId: 'foreign', projectId: 'new' }));
+  expect(listActiveProjects).toHaveBeenCalledTimes(1);
+  persisted = [...projects, { projectId: 'feishu-new', name: 'Missed event', updatedAt: '2026-12-14T01:00:00Z' }];
+  fireEvent(window, new Event('focus'));
+  await screen.findByRole('button', { name: 'Open project Missed event' });
+});
+
+it('does not let a slow initial project response overwrite a project delivered by an external event', async () => {
+  let resolveInitial!: (entries: ActiveProject[]) => void;
+  let receive!: (change: { libraryId: string; projectId: string }) => void;
+  const latest = [...projects, { projectId: 'feishu-new', name: 'Newest Feishu project', updatedAt: '2026-12-14T01:00:00Z' }];
+  const listActiveProjects = vi.fn<NonNullable<import('../../platform/contracts').DesktopApi['listActiveProjects']>>()
+    .mockImplementationOnce(() => new Promise(resolve => { resolveInitial = resolve; })).mockResolvedValue(latest);
+  window.designhub = { listActiveProjects, onProjectsChanged: listener => { receive = listener; return () => undefined; } };
+  renderStudio();
+  act(() => receive({ libraryId: library.libraryId, projectId: 'feishu-new' }));
+  await screen.findByRole('button', { name: 'Open project Newest Feishu project' });
+  await act(async () => { resolveInitial(projects); });
+  expect(screen.getByRole('button', { name: 'Open project Newest Feishu project' })).toBeInTheDocument();
+});
+
+it('queues another refresh when a second project is committed during an in-flight list request', async () => {
+  let receive!: (change: { libraryId: string; projectId: string }) => void;
+  let finishRefresh!: (entries: ActiveProject[]) => void;
+  const newest = [...projects, { projectId: 'feishu-later', name: 'Later Feishu project', updatedAt: '2026-12-14T01:00:01Z' }];
+  const listActiveProjects = vi.fn<NonNullable<import('../../platform/contracts').DesktopApi['listActiveProjects']>>()
+    .mockResolvedValueOnce(projects).mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; })).mockResolvedValue(newest);
+  window.designhub = { listActiveProjects, onProjectsChanged: listener => { receive = listener; return () => undefined; } };
+  renderStudio();
+  await screen.findByRole('button', { name: 'Open project A older' });
+  act(() => receive({ libraryId: library.libraryId, projectId: 'first' }));
+  await waitFor(() => expect(listActiveProjects).toHaveBeenCalledTimes(2));
+  act(() => receive({ libraryId: library.libraryId, projectId: 'feishu-later' }));
+  await act(async () => { await Promise.resolve(); finishRefresh(projects); });
+  await screen.findByRole('button', { name: 'Open project Later Feishu project' });
+  expect(listActiveProjects).toHaveBeenCalledTimes(3);
+});
+
+it('keeps visible projects after a transient background refresh failure and retries on focus', async () => {
+  const listActiveProjects = vi.fn<NonNullable<import('../../platform/contracts').DesktopApi['listActiveProjects']>>()
+    .mockResolvedValueOnce(projects).mockRejectedValueOnce(new Error('temporarily unavailable'))
+    .mockResolvedValue([...projects, { projectId: 'restored', name: 'Restored Feishu project' }]);
+  window.designhub = { listActiveProjects };
+  renderStudio();
+  await screen.findByRole('button', { name: 'Open project A older' });
+  fireEvent(window, new Event('focus'));
+  await waitFor(() => expect(listActiveProjects).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('button', { name: 'Open project A older' })).toBeInTheDocument();
+  fireEvent(window, new Event('focus'));
+  await screen.findByRole('button', { name: 'Open project Restored Feishu project' });
+});

@@ -1,16 +1,18 @@
+import { agentDeliveryOutputs, agentImageInput, agentMissingDeliverySlots, bindAgentDeliverySlot, producesAgentImage, resolvePlannedAgentDelivery } from './run-delivery';
+import { agentEffectiveStep, agentRecoveredStepIds, agentUnresolvedSteps } from './run-recovery';
 import { diagnosticError, type AgentDiagnostic, type TraceContext } from './diagnostics';
-import { agentRequestSteps, agentRequestUsage, agentBudgetKeys, defaultAgentBudgetLimits, isAcceptanceReport, isAgentArtifact, isAgentIdentifier, isAgentParams, isAgentRun, isAgentRunPreferences, type AcceptanceReport, type AgentBudgetCost, type AgentBudgetLimits, type AgentRun, type AgentRunProgress, type AgentRunSubmitInput, type AgentRunPreferences, type AgentRunTool, type AgentStep, type AgentStepInput, type ApprovalRequest, type AgentContextCompaction, type AgentContextSummary, type AgentContextUsage } from './run-model';
+import { agentRequestSteps, agentRequestUsage, agentBudgetKeys, defaultAgentBudgetLimits, isAcceptanceReport, isAgentArtifact, isAgentIdentifier, isAgentParams, isAgentRun, isAgentRunPreferences, type AcceptanceReport, type AgentBudgetCost, type AgentBudgetLimits, type AgentDelivery, type AgentRun, type AgentRunProgress, type AgentRunSubmitInput, type AgentRunPreferences, type AgentRunTool, type AgentStep, type AgentStepInput, type ApprovalRequest, type AgentContextCompaction, type AgentContextSummary, type AgentContextUsage } from './run-model';
 import { abortable } from '../tasks/cancellation';
 
 export type AgentPlannerResult =
-  | { type: 'tool'; step: AgentStepInput; projectName?: string }
+  | { type: 'tool'; step: AgentStepInput; projectName?: string; delivery?: AgentDelivery }
   | { type: 'final'; text: string; projectName?: string }
   | { type: 'complete'; projectName?: string }
   /** Compatibility for existing runtime integrations; DesignAgentService emits only one action. */
   | AgentStepInput[]
   | { steps: AgentStepInput[]; projectName?: string };
 export type AgentPlannerContextUpdate = { contextSummary?: AgentContextSummary; contextUsage?: AgentContextUsage; contextCompactions?: AgentContextCompaction[] };
-export type AgentRunRuntimeOptions = { onDiagnostic?: (event: AgentDiagnostic) => void | Promise<void>; withDiagnosticContext?: <T>(context: TraceContext, operation: () => Promise<T>) => Promise<T>; readOnly?: boolean; initialRuns?: readonly AgentRun[]; persist: (run: AgentRun) => Promise<void>; onChanged?: (run: AgentRun) => void; onProjectName?: (run: AgentRun, name: string) => Promise<boolean>; tools: readonly AgentRunTool[]; planner?: (run: AgentRun, signal: AbortSignal, publishProgress: (progress: string | Omit<AgentRunProgress, 'messageId'>) => Promise<void>, updateContext: (patch: AgentPlannerContextUpdate) => Promise<boolean>, reserveReasoningCall: () => Promise<boolean>, plannerCallId: string) => Promise<AgentPlannerResult>; canRecoverPaidStep?: (step: AgentStep, run: AgentRun) => boolean; summarizeAcceptance?: (run: AgentRun) => AcceptanceReport; getStepStopReason?: (run: AgentRun, step: AgentStepInput) => string | undefined };
+export type AgentRunRuntimeOptions = { initializeDelivery?: (run: AgentRun, firstTool?: string) => AgentDelivery | undefined; onDiagnostic?: (event: AgentDiagnostic) => void | Promise<void>; withDiagnosticContext?: <T>(context: TraceContext, operation: () => Promise<T>) => Promise<T>; readOnly?: boolean; initialRuns?: readonly AgentRun[]; persist: (run: AgentRun) => Promise<void>; onChanged?: (run: AgentRun) => void; onProjectName?: (run: AgentRun, name: string) => Promise<boolean>; tools: readonly AgentRunTool[]; planner?: (run: AgentRun, signal: AbortSignal, publishProgress: (progress: string | Omit<AgentRunProgress, 'messageId'>) => Promise<void>, updateContext: (patch: AgentPlannerContextUpdate) => Promise<boolean>, reserveReasoningCall: () => Promise<boolean>, plannerCallId: string) => Promise<AgentPlannerResult>; canRecoverPaidStep?: (step: AgentStep, run: AgentRun) => boolean; summarizeAcceptance?: (run: AgentRun) => AcceptanceReport; getStepStopReason?: (run: AgentRun, step: AgentStepInput) => string | undefined };
 export type AgentRunRuntime = { get: (id: string) => AgentRun | undefined; list: (projectId?: string) => AgentRun[]; submit: (input: AgentRunSubmitInput) => Promise<AgentRun>; sendMessage: (id: string, text: string, assetIds?: string[], preferences?: AgentRunPreferences, messageId?: string) => Promise<AgentRun>; pause: (id: string) => Promise<AgentRun>; resume: (id: string) => Promise<AgentRun>; stop: (id: string) => Promise<AgentRun>; updateGoal: (id: string, goal: string) => Promise<AgentRun>; acceptStep: (id: string, stepId: string) => Promise<AgentRun>; provideInput: (id: string, stepId: string, paramsPatch: Record<string, unknown>) => Promise<AgentRun>; adjustBudget: (id: string, limits: Partial<AgentBudgetLimits>) => Promise<AgentRun>; approve: (id: string, approvalId: string, approved?: boolean) => Promise<AgentRun>; flush: () => Promise<void>; shutdown: () => Promise<void>; hasActiveWork: () => boolean };
 const clone = <T>(value: T): T => structuredClone(value);
 const now = () => new Date().toISOString();
@@ -25,7 +27,7 @@ const summarize = (run: AgentRun): AcceptanceReport => {
   run = { ...run, steps: agentRequestSteps(run) };
   const checks = run.steps.flatMap((step) => step.acceptance?.checks.map((check) => ({ ...check, id: `${step.id}-${check.id}`.slice(0, 200) })) ?? []);
   const statuses = run.steps.filter((step) => step.state === 'completed').map((step) => step.acceptance?.status ?? 'unverified');
-  const interrupted = run.steps.some((step) => ['failed', 'blocked', 'unknown', 'waiting-input'].includes(step.state));
+  const interrupted = agentUnresolvedSteps(run).length > 0;
   const status = statuses.length && statuses.every((value) => value === 'passed') && !interrupted ? 'passed' : statuses.some((value) => value === 'passed') || statuses.includes('partial') ? 'partial' : statuses.includes('failed') || interrupted ? 'failed' : 'unverified';
   return { status, checks };
 };
@@ -104,6 +106,20 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
       if (!tool) throw new Error('AGENT_TOOL_UNAVAILABLE');
       if (!tool.validate(clone(step.params), clone(run))) throw new Error('AGENT_TOOL_PARAMS_INVALID');
     }
+    for (const step of proposed) {
+      const comparable = (params: Record<string, unknown>) => JSON.stringify(canonical(Object.fromEntries(Object.entries(params).filter(([key]) => key !== 'title'))));
+      const failed = step.recoveryOf ? run.steps.find((entry) => entry.id === step.recoveryOf)
+        : [...agentRequestSteps(run)].reverse().find((entry) => entry.state === 'failed' && entry.attempt > 0 && entry.tool === step.tool && !(entry.logicalActionId && step.logicalActionId && entry.logicalActionId !== step.logicalActionId) && comparable(entry.params) === comparable(step.params));
+      if (step.deliverySlotId !== undefined && !isAgentIdentifier(step.deliverySlotId)) throw new Error('AGENT_DELIVERY_SLOT_INVALID');
+      if (step.recoveryOf !== undefined && (!isAgentIdentifier(step.recoveryOf) || !failed)) throw new Error('AGENT_RECOVERY_INVALID');
+      if (failed) {
+        const sameSource = !(failed.logicalActionId && step.logicalActionId && failed.logicalActionId !== step.logicalActionId) && (comparable(failed.params) === comparable(step.params) || step.tool === 'search-web' && Boolean(failed.logicalActionId && failed.logicalActionId === step.logicalActionId)
+          || Boolean(tools.get(step.tool)?.imageEdit && imageEditLineage(run, failed.params) && imageEditLineage(run, failed.params) === imageEditLineage(run, step.params)));
+        if (failed.state !== 'failed' || failed.tool !== step.tool || !agentRequestSteps(run).includes(failed) || !sameSource) throw new Error('AGENT_RECOVERY_INVALID');
+        step.recoveryOf = failed.id;
+        step.dependsOn = step.dependsOn?.filter((id) => id !== failed.id);
+      }
+    }
     const combined = [...run.steps, ...proposed.map((step) => ({ ...clone(step), messageId: run.messages?.at(-1)?.id, dependsOn: [...new Set([...(step.dependsOn ?? []), ...(step.correctionOf && allIds.has(step.correctionOf) ? [step.correctionOf] : [])])], state: 'pending' as const, attempt: 0, paid: tools.get(step.tool)?.paid ?? false }))];
     const visiting = new Set<string>(); const visited = new Set<string>();
     const visit = (id: string): void => {
@@ -133,18 +149,14 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
     if (artifact?.sourceStepId) return `step:${artifact.sourceStepId}`;
     return sourceAssetId ? `asset:${sourceAssetId}` : undefined;
   };
-  const repeatedSuccessfulImageEdit = (run: AgentRun, candidate: AgentStepInput, messageId: string): boolean => {
-    const tool = tools.get(candidate.tool);
-    if (!tool?.imageEdit) return false;
-    if (candidate.correctionOf) {
-      const failedInspection = run.steps.find((step) => step.id === candidate.correctionOf && step.messageId === messageId
-        && step.tool === 'inspect-image' && step.state === 'completed' && step.acceptance?.status === 'failed');
-      if (failedInspection) return false;
-    }
+  const canonical = (value: unknown): unknown => typeof value === 'string' ? value.trim().replace(/\s+/gu, ' ')
+    : Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, entry]) => [key, canonical(entry)])) : value;
+  const operationSignature = (step: AgentStepInput) => JSON.stringify([step.tool, canonical(Object.fromEntries(Object.entries(step.params).filter(([key]) => !['sourceAssetId', 'sourceArtifactId', 'sourceStepId', 'title'].includes(key))))]);
+  const repeatedSuccessfulImageEdit = (run: AgentRun, candidate: AgentStepInput): AgentStep | undefined => {
+    if (!tools.get(candidate.tool)?.imageEdit || candidate.correctionOf) return undefined;
     const lineage = imageEditLineage(run, candidate.params);
-    if (!lineage) return false;
-    return agentRequestSteps(run).some((step) => step.messageId === messageId && step.state === 'completed'
-      && tools.get(step.tool)?.imageEdit && imageEditLineage(run, step.params) === lineage);
+    return lineage ? agentRequestSteps(run).find((step) => step.state === 'completed' && !step.reusedFrom && tools.get(step.tool)?.imageEdit
+      && imageEditLineage(run, step.params) === lineage && operationSignature(step) === operationSignature(candidate)) : undefined;
   };
   const requestApproval = (run: AgentRun, kind: ApprovalRequest['kind'], step: Pick<AgentStep, 'id' | 'tool' | 'params'>, reason: string, requestedLimits?: Partial<AgentBudgetLimits>) => {
     const key = fingerprint(run, step);
@@ -175,11 +187,14 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
     for (const step of run.steps) {
       step.unknownRetryAuthorized = false;
       step.dependsOn = step.dependsOn.filter((id) => retainedIds.has(id));
+      if (step.recoveryOf && !retainedIds.has(step.recoveryOf)) delete step.recoveryOf;
     }
     for (const approval of run.approvals) if (approval.state === 'pending' || approval.state === 'approved') { approval.state = 'expired'; approval.resolvedAt = now(); }
     run.revision++;
     run.budget.requestStart = clone(run.budget.used);
     run.corrections = {};
+    run.consecutivePlanFailures = 0;
+    run.delivery = options.initializeDelivery?.(clone(run));
     run.pendingGuidance = false;
     run.progress = undefined;
     run.planningComplete = !options.planner;
@@ -233,9 +248,46 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
 
   const execute = async (id: string, controller: AbortController): Promise<void> => {
     const run = required(id);
+    const ensureDelivery = (firstTool?: string) => {
+      if (!run.delivery) run.delivery = options.initializeDelivery?.(clone(run), firstTool);
+      if (run.delivery?.mode === 'review') {
+        const refreshed = options.initializeDelivery?.(clone(run), firstTool);
+        for (const slot of run.delivery.slots) if (!slot.sourceAssetId) slot.sourceAssetId = refreshed?.slots.find((entry) => entry.id === slot.id)?.sourceAssetId;
+      }
+      // Old records get slot links only when execution is explicitly resumed.
+      if (run.delivery) for (const step of agentRequestSteps(run)) if (step.state === 'completed' && !step.deliverySlotId && !step.reusedFrom && producesAgentImage(step.tool)) {
+        try { bindAgentDeliverySlot(run, step); } catch { /* Extra historical outputs do not authorize new image requests. */ }
+      }
+    };
+    const allowFinalization = async (): Promise<boolean> => {
+      ensureDelivery();
+      if (!run.delivery) return true;
+      if (run.delivery.expectedImageCount < 1 || run.delivery.expectedImageCount > 8) {
+        run.state = 'waiting-input'; run.pauseReason = 'AGENT_DELIVERY_CLARIFICATION'; run.progress = undefined;
+        await save(run); return false;
+      }
+      const missing = agentMissingDeliverySlots(run);
+      if (!missing.length) return true;
+      const outputCount = agentDeliveryOutputs(run).size;
+      const previous = run.delivery.completionAttempts;
+      const count = previous?.outputCount === outputCount ? previous.count + 1 : 1;
+      run.delivery.completionAttempts = { count, outputCount };
+      run.progress = undefined; run.planningComplete = false;
+      if (count >= 2 || !options.planner) { run.state = 'waiting-input'; run.pauseReason = 'AGENT_DELIVERY_INCOMPLETE'; }
+      await emit(run, 'delivery.completion.rejected', { reason: 'AGENT_DELIVERY_INCOMPLETE', attempt: count });
+      await save(run); return false;
+    };
+    const rejectPlan = async (step: Pick<AgentStep, 'tool' | 'errorCode'>) => {
+      run.consecutivePlanFailures = Math.min(3, (run.consecutivePlanFailures ?? 0) + 1);
+      if (run.consecutivePlanFailures >= 3) {
+        run.state = 'paused'; run.pauseReason = 'AGENT_REPEATED_PLAN_FAILURE';
+        await emit(run, 'agent.loop-guard.triggered', { tool: step.tool, reason: step.errorCode, attempt: run.consecutivePlanFailures });
+      }
+    };
     const pauseOnRepeatedToolFailure = async (step: Pick<AgentStep, 'id' | 'tool' | 'errorCode'>): Promise<void> => {
-      if (!step.errorCode || !loopGuardErrors.has(step.errorCode)) return;
-      const matchingFailures = agentRequestSteps(run).filter((entry) => entry.tool === step.tool && entry.state === 'failed' && entry.errorCode === step.errorCode);
+      const webFailure = ['search-web', 'read-web'].includes(step.tool) && /^(?:SEARCH_|PROVIDER_SEARCH_)/u.test(step.errorCode ?? '');
+      if (!step.errorCode || !loopGuardErrors.has(step.errorCode) && !webFailure) return;
+      const matchingFailures = agentRequestSteps(run).filter((entry) => entry.tool === step.tool && entry.state === 'failed' && (webFailure ? /^(?:SEARCH_|PROVIDER_SEARCH_)/u.test(entry.errorCode ?? '') : entry.errorCode === step.errorCode));
       if (matchingFailures.length < 2) return;
       run.state = 'paused';
       run.pauseReason = 'AGENT_REPEATED_TOOL_FAILURE';
@@ -251,12 +303,13 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
         });
         if (run.state !== 'running' || controller.signal.aborted) break;
         for (const step of run.steps) if (step.state === 'pending' && step.dependsOn.some((dependency) => {
-          const source = run.steps.find((entry) => entry.id === dependency)!;
+          const source = agentEffectiveStep(run, dependency)!;
           return ['failed', 'blocked', 'unknown'].includes(source.state) || source.state === 'completed' && source.acceptance?.status !== 'passed' && tools.get(step.tool)?.requiresAcceptedDependencies !== false;
         })) { step.state = 'blocked'; step.errorCode = 'AGENT_DEPENDENCY_UNACCEPTED'; await emit(run, 'tool.blocked', { tool: step.tool, reason: step.errorCode }, traceContext(run, step)); }
+        for (const blocked of run.steps) if (blocked.state === 'blocked' && blocked.dependsOn.length && blocked.dependsOn.every((dependency) => { const source = agentEffectiveStep(run, dependency); return source?.state === 'completed' && (source.acceptance?.status === 'passed' || tools.get(blocked.tool)?.requiresAcceptedDependencies === false); })) { blocked.state = 'pending'; blocked.errorCode = undefined; }
         const unknown = run.steps.find((step) => step.state === 'unknown');
         if (unknown) { requestApproval(run, 'retry-unknown', unknown, 'PROVIDER_RESULT_UNKNOWN'); await save(run); break; }
-        const step = run.steps.find((entry) => entry.state === 'pending' && entry.dependsOn.every((dependency) => run.steps.find((source) => source.id === dependency)?.state === 'completed'));
+        const step = run.steps.find((entry) => entry.state === 'pending' && entry.dependsOn.every((dependency) => agentEffectiveStep(run, dependency)?.state === 'completed'));
         if (!step) {
           const last = run.steps.at(-1);
           if (last?.tool === 'discuss' && last.params.purpose === 'reply' && last.state === 'completed' && (!last.messageId || last.messageId === run.messages?.at(-1)?.id)) run.planningComplete = true;
@@ -278,6 +331,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
                 if (planningController.signal.aborted || controller.signal.aborted || run.state !== 'running' || run.pendingGuidance || run.revision !== planningRevision || planningControllers.get(id) !== planningController) return;
                 const progress = typeof value === 'string' ? { text: value } : value;
                 if (!progress || typeof progress.text !== 'string' || progress.text.length > 12_000 || progress.kind !== undefined && !['thinking', 'reply'].includes(progress.kind) || progress.stepId !== undefined && !isAgentIdentifier(progress.stepId)) throw new Error('AGENT_PROGRESS_INVALID');
+                if (progress.kind === 'reply' && agentMissingDeliverySlots(run).length) return;
                 run.progress = { ...progress, ...(messageId ? { messageId } : {}) };
                 await save(run, true);
               });
@@ -310,36 +364,41 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
               await emit(run, 'planner.completed', { durationMs: Date.now() - planningStartedAt, stepCount: Array.isArray(result) ? result.length : 'type' in result && result.type === 'tool' ? 1 : 'steps' in result ? result.steps.length : 0, plannerResult, tool: !Array.isArray(result) && 'type' in result && result.type === 'tool' ? result.step.tool : undefined }, planningContext);
               if (Array.isArray(result)) { proposed = result; if (!result.length) run.planningComplete = true; }
               else if ('steps' in result) { proposed = result.steps; projectName = result.projectName; }
-              else if (result.type === 'tool') { proposed = [result.step]; projectName = result.projectName; }
+              else if (result.type === 'tool') {
+                if (result.delivery) {
+                  if (result.delivery.messageId !== run.messages?.at(-1)?.id || !producesAgentImage(result.step.tool)) throw new Error('AGENT_DELIVERY_INVALID');
+                  const next = resolvePlannedAgentDelivery(run, result.delivery);
+                  const dispatched = agentRequestSteps(run).some((step) => producesAgentImage(step.tool) && step.attempt > 0);
+                  if (dispatched && JSON.stringify(canonical({ expectedImageCount: next.expectedImageCount, slots: next.slots })) !== JSON.stringify(canonical({ expectedImageCount: run.delivery?.expectedImageCount, slots: run.delivery?.slots }))) throw new Error('AGENT_DELIVERY_INVALID');
+                  if (!dispatched) run.delivery = next;
+                }
+                proposed = [result.step]; projectName = result.projectName;
+              }
               else if (result.type === 'final') { proposed = [{ id: `reply-${crypto.randomUUID()}`, tool: 'discuss', params: { purpose: 'reply', message: result.text } }]; projectName = result.projectName; }
               else { proposed = []; run.planningComplete = true; projectName = result.projectName; }
             } catch (error) {
               await emit(run, planningController.signal.aborted ? 'planner.cancelled' : 'planner.failed', { durationMs: Date.now() - planningStartedAt, error: diagnosticError(error) }, planningContext);
               if (planningController.signal.aborted && run.pendingGuidance && !controller.signal.aborted) continue;
               if (required(id).state === 'waiting-approval' && !controller.signal.aborted) { await save(run); break; }
-              throw error;
+              const code = errorCode(error);
+              if (['AGENT_PLANNER_MULTIPLE_TOOLS', 'AGENT_TOOL_ARGUMENTS_INVALID', 'AGENT_PLANNER_RESPONSE_EMPTY', 'AGENT_DELIVERY_INVALID'].includes(code)) {
+                if (run.steps.length >= 512) throw new Error('AGENT_PLAN_LIMIT');
+                const rejected: AgentStep = { id: `rejected-${crypto.randomUUID()}`, tool: 'planner', params: {}, dependsOn: [], messageId, state: 'failed', attempt: 0, errorCode: code };
+                run.steps.push(rejected); await rejectPlan(rejected); proposed = [];
+              } else throw error;
             } finally {
               controller.signal.removeEventListener('abort', abortPlanning);
               if (planningControllers.get(id) === planningController) planningControllers.delete(id);
             }
             if (controller.signal.aborted || run.state !== 'running') break;
             if (run.pendingGuidance) continue;
+            if ((!proposed.length || proposed.length === 1 && proposed[0]!.tool === 'discuss' && proposed[0]!.params.purpose === 'reply') && !await allowFinalization()) { if (run.state !== 'running') break; continue; }
             const stopReason = proposed.length === 1 ? options.getStepStopReason?.(clone(run), clone(proposed[0]!)) : undefined;
             if (stopReason) {
               if (!isAgentIdentifier(stopReason)) throw new Error('AGENT_PLAN_INVALID');
               run.state = 'waiting-input'; run.pauseReason = stopReason;
               await emit(run, 'agent.loop-guard.triggered', { tool: proposed[0]!.tool, reason: stopReason }, planningContext);
               await save(run); break;
-            }
-            const currentMessage = run.messages?.at(-1);
-            if (proposed.length === 1 && currentMessage && repeatedSuccessfulImageEdit(run, proposed[0]!, currentMessage.id)) {
-              const chinese = /[\u3400-\u9fff]/u.test(currentMessage.text);
-              await emit(run, 'agent.loop-guard.triggered', { tool: proposed[0]!.tool, reason: 'AGENT_SUCCESSFUL_EDIT_LIMIT' }, planningContext);
-              proposed = [{ id: `reply-${crypto.randomUUID()}`, tool: 'discuss', params: {
-                purpose: 'reply', message: chinese
-                  ? '这一轮图片调整已经完成，我先停在当前结果。若还要修改，请指出具体不满意的位置或效果。'
-                  : 'This image has already been edited during this request, so I’m stopping at the latest result. Tell me what still needs to change to continue.',
-              } }];
             }
             if (proposed.length > 1) {
               const first = proposed[0]!;
@@ -348,7 +407,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
               const step: AgentStep = { id: isAgentIdentifier(first.id) && !run.steps.some((entry) => entry.id === first.id) ? first.id : `rejected-${crypto.randomUUID()}`, tool: isAgentIdentifier(first.tool) ? first.tool : 'invalid-tool', params: isAgentParams(first.params) ? clone(first.params) : {}, dependsOn: [], messageId: run.messages?.at(-1)?.id, state: 'failed', attempt: 0, errorCode: error.message, summary: 'Planner returned more than one action. Choose and return exactly one next tool action.' };
               if (run.steps.length >= 512) throw new Error('AGENT_PLAN_LIMIT');
               run.steps.push(step);
-              await pauseOnRepeatedToolFailure(step);
+              await rejectPlan(step);
               proposed = [];
               await emit(run, 'plan.rejected', { plannerResult: 'invalid-action', tool: step.tool, error: diagnosticError(error) }, planningContext);
             }
@@ -360,7 +419,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
               const step: AgentStep = { id: rejected && isAgentIdentifier(rejected.id) && !run.steps.some((entry) => entry.id === rejected.id) ? rejected.id : `rejected-${crypto.randomUUID()}`, tool: safeTool, params: safeParams, dependsOn: [], messageId: run.messages?.at(-1)?.id, state: 'failed', attempt: 0, errorCode: reason.slice(0, 200), summary: `Planner action rejected locally (${reason.slice(0, 120)}). Choose one valid tool action and correct its arguments.` };
               if (run.steps.length >= 512) throw new Error('AGENT_PLAN_LIMIT');
               run.steps.push(step);
-              await pauseOnRepeatedToolFailure(step);
+              await rejectPlan(step);
               await emit(run, 'plan.rejected', { plannerResult: 'invalid-action', tool: safeTool, error: diagnosticError(error) }, planningContext);
               await emit(run, 'tool.rejected', { tool: safeTool, reason }, traceContext(run, step));
             }
@@ -375,14 +434,34 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
             await save(run);
             continue;
           }
+          if (!await allowFinalization()) { if (run.state === 'running') continue; break; }
           run.acceptance = acceptanceFor(run);
-          run.state = run.steps.some((entry) => entry.state === 'waiting-input') ? 'waiting-input' : run.acceptance.status === 'passed' || !run.steps.length ? 'completed' : run.steps.some((entry) => entry.state === 'completed') ? 'partial' : 'failed';
+          const interrupted = agentUnresolvedSteps(run).length > 0 || (run.delivery !== undefined || !options.initializeDelivery) && run.acceptance.checks.some((check) => check.status === 'failed');
+          run.state = run.steps.some((entry) => entry.state === 'waiting-input') ? 'waiting-input' : !interrupted ? 'completed' : run.steps.some((entry) => entry.state === 'completed') ? 'partial' : 'failed';
           await save(run); break;
         }
         const tool = tools.get(step.tool);
-        if (!tool || !tool.validate(clone(step.params), clone(run))) { step.state = 'failed'; step.errorCode = tool ? 'AGENT_TOOL_PARAMS_INVALID' : 'AGENT_TOOL_UNAVAILABLE'; await emit(run, 'tool.rejected', { tool: step.tool, reason: step.errorCode }, traceContext(run, step)); await save(run); continue; }
+        if (!tool || !tool.validate(clone(step.params), clone(run))) { step.state = 'failed'; step.errorCode = tool ? 'AGENT_TOOL_PARAMS_INVALID' : 'AGENT_TOOL_UNAVAILABLE'; await emit(run, 'tool.rejected', { tool: step.tool, reason: step.errorCode }, traceContext(run, step)); await rejectPlan(step); await save(run); continue; }
         const approval = typeof tool.approval === 'function' ? tool.approval(clone(step), clone(run)) : tool.approval;
         if (approval && !run.approvals.some((entry) => entry.kind === 'tool' && entry.state === 'approved' && entry.stepId === step.id && entry.fingerprint === fingerprint(run, step))) { requestApproval(run, 'tool', step, approval); await save(run); break; }
+        const duplicate = repeatedSuccessfulImageEdit(run, step);
+        if (duplicate) {
+          const alreadyReused = agentRequestSteps(run).some((entry) => entry.reusedFrom === duplicate.id);
+          if (agentImageInput(run, duplicate) !== agentImageInput(run, step) || alreadyReused || step.deliverySlotId && duplicate.deliverySlotId && step.deliverySlotId !== duplicate.deliverySlotId) {
+            run.state = 'waiting-input'; run.pauseReason = 'AGENT_DUPLICATE_OPERATION';
+            await emit(run, 'agent.loop-guard.triggered', { tool: step.tool, reason: run.pauseReason }, traceContext(run, step));
+            await save(run); break;
+          }
+          step.state = 'completed'; step.reusedFrom = duplicate.id; step.acceptance = clone(duplicate.acceptance);
+          step.artifactIds = clone(duplicate.artifactIds); step.deliverySlotId = duplicate.deliverySlotId;
+          step.summary = `Reused existing result from step ${duplicate.id}; no new image request was sent.`; step.finishedAt = now();
+          await emit(run, 'tool.reused', { tool: step.tool }, traceContext(run, step));
+          await save(run); continue;
+        }
+        ensureDelivery(step.tool);
+        if (run.delivery && (run.delivery.expectedImageCount < 1 || run.delivery.expectedImageCount > 8)) { await allowFinalization(); break; }
+        try { bindAgentDeliverySlot(run, step); }
+        catch (error) { step.state = 'failed'; step.errorCode = errorCode(error); await rejectPlan(step); await save(run); continue; }
         const cost = typeof tool.budget === 'function' ? tool.budget(clone(step), clone(run)) : tool.budget ?? {};
         const usageBeforeDispatch = clone(run.budget.used);
         const correctionsBeforeDispatch = clone(run.corrections);
@@ -429,6 +508,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
           step.summary = result.summary?.slice(0, 12_000) ?? step.summary; step.taskIds = result.taskIds ?? step.taskIds; step.acceptance = clone(result.acceptance ?? { status: 'unverified', checks: [] });
           step.artifactIds = result.artifacts?.map((artifact) => artifact.id) ?? [];
           run.artifacts.push(...clone(result.artifacts ?? []).map((artifact) => ({ ...artifact, sourceStepId: step.id })));
+          if (!result.waitingInput && step.tool !== 'discuss') run.consecutivePlanFailures = 0;
           step.state = result.waitingInput ? 'waiting-input' : 'completed'; step.finishedAt = now();
           await emit(run, result.waitingInput ? 'tool.waiting-input' : 'tool.completed', { tool: step.tool, attempt: step.attempt, durationMs: Date.now() - Date.parse(step.startedAt!), reason: result.waitingInput, taskIds: step.taskIds }, toolContext);
           if (result.waitingInput) run.pauseReason = result.waitingInput.slice(0, 1000);
@@ -491,6 +571,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
       assertProjectAvailable(input);
       const time = now();
       const run: AgentRun = { version: 1, id: `run-${crypto.randomUUID()}`, libraryId: input.libraryId, projectId: input.projectId, goal: input.goal.trim(), ...(input.preferences ? { preferences: clone(input.preferences) } : {}), messages: [{ id: input.messageId ?? `message-${crypto.randomUUID()}`, role: 'user', text: input.goal.trim(), createdAt: time, ...(input.contextAssetIds?.length ? { assetIds: [...new Set(input.contextAssetIds)] } : {}) }], ...(input.contextAssetIds ? { contextAssetIds: [...new Set(input.contextAssetIds)] } : {}), state: 'running', steps: [], artifacts: [], acceptance: { status: 'unverified', checks: [] }, budget: { limits: { ...defaultAgentBudgetLimits, ...input.budget }, enforceToolLimit: input.budget?.toolExecutions !== undefined, used: { toolExecutions: 0, imageCalls: 0, reasoningCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null }, approvals: [], createdAt: time, updatedAt: time, planningComplete: input.steps !== undefined || !options.planner, revision: 0 };
+      run.delivery = options.initializeDelivery?.({ ...clone(run), steps: (input.steps ?? []).map((step) => ({ ...clone(step), dependsOn: step.dependsOn ?? [], messageId: run.messages?.at(-1)?.id, state: 'pending' as const, attempt: 0 })) }, input.steps?.find((step) => tools.get(step.tool)?.paid || tools.get(step.tool)?.imageEdit)?.tool);
       installPlan(run, input.steps ?? []);
       runs.set(run.id, run);
       try { await initialization; await save(run); } catch (error) { runs.delete(run.id); throw error; }
@@ -548,7 +629,9 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
         if (run.pendingGuidance) applyGuidance(run);
         if (run.approvals.some((entry) => entry.state === 'pending')) return;
         for (const step of run.steps) if (step.state === 'unknown' && options.canRecoverPaidStep?.(clone(step), clone(run))) { step.state = 'pending'; step.errorCode = undefined; }
-        for (const step of run.steps) if (['waiting-input', 'failed', 'blocked'].includes(step.state)) { step.state = 'pending'; step.errorCode = undefined; }
+        if (!run.delivery) run.delivery = options.initializeDelivery?.(clone(run));
+        const recovered = agentRecoveredStepIds(run);
+        for (const step of run.steps) if (!recovered.has(step.id) && ['waiting-input', 'failed', 'blocked'].includes(step.state)) { step.state = 'pending'; step.errorCode = undefined; }
         for (const step of run.steps) if (step.state === 'pending' && step.correctionOf && run.steps.some((entry) => entry.id === step.correctionOf) && !step.dependsOn.includes(step.correctionOf)) step.dependsOn.push(step.correctionOf);
         run.state = 'running'; run.pauseReason = undefined; await save(run);
       });

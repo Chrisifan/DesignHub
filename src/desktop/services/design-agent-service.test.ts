@@ -13,14 +13,20 @@ import { createAgentTaskService } from '../../features/agent/task-service';
 import { createTaskRuntime } from '../../features/tasks/runtime';
 import { createDesignAgentService } from './design-agent-service';
 import type { OpenAICompatibleAdapter } from '../../features/providers/adapter';
-import type { AgentStepInput } from '../../features/agent/run-model';
+import type { AgentStepInput, AgentRunMessage } from '../../features/agent/run-model';
 import type { EvidenceSource } from '../../features/agent/evidence';
 import type { ProviderConnectionId } from '../../features/providers/config';
+import type { AgentDiagnostic } from '../../features/agent/diagnostics';
+import { resolveAgentContext, type ResolvedAgentContext } from '../../features/agent/context-policy';
+import { defaultAgentSettings } from '../../platform/agent-contracts';
+import { estimatePlannerTokens } from '../../features/agent/context-budget';
+
+vi.mock('node:dns/promises', () => ({ lookup: async () => [{ address: '1.1.1.1', family: 4 }] }));
 
 const plan = (steps: AgentStepInput[], projectName?: unknown) => ({ text: '', toolCalls: [{ id: 'plan', type: 'function' as const, function: { name: 'propose_steps', arguments: JSON.stringify({ steps, ...(projectName === undefined ? {} : { projectName }) }) } }], cost: null });
 const singleTool = (name: string, params: Record<string, unknown>) => ({ text: '', cost: null, toolCalls: [{ id: 'call', type: 'function' as const, function: { name, arguments: JSON.stringify(params) } }] });
 
-const fixture = async (settings: { failImportOnce?: boolean; generatedPersistenceFailures?: number; enabled?: boolean; toolMode?: 'native' | 'structured'; providerId?: ProviderConnectionId; searchEnabled?: boolean; nativeSearch?: (input: { connectionId: ProviderConnectionId; query: string; signal?: AbortSignal }) => Promise<EvidenceSource[]>; context?: { maxInputTokens: number; modelContextTokens: number; reservedOutputTokens: number }; recognize?: (bytes: Uint8Array) => Promise<{ text: string; confidence: number }> } = {}) => {
+const fixture = async (settings: { planningContext?: ResolvedAgentContext; failImportOnce?: boolean; generatedPersistenceFailures?: number; downloadGeneratedImage?: () => Promise<void>; enabled?: boolean; toolMode?: 'native' | 'structured'; providerId?: ProviderConnectionId; searchEnabled?: boolean; searchCredential?: string; nativeSearch?: (input: { connectionId: ProviderConnectionId; query: string; signal?: AbortSignal }) => Promise<EvidenceSource[]>; context?: { maxInputTokens: number; modelContextTokens: number; reservedOutputTokens: number }; recognize?: (bytes: Uint8Array) => Promise<{ text: string; confidence: number }> } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'designhub-orchestration-'));
   const workspace = await initializeProjectLibrary(root);
   const libraryId = workspace.library.libraryId;
@@ -51,17 +57,42 @@ const fixture = async (settings: { failImportOnce?: boolean; generatedPersistenc
     generateImage: async () => { imageCalls.push('generate'); return { images: [{ base64: image.toString('base64'), mimeType: 'image/png' }], cost: null }; },
     editImage: async (input) => { imageCalls.push(input.tool ?? 'edit'); return { images: input.tool ? [{ base64: image.toString('base64'), mimeType: 'image/png' }] : [{ base64: corrected.toString('base64'), mimeType: 'image/jpeg' }], cost: null }; },
   };
-  const taskService = createAgentTaskService({ runtime: taskRuntime, resolveAdapter: async () => adapter, loadSourceImage: async ({ assetId }) => { const bytes = await assets.readAsset({ libraryId, projectId, assetId }); return bytes ? new Blob([new Uint8Array(bytes).buffer], { type: 'image/png' }) : null; }, executeLocalImageTool: async () => ({ images: [{ base64: image.toString('base64'), mimeType: 'image/png' }], cost: null }), persistGeneratedImages: async ({ images }) => {
+  const taskService = createAgentTaskService({ runtime: taskRuntime, resolveAdapter: async () => adapter, loadSourceImage: async ({ assetId }) => { const bytes = await assets.readAsset({ libraryId, projectId, assetId }); return bytes ? new Blob([new Uint8Array(bytes).buffer], { type: 'image/png' }) : null; }, normalizeImageResult: async (_input, images) => { await settings.downloadGeneratedImage?.(); return [...images]; }, executeLocalImageTool: async () => ({ images: [{ base64: image.toString('base64'), mimeType: 'image/png' }], cost: null }), persistGeneratedImages: async ({ images }) => {
     if (generatedPersistenceFailures < (settings.generatedPersistenceFailures ?? 0)) { generatedPersistenceFailures++; throw new Error('GENERATED_IMAGE_DOWNLOAD_TIMEOUT'); }
     if (settings.failImportOnce && !failedImport) { failedImport = true; throw new Error('LOCAL_STORAGE_WRITE_FAILED'); }
     const results = await assets.importAssets({ libraryId, projectId, items: images.map((output) => ({ name: output.mimeType === 'image/jpeg' ? 'result.jpg' : 'result.png', mimeType: output.mimeType ?? 'image/png', data: Buffer.from(output.base64!, 'base64') })) });
     return results.flatMap((result) => result.status === 'success' ? [result.asset.id] : []);
   }, persistProjectDesigns: async ({ designs }) => { await projects.addProjectDesigns({ libraryId, projectId, designs }); } });
   const exported: string[] = [];
-  const reopen = (handle = workspace) => createDesignAgentService({ workspace: handle, taskService, resolveAdapter: async () => adapter, loadSettings: async () => ({ context: settings.context, enabled: settings.enabled ?? true, toolMode: settings.toolMode ?? 'native', providerId: settings.providerId ?? 'openai-compatible', search: { enabled: settings.searchEnabled ?? false, baseUrl: 'https://api.tavily.com' } }), getCredential: async () => null, nativeSearch: settings.nativeSearch, recognize: settings.recognize, exportImage: async ({ assetId }) => { exported.push(assetId); return { id: `export-${exported.length}`, path: '/chosen/output.png' }; } });
+  const diagnostics: AgentDiagnostic[] = [];
+  const reopen = (handle = workspace) => createDesignAgentService({ workspace: handle, taskService, resolveAdapter: async () => adapter, resolvePlanningContext: settings.planningContext ? async () => ({ adapter, context: settings.planningContext! }) : undefined, loadSettings: async () => ({ context: settings.context, enabled: settings.enabled ?? true, toolMode: settings.toolMode ?? 'native', providerId: settings.providerId ?? 'openai-compatible', search: { enabled: settings.searchEnabled ?? false, baseUrl: 'https://api.tavily.com' } }), getCredential: async () => settings.searchCredential ?? null, nativeSearch: settings.nativeSearch, recognize: settings.recognize, onDiagnostic: event => { diagnostics.push(event); }, exportImage: async ({ assetId }) => { exported.push(assetId); return { id: `export-${exported.length}`, path: '/chosen/output.png' }; } });
   const service = await reopen();
-  return { service, reopen, workspace, libraryId, projectId, sourceAssetId, projects, imageCalls, exported, taskService, adapter, root, close: async () => { await service.runtime.shutdown(); await taskService.shutdown(); workspace.close(); await rm(root, { recursive: true, force: true }); } };
+  return { service, reopen, workspace, libraryId, projectId, sourceAssetId, projects, imageCalls, exported, diagnostics, taskService, adapter, root, close: async () => { await service.runtime.shutdown(); await taskService.shutdown(); workspace.close(); await rm(root, { recursive: true, force: true }); } };
 };
+
+it('uses the same planning session for recognized capacity, the API model identity and output reservation', async () => {
+  const f = await fixture({ planningContext: resolveAgentContext(defaultAgentSettings, { modelId: 'gpt-6.1-sol' }) });
+  try {
+    const chat = vi.fn<OpenAICompatibleAdapter['chat']>(async () => singleTool('discuss', { purpose: 'reply', message: 'Requirements understood.' })); f.adapter.chat = chat;
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Discuss the product layout' }); await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)?.contextUsage).toMatchObject({ contextWindow: 1050000, model: 'gpt-6.1-sol' });
+    expect(chat).toHaveBeenCalledWith(expect.objectContaining({ maxTokens: 4096 }), expect.any(AbortSignal));
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+  } finally { await f.close(); }
+});
+
+it('keeps the complete native tool catalog below seven thousand estimated tokens', async () => {
+  const f = await fixture();
+  try {
+    const chat = vi.fn<OpenAICompatibleAdapter['chat']>(async () => singleTool('discuss', { purpose: 'reply', message: 'Ready.' })); f.adapter.chat = chat;
+    await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Discuss layout' }); await f.service.runtime.flush();
+    expect(chat).toHaveBeenCalled();
+    const definitions = chat.mock.calls[0]![0].tools;
+    expect(definitions).toHaveLength(17);
+    for (const definition of definitions!) expect(definition.function.parameters).toHaveProperty('properties._meta.properties.recoveryOf.type', 'string');
+    expect(estimatePlannerTokens(JSON.stringify(definitions))).toBeLessThan(7000);
+  } finally { await f.close(); }
+});
 
 it('discards unsolicited export and its success reply while finishing the canvas result', async () => {
   const f = await fixture();
@@ -450,7 +481,7 @@ it('runs product background removal, two sizes, upscale, inspection and checked 
     const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Make two product sizes and export', steps: [
       { id: 'cut', tool: 'remove-background', params: { sourceAssetId: f.sourceAssetId, toolParams: {} } },
       { id: 'portrait', tool: 'resize', params: { sourceStepId: 'cut', toolParams: { width: 20, height: 20 } }, dependsOn: ['cut'] },
-      { id: 'landscape', tool: 'resize', params: { sourceStepId: 'cut', toolParams: { width: 20, height: 20 } }, dependsOn: ['cut'] },
+      { id: 'landscape', tool: 'resize', params: { sourceStepId: 'cut', toolParams: { width: 24, height: 20 } }, dependsOn: ['cut'] },
       { id: 'large', tool: 'upscale', params: { sourceStepId: 'portrait', toolParams: { scale: 2 } }, dependsOn: ['portrait'] },
       { id: 'check-landscape', tool: 'inspect-image', params: { sourceStepId: 'landscape', width: 20, height: 20 }, dependsOn: ['landscape'] },
       { id: 'check', tool: 'inspect-image', params: { sourceStepId: 'large', width: 20, height: 20, brief: 'Product poster' }, dependsOn: ['large'] },
@@ -554,12 +585,12 @@ it('recovers saved completed child output without repeating its image charge', a
   } finally { await f.close(); }
 });
 
-it('requires acceptance after saving an image', async () => {
+it('completes image saving independently of unverified quality', async () => {
   const f = await fixture();
   try {
     const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Generate', steps: [{ id: 'draw', tool: 'generate-image', params: { prompt: 'product', width: 20, height: 20 } }] });
     await f.service.runtime.flush();
-    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'partial', steps: [{ state: 'completed', acceptance: { status: 'unverified' } }] });
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'completed', acceptance: { status: 'unverified' }, steps: [{ state: 'completed', acceptance: { status: 'unverified' } }] });
   } finally { await f.close(); }
 });
 
@@ -781,10 +812,12 @@ it('resumes a legacy saved correction that omitted its inspection dependency', a
   const f = await fixture();
   try {
     f.adapter.analyzeVision = async () => ({ text: '{"verdict":"needs-review","summary":"Wrong head shape","issues":["Fix head shape"]}', cost: null });
-    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Fix this poster', steps: [{ id: 'check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId, purpose: 'output' } }] });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Inspect this poster', steps: [{ id: 'check', tool: 'inspect-image', params: { sourceAssetId: f.sourceAssetId, purpose: 'output' } }] });
     await f.service.runtime.flush();
     await f.service.runtime.shutdown();
     const saved = f.service.runtime.get(run.id)!;
+    // Construct the old queued-correction record without executing its repair in the new loop first.
+    saved.goal = 'Fix this poster'; saved.messages![0]!.text = 'Fix this poster';
     saved.state = 'paused';
     saved.steps.push({ id: 'legacy-edit', tool: 'edit-image', correctionOf: 'check', params: { sourceAssetId: f.sourceAssetId, prompt: 'Fix the head shape' }, messageId: saved.messages![0]!.id, dependsOn: [], state: 'failed', attempt: 1, paid: true, errorCode: 'AGENT_CORRECTION_LINEAGE_INVALID' });
     await createAgentRunStore(f.workspace).save(saved);
@@ -1196,7 +1229,7 @@ it('retries generated-image download from the saved checkpoint without creating 
 
     expect(f.imageCalls).toEqual(['generate']);
     expect(f.taskService.listTasks().filter((task) => task.capability === 'image-generation')).toHaveLength(2);
-    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'partial', steps: [
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'completed', acceptance: { status: 'unverified' }, steps: [
       { id: 'draw', tool: 'generate-image', state: 'completed' },
     ] });
     expect(f.service.runtime.get(run.id)?.artifacts).toContainEqual(expect.objectContaining({ kind: 'image' }));
@@ -1222,6 +1255,57 @@ it('pauses after the bounded generated-image download retry fails instead of rep
     expect(f.imageCalls).toEqual(['generate']);
     expect(f.service.runtime.get(run.id)?.steps[0]).toMatchObject({ id: 'draw', state: 'completed' });
   } finally { await f.close(); }
+});
+
+it.each(['generate-image', 'edit-image'] as const)('recovers a connection reset during %s by downloading the saved output', async (tool) => {
+  const download = vi.fn(async () => undefined).mockRejectedValueOnce(new Error('GENERATED_IMAGE_URL_FETCH_FAILED'));
+  const f = await fixture({ downloadGeneratedImage: download });
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Make one poster', steps: [
+      { id: 'image', tool, params: { prompt: 'product', width: 20, height: 20, ...(tool === 'edit-image' ? { sourceAssetId: f.sourceAssetId } : {}) } },
+    ] });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'completed', steps: [{ id: 'image', state: 'completed' }], budget: { used: { imageCalls: 1 } } });
+    expect(f.imageCalls).toEqual([tool === 'edit-image' ? 'edit' : 'generate']);
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(f.taskService.listTasks()).toHaveLength(2);
+    expect(f.service.runtime.get(run.id)?.artifacts).toContainEqual(expect.objectContaining({ kind: 'image', designId: expect.any(String) }));
+  } finally { await f.close(); }
+});
+
+it.each([
+  ['generate-image', 'GENERATED_IMAGE_URL_FETCH_FAILED', 2],
+  ['edit-image', 'GENERATED_IMAGE_URL_FETCH_FAILED', 2],
+  ['edit-image', 'GENERATED_IMAGE_URL_HTTP_503', 2],
+  ['edit-image', 'GENERATED_IMAGE_URL_HTTP_403', 1],
+  ['edit-image', 'GENERATED_IMAGE_URL_NOT_IMAGE', 1],
+] as const)('pauses %s on %s and resumes its saved output after restart without generating again', async (tool, errorCode, downloadAttempts) => {
+  const download = vi.fn<() => Promise<void>>(async () => { throw new Error(errorCode); });
+  const f = await fixture({ downloadGeneratedImage: download });
+  let reopened: Awaited<ReturnType<typeof createDesignAgentService>> | undefined;
+  try {
+    const chat = vi.fn(f.adapter.chat); f.adapter.chat = chat;
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Make one poster', steps: [
+      { id: 'image', tool, params: { prompt: 'product', width: 20, height: 20, ...(tool === 'edit-image' ? { sourceAssetId: f.sourceAssetId } : {}) } },
+    ] });
+    await f.service.runtime.flush();
+    const paused = f.service.runtime.get(run.id)!;
+    expect(paused).toMatchObject({ state: 'paused', pauseReason: errorCode, steps: [{ id: 'image', state: 'failed', errorCode }], budget: { used: { imageCalls: 1 } } });
+    expect(chat).not.toHaveBeenCalled();
+    expect(download).toHaveBeenCalledTimes(downloadAttempts);
+    expect(f.taskService.listTasks()).toHaveLength(downloadAttempts);
+    expect(f.taskService.listTasks().every(task => task.imageCheckpoint?.stage === 'generated')).toBe(true);
+    await f.service.runtime.shutdown();
+    reopened = await f.reopen();
+    await reopened.runtime.resume(run.id); await reopened.runtime.flush();
+    expect(reopened.runtime.get(run.id)).toMatchObject({ state: 'paused', pauseReason: errorCode });
+    expect(download).toHaveBeenCalledTimes(downloadAttempts + 1);
+    download.mockImplementation(async () => undefined);
+    await reopened.runtime.resume(run.id); await reopened.runtime.flush();
+    expect(reopened.runtime.get(run.id)).toMatchObject({ state: 'completed', steps: [{ id: 'image', state: 'completed', taskIds: paused.steps[0]!.taskIds }], budget: { used: { imageCalls: 1 } } });
+    expect(f.imageCalls).toEqual([tool === 'edit-image' ? 'edit' : 'generate']);
+    expect((await f.projects.getProjectMetadata(f.projectId))?.designs).toHaveLength(1);
+  } finally { await reopened?.runtime.shutdown(); await f.close(); }
 });
 
 it('recovers a persisted child that was created before the run stored its task link', async () => {
@@ -1374,4 +1458,442 @@ it('refuses oversized required context before dispatch and uses configured outpu
     await roomy.service.runtime.flush();
     expect(chat).toHaveBeenCalledWith(expect.objectContaining({ maxTokens: 1024 }), expect.any(AbortSignal));
   } finally { await roomy.close(); }
+});
+
+
+it('stops search configuration failures without requesting more search budget and retains both failure stages', async () => {
+  const f = await fixture({ providerId: 'openai', searchEnabled: true, nativeSearch: async () => { throw new Error('PROVIDER_SEARCH_TIMEOUT'); } });
+  try {
+    let sequence = 0;
+    f.adapter.chat = async () => singleTool('search-web', { query: `head reference ${sequence++}` });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '搜索头部参考', budget: { searches: 1 } });
+    await f.service.runtime.flush();
+    const result = f.service.runtime.get(run.id)!;
+    expect(result).toMatchObject({ state: 'paused', pauseReason: 'SEARCH_CREDENTIAL_REQUIRED', approvals: [], budget: { used: { searches: 1 } } });
+    expect(result.steps).toHaveLength(1);
+    expect(result.steps[0]?.summary).toContain('PROVIDER_SEARCH_TIMEOUT');
+    expect(result.steps[0]?.summary).toContain('SEARCH_CREDENTIAL_REQUIRED');
+    expect(f.diagnostics).toContainEqual(expect.objectContaining({ event: 'search.native.failed', error: { code: 'PROVIDER_SEARCH_TIMEOUT' }, stepId: result.steps[0]?.id }));
+    expect(f.diagnostics).toContainEqual(expect.objectContaining({ event: 'search.fallback.failed', error: { code: 'SEARCH_CREDENTIAL_REQUIRED' } }));
+  } finally { await f.close(); }
+});
+
+it('gives an explicit retry a fresh search allowance after a configuration failure', async () => {
+  const f = await fixture({ providerId: 'openai', searchEnabled: true, nativeSearch: async () => { throw new Error('PROVIDER_SEARCH_TIMEOUT'); } });
+  try {
+    let sequence = 0;
+    f.adapter.chat = async () => singleTool('search-web', { query: `different head reference ${sequence++}` });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '搜索头部参考', budget: { searches: 2 } });
+    await f.service.runtime.flush();
+    // Configuration failures stop immediately; a resumed request gets a fresh allowance.
+    await f.service.runtime.sendMessage(run.id, '重试搜索'); await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'paused', approvals: [], budget: { used: { searches: 2 }, requestStart: { searches: 1 } } });
+  } finally { await f.close(); }
+});
+
+it('reads image sources through vision instead of the page text extractor and reuses the verified result', async () => {
+  const f = await fixture({ searchEnabled: true });
+  try {
+    const vision = vi.fn(async () => ({ text: 'The head has four eyes and a narrow central crest.', cost: null }));
+    f.adapter.analyzeVision = vision;
+    const url = 'https://www.kotobukiya.co.jp/images/head.jpg';
+    const bytes = await sharp({ create: { width: 20, height: 20, channels: 3, background: '#345678' } }).png().toBuffer();
+    vi.stubGlobal('fetch', async () => new Response(new Uint8Array(bytes).buffer, { headers: { 'content-type': 'image/png' } }));
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '查看头部参考', budget: { extracts: 1 }, steps: [
+      { id: 'image-reference', tool: 'read-web', params: { urls: [url] } },
+      { id: 'reuse-reference', tool: 'read-web', params: { urls: [url] } },
+    ] });
+    await f.service.runtime.flush();
+    const result = f.service.runtime.get(run.id)!;
+    expect(result).toMatchObject({ state: 'completed', approvals: [], budget: { used: { extracts: 1, reasoningCalls: 1 } } });
+    expect(vision).toHaveBeenCalledOnce();
+    expect(vision).toHaveBeenCalledWith(expect.objectContaining({ images: [{ base64: expect.any(String), mimeType: 'image/png' }] }), expect.any(AbortSignal));
+    await expect(f.service.listEvidence(run.id)).resolves.toEqual([expect.objectContaining({ url, retrieval: 'image', excerpt: expect.stringContaining('four eyes') })]);
+    expect(result.steps[1]?.summary).toContain('four eyes');
+    expect(result.artifacts).toHaveLength(1);
+    await f.service.runtime.shutdown();
+    const reopened = await f.reopen();
+    try {
+      f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(singleTool('read-web', { urls: [url] })).mockResolvedValueOnce(singleTool('discuss', { purpose: 'reply', message: '已复用参考图。' }));
+      await reopened.runtime.sendMessage(run.id, '再看一下同一个参考'); await reopened.runtime.flush();
+      expect(reopened.runtime.get(run.id)).toMatchObject({ state: 'completed', budget: { used: { extracts: 1 } } });
+      expect(vision).toHaveBeenCalledOnce();
+      await expect(reopened.listEvidence(run.id)).resolves.toHaveLength(1);
+    } finally { await reopened.runtime.shutdown(); }
+  } finally { vi.unstubAllGlobals(); await f.close(); }
+});
+
+it('does not treat unverified native results as successful retrieval', async () => {
+  const f = await fixture({ providerId: 'openai', searchEnabled: true, nativeSearch: async () => [] });
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '查找参考', steps: [{ id: 'empty', tool: 'search-web', params: { query: 'head' } }] });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)?.steps[0]).toMatchObject({ state: 'failed', errorCode: 'SEARCH_CREDENTIAL_REQUIRED' });
+  } finally { await f.close(); }
+});
+
+
+it('keeps an available image reference when the companion page reader is not configured', async () => {
+  const f = await fixture({ searchEnabled: true });
+  try {
+    const bytes = await sharp({ create: { width: 20, height: 20, channels: 3, background: '#345678' } }).png().toBuffer();
+    vi.stubGlobal('fetch', async () => new Response(new Uint8Array(bytes).buffer, { headers: { 'content-type': 'image/png' } }));
+    f.adapter.analyzeVision = async () => ({ text: 'Four visible eyes.', cost: null });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '读取参考来源', steps: [{ id: 'mixed', tool: 'read-web', params: { urls: ['https://example.com/product/', 'https://example.com/head.png'] } }] });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)?.steps[0]).toMatchObject({ state: 'completed', summary: expect.stringContaining('SEARCH_CREDENTIAL_REQUIRED') });
+    await expect(f.service.listEvidence(run.id)).resolves.toEqual([expect.objectContaining({ url: 'https://example.com/head.png', retrieval: 'image' })]);
+  } finally { vi.unstubAllGlobals(); await f.close(); }
+});
+
+
+it('uses fallback evidence after native search times out without losing the native failure diagnostic', async () => {
+  const f = await fixture({ providerId: 'openai', searchEnabled: true, searchCredential: 'test-search-key', nativeSearch: async () => { throw new Error('PROVIDER_SEARCH_TIMEOUT'); } });
+  try {
+    vi.stubGlobal('fetch', async () => Response.json({ results: [{ url: 'https://example.com/release', title: 'Official release', content: 'Release details from fallback search.' }] }));
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '查找来源', steps: [{ id: 'fallback', tool: 'search-web', params: { query: 'official release' } }] });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)?.steps[0]).toMatchObject({ state: 'completed', summary: expect.stringContaining('Release details from fallback search.') });
+    await expect(f.service.listEvidence(run.id)).resolves.toEqual([expect.objectContaining({ url: 'https://example.com/release' })]);
+    expect(f.diagnostics).toContainEqual(expect.objectContaining({ event: 'search.native.failed', error: { code: 'PROVIDER_SEARCH_TIMEOUT' } }));
+  } finally { vi.unstubAllGlobals(); await f.close(); }
+});
+
+it('marks empty fallback results as failed instead of accepting missing evidence', async () => {
+  const f = await fixture({ searchEnabled: true, searchCredential: 'test-search-key' });
+  try {
+    vi.stubGlobal('fetch', async () => Response.json({ results: [] }));
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '查找来源', steps: [{ id: 'empty-results', tool: 'search-web', params: { query: 'official release' } }] });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)?.steps[0]).toMatchObject({ state: 'failed', errorCode: 'SEARCH_NO_RESULTS' });
+    await expect(f.service.listEvidence(run.id)).resolves.toEqual([]);
+  } finally { vi.unstubAllGlobals(); await f.close(); }
+});
+
+
+it('counts the second model request used to repair an empty planner response', async () => {
+  const f = await fixture();
+  try {
+    let calls=0;
+    f.adapter.chat=async()=>{calls++;return calls===1?{text:'',cost:null}:singleTool('discuss',{purpose:'reply',message:'Ready.'});};
+    const run=await f.service.runtime.submit({libraryId:f.libraryId,projectId:f.projectId,goal:'Reply ready',budget:{reasoningCalls:1}});
+    await f.service.runtime.flush();
+    const result=f.service.runtime.get(run.id)!;
+    expect(calls).toBeLessThanOrEqual(result.budget.used.reasoningCalls);
+  }finally{await f.close();}
+});
+
+it('isolates one corrupt evidence checkpoint from the rest of the agent service', async () => {
+  const f=await fixture();
+  try {
+    const run=await f.service.runtime.submit({libraryId:f.libraryId,projectId:f.projectId,goal:'Old task',steps:[]});await f.service.runtime.flush();await f.service.runtime.shutdown();
+    await createAgentCheckpointStore(f.workspace).save('evidence-'+run.id,{invalid:'record'});
+    let errorCode='';let reopened: Awaited<ReturnType<typeof f.reopen>>|undefined;
+    try{reopened=await f.reopen();}catch(e){errorCode=e instanceof Error?e.message:'unknown';}
+    if(reopened)await reopened.runtime.shutdown();
+    expect(errorCode).toBe('');
+  }finally{await f.close();}
+});
+
+
+
+it('completes an ordinary drawing while leaving its quality unverified', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(singleTool('generate-image', { prompt: 'One poster' })).mockResolvedValueOnce(singleTool('discuss', { purpose: 'reply', message: 'The image is on the canvas.' }));
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '生成一张海报' }); await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'completed', acceptance: { status: 'unverified' } });
+  } finally { await f.close(); }
+});
+
+it('rejects premature final replies and fills independent delivery slots without counting intermediate images', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.chat = vi.fn(f.adapter.chat)
+      .mockResolvedValueOnce(singleTool('generate-image', { prompt: 'Poster A' }))
+      .mockResolvedValueOnce(singleTool('discuss', { purpose: 'reply', message: 'All three are ready too early.' }))
+      .mockResolvedValueOnce(singleTool('generate-image', { prompt: 'Poster B' }))
+      .mockResolvedValueOnce(singleTool('generate-image', { prompt: 'Poster C' }))
+      .mockResolvedValueOnce(singleTool('discuss', { purpose: 'reply', message: 'All three posters are on the canvas.' }));
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '生成三张独立海报', preferences: { imageCount: 1 } }); await f.service.runtime.flush();
+    const result = f.service.runtime.get(run.id)!;
+    expect(result.state).toBe('completed');
+    expect(f.imageCalls).toHaveLength(3);
+    expect(result.delivery?.expectedImageCount).toBe(3);
+    expect(new Set(result.steps.filter(step => step.tool === 'generate-image').map(step => step.deliverySlotId)).size).toBe(3);
+    expect(result.steps.some(step => step.summary?.includes('too early'))).toBe(false);
+  } finally { await f.close(); }
+});
+
+it('pauses after two premature completions with no new output instead of claiming missing images exist', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(singleTool('generate-image', { prompt: 'Poster A' })).mockImplementation(async () => singleTool('discuss', { purpose: 'reply', message: 'Three posters are ready.' }));
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '生成三张图片' }); await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'waiting-input', pauseReason: 'AGENT_DELIVERY_INCOMPLETE', approvals: [] });
+    expect(f.imageCalls).toHaveLength(1);
+    expect(f.service.runtime.get(run.id)?.steps.some(step => step.tool === 'discuss')).toBe(false);
+  } finally { await f.close(); }
+});
+
+
+it('reuses an identical already successful edit in a saved plan without another image call', async () => {
+  const f = await fixture();
+  try {
+    const params = { sourceAssetId: f.sourceAssetId, prompt: 'Make background red' };
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Edit the image', steps: [{ id: 'first-edit', tool: 'edit-image', params }, { id: 'cached-edit', tool: 'edit-image', params }] }); await f.service.runtime.flush();
+    expect(f.imageCalls).toEqual(['edit']);
+    expect(f.service.runtime.get(run.id)?.steps[1]).toMatchObject({ state: 'completed', reusedFrom: 'first-edit' });
+  } finally { await f.close(); }
+});
+
+it('stops applying the same edit again to its own output instead of reporting successful completion', async () => {
+  const f = await fixture();
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Edit the image', steps: [
+      { id: 'first-edit', tool: 'edit-image', params: { sourceAssetId: f.sourceAssetId, prompt: 'Make background red' } },
+      { id: 'repeat-edit', tool: 'edit-image', params: { sourceStepId: 'first-edit', prompt: 'Make background red' } },
+    ] }); await f.service.runtime.flush();
+    expect(f.imageCalls).toEqual(['edit']);
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'waiting-input', pauseReason: 'AGENT_DUPLICATE_OPERATION' });
+  } finally { await f.close(); }
+});
+
+
+it('restores delivery accounting for a legacy saved image without regenerating it', async () => {
+  const f = await fixture(); let reopened: Awaited<ReturnType<typeof f.reopen>> | undefined;
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '生成一张图片', steps: [{ id: 'image', tool: 'generate-image', params: { prompt: 'Poster' } }] }); await f.service.runtime.flush();
+    const saved = f.service.runtime.get(run.id)!; delete saved.delivery; saved.state = 'paused';
+    for (const step of saved.steps) delete step.deliverySlotId;
+    await f.service.runtime.shutdown(); await createAgentRunStore(f.workspace).save(saved);
+    reopened = await f.reopen(); await reopened.runtime.resume(run.id); await reopened.runtime.flush();
+    expect(f.imageCalls).toEqual(['generate']);
+    expect(reopened.runtime.get(run.id)).toMatchObject({ state: 'completed', delivery: { expectedImageCount: 1 } });
+  } finally { await reopened?.runtime.shutdown(); await f.close(); }
+});
+
+it('asks for a feasible batch before calling the image provider for twelve requested outputs', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.chat = async () => singleTool('generate-image', { prompt: 'First poster' });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '生成12张图片' }); await f.service.runtime.flush();
+    expect(f.imageCalls).toEqual([]);
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'waiting-input', pauseReason: 'AGENT_DELIVERY_CLARIFICATION' });
+  } finally { await f.close(); }
+});
+
+it('rejects an unknown output slot before reserving an image request', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.chat = async () => singleTool('generate-image', { prompt: 'Poster', _meta: { deliverySlotId: 'foreign-slot' } });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '生成一张图片' }); await f.service.runtime.flush();
+    expect(f.imageCalls).toEqual([]);
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'paused', pauseReason: 'AGENT_REPEATED_PLAN_FAILURE', consecutivePlanFailures: 3, budget: { used: { imageCalls: 0, reasoningCalls: 3 } } });
+  } finally { await f.close(); }
+});
+
+
+it('binds two explicitly planned edit targets even when the composer defaults to one output', async () => {
+  const f = await fixture();
+  try {
+    const bytes = await sharp({ create: { width: 24, height: 20, channels: 3, background: '#ff0000' } }).png().toBuffer();
+    const imported = await createAssetStore(f.workspace).importAssets({ libraryId: f.libraryId, projectId: f.projectId, items: [{ name: 'unit2.png', mimeType: 'image/png', data: bytes }] });
+    const other = imported[0]!.status === 'success' ? imported[0]!.asset.id : '';
+    const delivery = { expectedImageCount: 2, slots: [{ id: 'image-1', brief: 'Unit 0 head', sourceAssetId: f.sourceAssetId }, { id: 'image-2', brief: 'Unit 2 head', sourceAssetId: other }] };
+    f.adapter.chat = vi.fn(f.adapter.chat)
+      .mockResolvedValueOnce(singleTool('edit-image', { sourceAssetId: f.sourceAssetId, prompt: 'Fix unit 0 head', _meta: { delivery, deliverySlotId: 'image-1' } }))
+      .mockResolvedValueOnce(singleTool('edit-image', { sourceAssetId: other, prompt: 'Fix unit 2 head', _meta: { deliverySlotId: 'image-2' } }))
+      .mockResolvedValueOnce(singleTool('discuss', { purpose: 'reply', message: 'Both heads updated.' }));
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '修改0号机和2号机的头部', contextAssetIds: [f.sourceAssetId, other], preferences: { imageCount: 1 } }); await f.service.runtime.flush();
+    const result = f.service.runtime.get(run.id)!;
+    expect(result).toMatchObject({ state: 'completed', delivery: { expectedImageCount: 2 } });
+    expect(f.imageCalls).toEqual(['edit', 'edit']);
+    expect(result.steps.filter(step => step.tool === 'edit-image').map(step => [step.params.sourceAssetId, step.deliverySlotId])).toEqual([[f.sourceAssetId, 'image-1'], [other, 'image-2']]);
+  } finally { await f.close(); }
+});
+
+
+it('reserves protocol repair before a malformed stream can trigger another provider request', async () => {
+  const f = await fixture();
+  try {
+    const chat = vi.fn(async () => singleTool('discuss', { purpose: 'reply', message: 'Repaired' })); f.adapter.chat = chat;
+    f.adapter.streamChat = () => ({ [Symbol.asyncIterator]: () => ({ next: async () => { throw Object.assign(new Error('malformed protocol'), { streamFailure: { protocolErrorCode: 'PROVIDER_TOOL_RESPONSE_INVALID' } }); } }) });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Say ready', budget: { reasoningCalls: 1 } }); await f.service.runtime.flush();
+    expect(chat).not.toHaveBeenCalled();
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'waiting-approval', budget: { used: { reasoningCalls: 1 } }, approvals: [{ requestedLimits: { reasoningCalls: 2 } }] });
+  } finally { await f.close(); }
+});
+
+it('keeps a delivery contract immutable after the first image request is dispatched', async () => {
+  const f = await fixture();
+  try {
+    const delivery = { expectedImageCount: 2, slots: [{ id: 'image-1', brief: 'A' }, { id: 'image-2', brief: 'B' }] };
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(singleTool('generate-image', { prompt: 'First poster' })).mockImplementation(async () => singleTool('generate-image', { prompt: 'Second poster', _meta: { delivery } }));
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Generate a poster' }); await f.service.runtime.flush();
+    expect(f.imageCalls).toEqual(['generate']);
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'paused', pauseReason: 'AGENT_REPEATED_PLAN_FAILURE', delivery: { expectedImageCount: 1 } });
+  } finally { await f.close(); }
+});
+
+it('does not publish a false plain-text completion when none of the requested images exist', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.chat = async () => ({ text: 'All three posters are ready.', cost: null });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '生成三张海报' }); await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)).toMatchObject({ state: 'waiting-input', pauseReason: 'AGENT_DELIVERY_INCOMPLETE', steps: [] });
+    expect(f.imageCalls).toEqual([]);
+  } finally { await f.close(); }
+});
+
+
+it('inspects and exports an exact reused edit result without another paid edit', async () => {
+  const f = await fixture();
+  try {
+    const params = { sourceAssetId: f.sourceAssetId, prompt: 'Make background red' };
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Edit the image and export PNG', steps: [
+      { id: 'first', tool: 'edit-image', params }, { id: 'alias', tool: 'edit-image', params },
+      { id: 'verify', tool: 'inspect-image', params: { sourceStepId: 'alias', purpose: 'output' } },
+      { id: 'export', tool: 'export-image', params: { sourceStepId: 'alias', format: 'png' }, dependsOn: ['verify'] },
+    ] }); await f.service.runtime.flush();
+    expect(f.imageCalls).toEqual(['edit']);
+    expect(f.exported).toHaveLength(1);
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+  } finally { await f.close(); }
+});
+
+
+it('finishes a review-only request with failed quality without dispatching an unsolicited edit', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(singleTool('inspect-image', { sourceAssetId: f.sourceAssetId, purpose: 'output' })).mockResolvedValue({ text: 'The head shape needs correction.', cost: null });
+    f.adapter.analyzeVision = async () => ({ text: JSON.stringify({ verdict: 'needs-review', summary: 'Wrong head', issues: ['Fix head shape'] }), cost: null });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Inspect this poster and report issues only' }); await f.service.runtime.flush();
+    expect(f.imageCalls).toEqual([]);
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+    expect(f.service.runtime.get(run.id)?.acceptance.checks.some(check => check.status === 'failed')).toBe(true);
+  } finally { await f.close(); }
+});
+
+
+const resumeConversationHistory = async (f: Awaited<ReturnType<typeof fixture>>, messages: AgentRunMessage[]) => {
+  const seed = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Seed conversation', steps: [] });
+  await f.service.runtime.flush();
+  await f.service.runtime.shutdown();
+  await createAgentRunStore(f.workspace).save({ ...f.service.runtime.get(seed.id)!, messages, steps: [], planningComplete: false, state: 'paused' });
+  const service = await f.reopen();
+  await service.runtime.resume(seed.id);
+  await service.runtime.flush();
+  return { service, run: service.runtime.get(seed.id)! };
+};
+const conversationMessages = (text: (index: number) => string, assetIds?: (index: number) => string[]): AgentRunMessage[] => Array.from({ length: 6 }, (_, index) => ({ id: `history-${index}`, role: 'user', text: text(index), createdAt: '2026-12-14T00:00:00Z', ...(assetIds?.(index)?.length ? { assetIds: assetIds(index) } : {}) }));
+
+it.each([['gpt-6.1-sol', 1050000, 'catalog'], ['private-model', 2000000, 'fallback']] as const)('keeps manual app budget separate from underlying %s capacity', async (modelId, contextWindow, capacitySource) => {
+  const planningContext = resolveAgentContext({ ...defaultAgentSettings, contextMode: 'manual', context: { modelContextTokens: 2000000, maxInputTokens: 64000, reservedOutputTokens: 4096 } }, { modelId });
+  const f = await fixture({ planningContext });
+  try {
+    f.adapter.chat = async () => singleTool('discuss', { purpose: 'reply', message: 'Ready.' });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Discuss layout' });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)?.contextUsage).toMatchObject({ contextWindow, capacitySource, inputBudget: 64000 });
+  } finally { await f.close(); }
+});
+
+it('fits summary requests to deployment input and output limits', async () => {
+  const planningContext = resolveAgentContext(defaultAgentSettings, { modelId: 'small-deployment', metadata: { modelId: 'small-deployment', contextWindow: 32768, maxInputTokens: 16000, maxOutputTokens: 1024, fetchedAt: '2026-12-14T00:00:00Z' } });
+  const f = await fixture({ planningContext });
+  let reopened: Awaited<ReturnType<typeof f.reopen>> | undefined;
+  try {
+    const requests: Parameters<OpenAICompatibleAdapter['chat']>[0][] = [];
+    f.adapter.chat = async request => {
+      requests.push(request);
+      if (String(request.messages[0]?.content).startsWith('Compact older')) {
+        if (request.maxTokens! > 1024 || estimatePlannerTokens(JSON.stringify(request.messages)) > 16000) throw new Error('PROVIDER_LIMIT_EXCEEDED');
+        return { text: JSON.stringify({ summary: 'Keep the explicit layout constraints.' }), cost: null };
+      }
+      return singleTool('discuss', { purpose: 'reply', message: 'Ready.' });
+    };
+    const resumed = await resumeConversationHistory(f, conversationMessages(index => index < 2 ? '保留颜色'.repeat(1000) : `Recent instruction ${index}`));
+    reopened = resumed.service;
+    expect(requests.some(request => String(request.messages[0]?.content).startsWith('Compact older'))).toBe(true);
+    expect(resumed.run.contextSummary?.coveredThroughMessageId).toBe('history-1');
+    expect(resumed.run.state).toBe('completed');
+  } finally { await reopened?.runtime.shutdown(); await f.close(); }
+});
+
+it('advances summary coverage only over complete serialized messages with all image IDs', async () => {
+  const f = await fixture({ planningContext: resolveAgentContext(defaultAgentSettings, { modelId: 'gpt-6.1-sol' }) });
+  let reopened: Awaited<ReturnType<typeof f.reopen>> | undefined;
+  try {
+    const history = conversationMessages(index => index < 2 ? `Complete instruction ${index}: ${'word '.repeat(2300)}` : `Recent instruction ${index}`, index => index < 2 ? Array.from({ length: 200 }, (_, asset) => `asset-${index}-${asset}-${'x'.repeat(90)}`) : []);
+    let firstPlanner = true;
+    const summaryInputs: string[] = [];
+    const plannerInputs: string[] = [];
+    f.adapter.chat = async request => {
+      const content = String(request.messages[1]?.content);
+      if (String(request.messages[0]?.content).startsWith('Compact older')) {
+        summaryInputs.push(content);
+        return { text: JSON.stringify({ summary: 'Retain the complete older instructions and image identities.' }), cost: null };
+      }
+      plannerInputs.push(content);
+      if (firstPlanner) { firstPlanner = false; throw new Error('PROVIDER_CONTEXT_LENGTH_EXCEEDED'); }
+      return singleTool('discuss', { purpose: 'reply', message: 'Ready.' });
+    };
+    const resumed = await resumeConversationHistory(f, history); reopened = resumed.service;
+    expect(summaryInputs).toHaveLength(1);
+    expect(summaryInputs[0]).toContain(history[0]!.text);
+    for (const id of history[0]!.assetIds!) expect(summaryInputs[0]).toContain(id);
+    expect(summaryInputs[0]).not.toContain(history[1]!.text);
+    expect(resumed.run.contextSummary?.coveredThroughMessageId).toBe('history-0');
+    expect(plannerInputs.at(-1)).toContain(history[1]!.text);
+    for (const id of history[1]!.assetIds!) expect(plannerInputs.at(-1)).toContain(id);
+    expect(resumed.run.state).toBe('completed');
+  } finally { await reopened?.runtime.shutdown(); await f.close(); }
+});
+
+it('dispatches no summary request when the first complete message exceeds its input budget', async () => {
+  const planningContext = resolveAgentContext(defaultAgentSettings, { modelId: 'small-deployment', metadata: { modelId: 'small-deployment', contextWindow: 32768, maxInputTokens: 16000, maxOutputTokens: 1024, fetchedAt: '2026-12-14T00:00:00Z' } });
+  const f = await fixture({ planningContext });
+  let reopened: Awaited<ReturnType<typeof f.reopen>> | undefined;
+  try {
+    const chat = vi.fn<OpenAICompatibleAdapter['chat']>(async () => ({ text: JSON.stringify({ summary: 'This must never be dispatched.' }), cost: null })); f.adapter.chat = chat;
+    const history = conversationMessages(index => index === 0 ? '保留全部要求'.repeat(1500) : `Recent instruction ${index}`, index => index === 0 ? Array.from({ length: 512 }, (_, asset) => `asset-${asset}-${'x'.repeat(100)}`) : []);
+    const resumed = await resumeConversationHistory(f, history); reopened = resumed.service;
+    expect(chat).not.toHaveBeenCalled();
+    expect(resumed.run.contextSummary).toBeUndefined();
+    expect(resumed.run.state).toBe('paused');
+  } finally { await reopened?.runtime.shutdown(); await f.close(); }
+});
+
+
+it('rejects oversized returned summaries without silently shortening or advancing coverage', async () => {
+  const planningContext = resolveAgentContext(defaultAgentSettings, { modelId: 'small-deployment', metadata: { modelId: 'small-deployment', contextWindow: 32768, maxInputTokens: 16000, maxOutputTokens: 1024, fetchedAt: '2026-12-14T00:00:00Z' } });
+  const f = await fixture({ planningContext });
+  let reopened: Awaited<ReturnType<typeof f.reopen>> | undefined;
+  try {
+    const chat = vi.fn<OpenAICompatibleAdapter['chat']>(async () => ({ text: JSON.stringify({ summary: 'x'.repeat(12001) }), cost: null })); f.adapter.chat = chat;
+    const resumed = await resumeConversationHistory(f, conversationMessages(index => index < 2 ? '保留颜色'.repeat(1000) : `Recent instruction ${index}`)); reopened = resumed.service;
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(resumed.run.contextSummary).toBeUndefined();
+    expect(resumed.run.contextCompactions?.at(-1)).toMatchObject({ status: 'failed', errorCode: 'AGENT_CONTEXT_SUMMARY_INVALID' });
+    expect(resumed.run.state).toBe('paused');
+  } finally { await reopened?.runtime.shutdown(); await f.close(); }
+});
+
+
+it('keeps refusing oversized recent instructions after a bounded successful summary', async () => {
+  const planningContext = resolveAgentContext(defaultAgentSettings, { modelId: 'small-deployment', metadata: { modelId: 'small-deployment', contextWindow: 32768, maxInputTokens: 16000, maxOutputTokens: 1024, fetchedAt: '2026-12-14T00:00:00Z' } });
+  const f = await fixture({ planningContext });
+  let reopened: Awaited<ReturnType<typeof f.reopen>> | undefined;
+  try {
+    const requests: Parameters<OpenAICompatibleAdapter['chat']>[0][] = [];
+    f.adapter.chat = async request => { requests.push(request); return { text: JSON.stringify({ summary: 'Older constraints retained.' }), cost: null }; };
+    const history = conversationMessages(() => '保留颜色'.repeat(600));
+    const resumed = await resumeConversationHistory(f, history); reopened = resumed.service;
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.maxTokens).toBe(1024);
+    expect(resumed.run.contextSummary?.coveredThroughMessageId).toBe('history-1');
+    expect(resumed.run.messages).toEqual(history);
+    expect(resumed.run.state).toBe('paused');
+  } finally { await reopened?.runtime.shutdown(); await f.close(); }
 });

@@ -20,8 +20,9 @@ export type FeishuTransportOptions = {
 export type FeishuTransport = {
   connect: () => Promise<void>;
   disconnect: () => Promise<void>;
-  sendText: (chatId: string, text: string) => Promise<void>;
-  sendImage: (chatId: string, bytes: Uint8Array) => Promise<void>;
+  sendText: (chatId: string, text: string) => Promise<string | void>;
+  sendImage: (chatId: string, bytes: Uint8Array) => Promise<string | void>;
+  readMessage?: (messageId: string) => Promise<FeishuInboundMessage | undefined>;
   downloadImage: (messageId: string, fileKey: string) => Promise<Buffer>;
 };
 type Options = {

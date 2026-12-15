@@ -21,7 +21,10 @@ export const updateModelProfile = (previous: ProviderConfig | undefined, profile
   const assignments = Object.fromEntries(profilePurposes(profile).flatMap(({ id }) => draft.assignments[id] ? [[id, draft.assignments[id]]] : []));
   const next: ProviderConfig = profile === 'image'
     ? { ...config, image: { baseUrl: draft.baseUrl, imageTransport: draft.imageTransport ?? config.image.imageTransport, models: assignments, availableModels: draft.catalog } }
-    : { ...config, conversation: { baseUrl: draft.baseUrl, models: assignments, availableModels: draft.catalog } };
+    : { ...config, conversation: { baseUrl: draft.baseUrl, models: assignments, availableModels: draft.catalog,
+      ...(config.conversation.modelLimits === undefined ? {} : { modelLimits: !draft.keyChanged && draft.baseUrl.trim().replace(/\/+$/u, '') === config.conversation.baseUrl ? config.conversation.modelLimits : {} }),
+      ...(!draft.keyChanged && draft.baseUrl.trim().replace(/\/+$/u, '') === config.conversation.baseUrl && config.conversation.modelLimitsScope ? { modelLimitsScope: config.conversation.modelLimitsScope } : {}),
+    } };
   if (profile === 'conversation' && (draft.keyChanged || draft.baseUrl.trim().replace(/\/+$/u, '') !== config.conversation.baseUrl || draft.assignments.conversation !== config.conversation.models.conversation)) delete next.nativeSearch;
   const normalized = normalizeProviderConfig(next);
   if (!normalized) throw new Error('INVALID_PROVIDER_CONFIG');

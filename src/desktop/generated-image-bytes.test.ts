@@ -49,6 +49,17 @@ it('accepts provider base64 image data without an additional request', async () 
   expect(fetcher).not.toHaveBeenCalled();
 });
 
+it('classifies a connection reset while reading the image body as a recoverable download failure', async () => {
+  const fetcher = vi.fn(async () => ({
+    ok: true, headers: new Headers({ 'content-type': 'image/png' }),
+    arrayBuffer: async () => { throw Object.assign(new TypeError('private download URL'), { cause: { code: 'ECONNRESET' } }); },
+  } as unknown as Response));
+  await expect(generatedImageBytes({ url: 'https://images.example/private?token=secret' }, fetcher)).rejects.toMatchObject({
+    message: 'GENERATED_IMAGE_URL_FETCH_FAILED',
+    diagnostic: { host: 'images.example', causeName: 'TYPEERROR', causeCode: 'ECONNRESET' },
+  });
+});
+
 it('aborts a generated-image download even when its fetcher ignores cancellation', async () => {
   const controller = new AbortController();
   let received: AbortSignal | null | undefined;

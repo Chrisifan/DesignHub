@@ -53,3 +53,17 @@ export const saveProviderConfigs = async (path: string, configs: ProviderConfigM
   }
   return true;
 };
+
+const updateQueues = new Map<string, Promise<void>>();
+export const updateProviderConfigs = (path: string, update: (configs: ProviderConfigMap) => Promise<ProviderConfigMap>): Promise<ProviderConfigMap> => {
+  const pending = (updateQueues.get(path) ?? Promise.resolve()).then(async () => {
+    const current = await loadProviderConfigs(path);
+    const next = await update(current);
+    if (next !== current) await saveProviderConfigs(path, next);
+    return structuredClone(next);
+  });
+  const settled = pending.then(() => undefined, () => undefined);
+  updateQueues.set(path, settled);
+  void settled.then(() => { if (updateQueues.get(path) === settled) updateQueues.delete(path); });
+  return pending;
+};

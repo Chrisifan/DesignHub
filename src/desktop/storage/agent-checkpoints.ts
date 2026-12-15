@@ -36,6 +36,20 @@ export const createAgentCheckpointStore = (workspace: ProjectLibraryHandle) => {
     return path;
   };
   return {
+    quarantine: async (id: string): Promise<boolean> => {
+      if (!writable()) return false;
+      if (!checkpointId.test(id)) throw new Error('INVALID_CHECKPOINT_ID');
+      try { await checkDirectory(false); } catch (error) { if (missing(error)) return false; throw error; }
+      const path = join(directory, `${id}.json`);
+      // Rename the rejected directory entry itself; never dereference a symlink.
+      try {
+        const status = await lstat(path);
+        if (!status.isFile() && !status.isSymbolicLink()) throw new Error('INVALID_CHECKPOINT_PATH');
+        if (!writable()) return false;
+        await rename(path, `${path}.corrupt-${randomUUID()}`); return true;
+      }
+      catch (error) { if (missing(error)) return false; throw error; }
+    },
     reconcile: async ({ referencedIds, now = Date.now(), retentionMs = 7 * 86400000, cleanup = true }: ReconcileOptions): Promise<CheckpointReconciliation> => {
       if (!Number.isFinite(now) || !Number.isFinite(retentionMs) || retentionMs < 0) throw new Error('INVALID_CHECKPOINT_RETENTION');
       const missingIds = new Set(referencedIds);

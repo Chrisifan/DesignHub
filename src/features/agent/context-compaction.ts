@@ -3,6 +3,7 @@ import type { AgentRunMessage } from './run-model';
 
 export type PlannerContextInput = {
   required: readonly AgentContextSection[];
+  requiredFallback?: readonly AgentContextSection[];
   optional: readonly AgentContextSection[];
   summary?: string;
   recentMessages: readonly AgentRunMessage[];
@@ -15,13 +16,18 @@ export const compileAgentPlannerContext = (input: PlannerContextInput): AgentCon
     ...(input.summary?.trim() ? [{ id: 'conversation-summary', text: `Summary of older conversation (later user instructions take priority):\n${input.summary.trim()}` }] : []),
     ...(input.recentMessages.length ? [{ id: 'recent-messages', text: `Recent user messages, verbatim and in order:\n${input.recentMessages.map((message) => `User: ${message.text}${message.assetIds?.length ? `\nAttached image IDs: ${message.assetIds.join(', ')}` : ''}`).join('\n\n')}` }] : []),
   ];
-  return buildAgentContext({
-    required: [...conversation, ...input.required],
+  const required = [...conversation, ...input.required];
+  const fallback = input.requiredFallback ? [...conversation, ...input.requiredFallback] : undefined;
+  const tokens = (sections: readonly AgentContextSection[]) => input.countTokens(sections.map(section => section.text).join('\n\n'));
+  const compact = fallback && tokens(fallback) < tokens(required) && tokens(required) >= Math.floor(input.maxInputTokens * 0.8);
+  const result = buildAgentContext({
+    required: compact ? fallback : required,
     optional: input.optional,
     maxInputTokens: input.maxInputTokens,
     countTokens: input.countTokens,
     countTokensIsEstimate: true,
   });
+  return compact ? { ...result, structuralCompaction: true } : result;
 };
 
 export type CompactionSelection = { messages: AgentRunMessage[]; coveredThroughMessageId: string; characterCount: number };
@@ -42,9 +48,9 @@ export const selectMessagesForCompaction = (
   for (let index = firstEligible; index < lastEligible && selected.length < maxMessages; index++) {
     const message = messages[index]!;
     const nextCount = characterCount + message.text.length;
-    if (selected.length && nextCount > maxCharacters) break;
-    selected.push({ ...message, text: message.text.slice(0, maxCharacters - characterCount) });
-    characterCount = Math.min(maxCharacters, nextCount);
+    if (nextCount > maxCharacters) break;
+    selected.push({ ...message });
+    characterCount = nextCount;
   }
   const last = selected.at(-1);
   return last ? { messages: selected, coveredThroughMessageId: last.id, characterCount } : undefined;

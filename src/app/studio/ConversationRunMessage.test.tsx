@@ -47,6 +47,8 @@ it('changes the default folder from a finished export without restarting the com
   expect(controlAgentRun).not.toHaveBeenCalled();
 });
 it.each([
+  ['paused', 'GENERATED_IMAGE_URL_FETCH_FAILED', '图片已生成，但下载结果失败。本轮已暂停；请检查网络后发送“继续”，重试取回已有图片，不会重新生图。', 'The image was generated, but downloading it failed. This request is paused; check the network and send “continue” to retrieve the existing image without generating it again.'],
+  ['paused', 'GENERATED_IMAGE_URL_HTTP_403', '图片已生成，但下载结果失败。本轮已暂停；请检查网络后发送“继续”，重试取回已有图片，不会重新生图。', 'The image was generated, but downloading it failed. This request is paused; check the network and send “continue” to retrieve the existing image without generating it again.'],
   ['stopped', 'AGENT_STOPPED', '已按你的操作停止本轮处理。你可以发送新的要求。', 'This request was stopped as requested. You can send a new request.'],
   ['paused', 'AGENT_PAUSED', '本轮处理已暂停。发送“继续”可接着处理，也可以补充或调整要求。', 'This request is paused. Send “continue” to proceed, or add or change your requirements.'],
   ['paused', 'AGENT_RESTART_PAUSED', '上次处理在应用退出或中断后暂停。发送“继续”可接着处理。', 'The previous request was paused after the app closed or was interrupted. Send “continue” to proceed.'],
@@ -198,4 +200,30 @@ it('draws and imports a mask for the waiting step source image', async () => {
   const item = f.api.importAssets.mock.calls[0]?.[0].items[0];
   expect(item).toMatchObject({ mimeType: 'image/png', metadata: { purpose: 'agent-mask', tool: 'inpaint' } });
   expect(Array.from(item!.data as Uint8Array).slice(0, 8)).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+});
+
+
+it('shows the concrete source failure even when the step failed and later work is waiting for approval', () => {
+  const task: AgentRun = { ...run, steps: [{ id: 'read', tool: 'read-web', params: {}, dependsOn: [], state: 'failed', attempt: 1, errorCode: 'SEARCH_URL_NOT_PUBLIC' }] };
+  render(<ConversationRunMessage run={task} locale="zh-CN" readOnly={false} notify={vi.fn()} />);
+  expect(screen.getByText(/来源地址未通过公网检查/)).toBeInTheDocument();
+  expect(document.body.textContent).not.toContain('SEARCH_URL_NOT_PUBLIC');
+});
+
+
+it('shows execution completion separately from unverified image quality', () => {
+  const task: AgentRun = { ...run, state: 'completed', approvals: [], acceptance: { status: 'unverified', checks: [] }, steps: [{ id: 'image', tool: 'generate-image', messageId: undefined, params: {}, dependsOn: [], state: 'completed', attempt: 1 }], artifacts: [{ id: 'image-artifact', sourceStepId: 'image', projectId: 'project', kind: 'image', assetId: 'asset', title: 'Poster' }] };
+  render(<ConversationRunMessage run={task} locale="zh-CN" readOnly={false} notify={vi.fn()} />);
+  expect(screen.getByText('图片已交付，质量未验证。')).toBeInTheDocument();
+  expect(document.body.textContent).not.toContain('仅完成了部分');
+});
+
+it('shows missing output quantity and recovered failures without hiding their history', () => {
+  const task: AgentRun = { ...run, state: 'waiting-input', pauseReason: 'AGENT_DELIVERY_INCOMPLETE', approvals: [], messages: [{ id: 'message', role: 'user', text: 'Generate two images', createdAt: run.createdAt }], delivery: { messageId: 'message', expectedImageCount: 2, slots: [{ id: 'image-1', brief: 'First' }, { id: 'image-2', brief: 'Second' }] }, steps: [
+    { id: 'failed-search', tool: 'search-web', messageId: 'message', params: {}, dependsOn: [], state: 'failed', attempt: 1, errorCode: 'SEARCH_TIMEOUT' },
+    { id: 'successful-search', tool: 'search-web', messageId: 'message', params: {}, dependsOn: [], state: 'completed', attempt: 1, recoveryOf: 'failed-search' },
+  ] };
+  render(<ConversationRunMessage run={task} locale="zh-CN" readOnly={false} notify={vi.fn()} />);
+  expect(screen.getByText('已恢复')).toBeInTheDocument();
+  expect(screen.getByText(/尚缺 2 张图片/)).toBeInTheDocument();
 });

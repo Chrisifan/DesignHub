@@ -9,6 +9,8 @@ import { createHealthMaintenanceGate } from './services/health-maintenance';
 import { createEnvironmentHealthService } from './services/environment-health';
 import { inspectHealthDependencies } from './services/health-dependencies';
 import { registerEnvironmentHealthHandlers } from './ipc/environment-health';
+import { createFeishuMessageRouter } from './services/feishu-message-router';
+import { publishProjectChanged } from './ipc/project-events';
 import { publishAgentRunChanged } from './ipc/agent-run-events';
 import { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, nativeImage, net, protocol, safeStorage, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
@@ -58,7 +60,7 @@ import { registerSearchHandlers } from './ipc/register-search';
 import { createSearchIndexStore } from './storage/search-index-store';
 import { registerProjectPackageHandlers } from './ipc/register-project-package';
 import { appendWorkspaceExportHistory, loadWorkspaceExportHistory } from './storage/export-history-store';
-import { loadProviderConfigs, saveProviderConfigs } from './security/provider-config';
+import { loadProviderConfigs, updateProviderConfigs } from './security/provider-config';
 import { loadProviderConnectionStatuses, saveProviderConnectionStatuses } from './security/provider-status';
 import { registerSettingsProviderHandlers } from './ipc/register-settings-provider';
 import { createProjectLibraryLifecycleHandlers } from './ipc/project-library';
@@ -76,7 +78,10 @@ import { createProjectPackageService } from './services/project-package-service'
 import { importProjectPackageArchive } from './storage/project-package-import';
 import { providerConnectionIds, providerCredentialAccount, providerProfiles } from '../features/providers/config';
 import { createDesignAgentService } from './services/design-agent-service';
-import { discoverProviderModels } from './services/provider-model-catalog';
+import { discoverProviderModelCatalog } from './services/provider-model-catalog';
+import { createProviderModelContextCache } from './services/provider-model-context-cache';
+import { resolveAgentContext } from '../features/agent/context-policy';
+import type { AgentSettings } from '../platform/agent-contracts';
 import { probeProviderNativeSearch, searchProviderWeb } from './services/provider-web-search';
 import { createAgentSettingsStore } from './storage/agent-settings';
 import { createAgentCheckpointStore } from './storage/agent-checkpoints';
@@ -138,6 +143,28 @@ let credentialBoundary: CredentialBoundary = createCredentialBoundary(credential
 const portfolioSourceInspector = createPortfolioSourceInspector();
 
 const providerConfigPath = (): string => join(app.getPath('userData'), 'provider-connections.json');
+const modelContextDiscoveryCache = createProviderModelContextCache();
+const loadProviderConfigsWithContext = () => updateProviderConfigs(providerConfigPath(), async configs => {
+  let next = configs;
+  for (const connectionId of providerConnectionIds) {
+    const config = configs[connectionId];
+    if (!config?.conversation.baseUrl) continue;
+    let apiKey: string;
+    try { apiKey = await credentialStore.getCredential?.(providerCredentialAccount(connectionId, 'conversation')) ?? ''; } catch { continue; }
+    const scope = { connectionId, baseUrl: config.conversation.baseUrl, apiKey };
+    const scopeId = modelContextDiscoveryCache.scopeId(scope);
+    const cached = modelContextDiscoveryCache.read(scope);
+    const stale = config.conversation.modelLimits !== undefined && config.conversation.modelLimitsScope !== scopeId;
+    const limits = cached ?? (stale ? {} : config.conversation.modelLimits);
+    const modelLimitsScope = cached ? scopeId : stale ? undefined : config.conversation.modelLimitsScope;
+    if (JSON.stringify(limits) !== JSON.stringify(config.conversation.modelLimits) || modelLimitsScope !== config.conversation.modelLimitsScope) {
+      next = { ...next, [connectionId]: { ...config, conversation: { ...config.conversation, modelLimits: limits, modelLimitsScope } } };
+    }
+  }
+  // Draft discovery can precede credential storage. Bind and persist it only
+  // after the credential currently saved for that endpoint matches the cache.
+  return next;
+});
 let agentDiagnosticWriter: ReturnType<typeof createAgentDiagnosticWriter> | undefined;
 const logAgentDiagnostic = (event: import('../features/agent/diagnostics').AgentDiagnostic): Promise<void> => {
   agentDiagnosticWriter ??= createAgentDiagnosticWriter(join(app.getPath('userData'), 'logs'));
@@ -289,6 +316,22 @@ const getAgentTaskService = (): Promise<AgentTaskService> => {
   return taskServicePromise;
 };
 
+const resolveConversationSession = async (settings?: AgentSettings) => {
+  const [agentSettings, configs] = await Promise.all([settings ?? createAgentSettingsStore(app.getPath('userData')).load(), loadProviderConfigsWithContext()]);
+  const connectionId = providerConnectionIds.includes(agentSettings.providerId) ? agentSettings.providerId : 'openai-compatible';
+  const profile = configs[connectionId]?.conversation;
+  const modelId = profile?.models.conversation ?? '';
+  const context = resolveAgentContext(agentSettings, { modelId, metadata: profile?.modelLimits?.[modelId] });
+  const adapter = await createProviderAdapterResolver({
+    connectionId, config: configs[connectionId],
+    environment: { baseUrl: process.env.DESIGNHUB_PROVIDER_BASE_URL, apiKey: process.env.DESIGNHUB_PROVIDER_API_KEY },
+    getCredential: async account => credentialStore.getCredential?.(account) ?? null,
+    onImageResponse: logImageResponse, onProviderRequest: logProviderRequest,
+  })();
+  return { adapter, context };
+};
+const resolveConversationAdapter = async () => (await resolveConversationSession()).adapter;
+
 const getDesignAgentService = async (workspace: ProjectLibraryHandle): Promise<DesignAgentService> => {
   if (healthMaintenance.isActive()) throw new Error('HEALTH_REPAIR_IN_PROGRESS');
   if (workspace !== activeProjectLibraryHandle) throw new Error('PROJECT_LIBRARY_NOT_OPEN');
@@ -316,20 +359,12 @@ const getDesignAgentService = async (workspace: ProjectLibraryHandle): Promise<D
       const apiKey = await credentialStore.getCredential?.(providerCredentialAccount(connectionId, 'conversation')) ?? '';
       if (!config?.conversation?.models.conversation) throw new Error('PROVIDER_SEARCH_CONFIG_REQUIRED');
       if (config.nativeSearch?.status !== 'supported' || config.nativeSearch.model !== config.conversation.models.conversation) throw new Error('PROVIDER_SEARCH_UNVERIFIED');
-      const result = await searchProviderWeb({ connectionId, baseUrl: config.conversation.baseUrl, apiKey, model: config.conversation.models.conversation, query, signal, onProviderRequest: logProviderRequest, getDiagnosticContext: currentTraceContext });
+      const result = await searchProviderWeb({ connectionId, baseUrl: config.conversation.baseUrl, apiKey, model: config.conversation.models.conversation, query, signal, timeoutMs: 90000, onProviderRequest: logProviderRequest, getDiagnosticContext: currentTraceContext });
       return result.status === 'supported' ? result.sources : [];
     },
     recognize: recognizeAgentText,
-    resolveAdapter: async () => {
-      const [agentSettings, configs] = await Promise.all([settings.load(), loadProviderConfigs(providerConfigPath())]);
-      const connectionId = providerConnectionIds.includes(agentSettings.providerId) ? agentSettings.providerId : 'openai-compatible';
-      return createProviderAdapterResolver({
-        connectionId, config: configs[connectionId],
-        environment: { baseUrl: process.env.DESIGNHUB_PROVIDER_BASE_URL, apiKey: process.env.DESIGNHUB_PROVIDER_API_KEY },
-        getCredential: async (account) => credentialStore.getCredential?.(account) ?? null,
-        onImageResponse: logImageResponse, onProviderRequest: logProviderRequest,
-      })();
-    },
+    resolveAdapter: resolveConversationAdapter, resolvePlanningContext: resolveConversationSession,
+
     exportImage: ({ run, step, assetId, format, signal }) => exports.export({ projectId: run.projectId, runId: run.id, stepId: step.id, assetId, format, signal }),
   })).then((agent) => { createdDesignAgents.add(agent); return agent; }).catch((error: unknown) => {
     if (designAgentPromise === pending) designAgentPromise = null;
@@ -391,6 +426,9 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
   const agentSettings = createAgentSettingsStore(app.getPath('userData'));
   feishuLocalAgent = createFeishuLocalAgent({
     directory: app.getPath('userData'), credentials: credentialStore, getLibrary: () => activeProjectLibraryHandle,
+    onDiagnostic: logAgentDiagnostic,
+    routeMessage: createFeishuMessageRouter(resolveConversationAdapter),
+    onProjectChanged: (change) => publishProjectChanged(activeWindow, activeTrustedUrl, activeProjectLibraryHandle?.library.libraryId, change),
     getRuntime: async (workspace) => {
       if (workspace !== activeProjectLibraryHandle || !(await agentSettings.load()).enabled) throw new Error('FEISHU_AGENT_UNAVAILABLE');
       const service = await getDesignAgentService(workspace);
@@ -559,11 +597,19 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     getLibrary: () => activeProjectLibraryHandle,
     loadSettings: loadWorkspaceSettings,
     saveSettings: saveWorkspaceSettings,
-    loadProviderConfigs: () => loadProviderConfigs(providerConfigPath()),
+    loadProviderConfigs: loadProviderConfigsWithContext,
     saveProviderConfig: async (saveInput) => {
-      const current = await loadProviderConfigs(providerConfigPath());
-      const saved = await saveProviderConfigs(providerConfigPath(), { ...current, [saveInput.connectionId]: saveInput.config });
-      return saved;
+      await updateProviderConfigs(providerConfigPath(), async current => {
+      const profile = saveInput.config.conversation;
+      const apiKey = await credentialStore.getCredential?.(providerCredentialAccount(saveInput.connectionId, 'conversation')) ?? '';
+      const cached = modelContextDiscoveryCache.read({ connectionId: saveInput.connectionId, baseUrl: profile.baseUrl, apiKey });
+      const existing = current[saveInput.connectionId]?.conversation;
+      const limits = cached ?? profile.modelLimits ?? (existing?.baseUrl === profile.baseUrl ? existing.modelLimits : undefined);
+      const modelLimitsScope = cached ? modelContextDiscoveryCache.scopeId({ connectionId: saveInput.connectionId, baseUrl: profile.baseUrl, apiKey }) : profile.modelLimitsScope;
+      const config = limits === undefined ? saveInput.config : { ...saveInput.config, conversation: { ...profile, modelLimits: limits, modelLimitsScope } };
+      return { ...current, [saveInput.connectionId]: config };
+      });
+      return true;
     },
     discoverProviderModels: async (connectionId, draft) => {
       const config = (await loadProviderConfigs(providerConfigPath()))[connectionId];
@@ -571,7 +617,12 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
       const apiKey = draft?.apiKey?.trim() || await credentialStore.getCredential?.(providerCredentialAccount(connectionId, profile)) || '';
       const baseUrl = draft?.baseUrl ?? config?.[profile].baseUrl;
       if (!baseUrl) throw new Error('PROVIDER_NOT_CONFIGURED');
-      return discoverProviderModels({ connectionId, baseUrl, apiKey });
+      const catalog = await discoverProviderModelCatalog({ connectionId, baseUrl, apiKey });
+      if (profile === 'conversation') {
+        modelContextDiscoveryCache.remember({ connectionId, baseUrl, apiKey }, catalog.limits);
+        await loadProviderConfigsWithContext();
+      }
+      return catalog.models;
     },
     probeProviderSearch: (connectionId) => withTraceContext({ purpose: 'connection-test', traceId: `search-test-${randomUUID()}` }, async () => {
       const config = (await loadProviderConfigs(providerConfigPath()))[connectionId];

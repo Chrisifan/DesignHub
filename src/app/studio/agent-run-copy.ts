@@ -1,9 +1,17 @@
 import type { AcceptanceReport, AgentArtifact, AgentRun, AgentStep } from '../../features/agent/run-model';
 import { isAllowedAgentTool, type AgentTool } from '../../features/agent/tool-contracts';
+import { isGeneratedImageDownloadError } from '../../features/tasks/state';
 import type { Locale } from '../i18n';
 import { t } from './ui';
 
 const interruptionCopy: Record<string, [zh: string, en: string]> = {
+  AGENT_REPEATED_PLAN_FAILURE: ['连续三次规划无效，已暂停自动执行。请调整要求或检查模型的工具调用兼容性。', 'Three consecutive plans were invalid. Automatic execution is paused; revise the request or check tool-call compatibility.'],
+  AGENT_DUPLICATE_OPERATION: ['重复编辑已停止，已有结果保留。请明确下一步需要的不同修改。', 'Repeated editing was stopped and existing results were retained. Specify the next distinct change.'],
+  SEARCH_NOT_CONFIGURED: ['联网搜索未启用，请在设置中启用后继续。', 'Web search is disabled. Enable it in settings before continuing.'],
+  SEARCH_CONFIG_INVALID: ['搜索服务地址配置有误，请检查设置后继续。', 'The search service configuration is invalid. Check settings before continuing.'],
+  SEARCH_CREDENTIAL_REQUIRED: ['备用搜索与网页读取服务缺少密钥，请配置 Tavily 密钥后继续；增加搜索额度无法解决此问题。', 'The fallback search and page reader need a Tavily key. Configure it before continuing; a higher search allowance will not resolve this.'],
+  SEARCH_HTTP_401: ['搜索服务密钥无效，请更新后继续。', 'The search service key is invalid. Update it before continuing.'],
+  SEARCH_HTTP_403: ['搜索服务拒绝了访问，请检查账号权限后继续。', 'The search service denied access. Check account permissions before continuing.'],
   AGENT_STOPPED: ['已按你的操作停止本轮处理。你可以发送新的要求。', 'This request was stopped as requested. You can send a new request.'],
   AGENT_PAUSED: ['本轮处理已暂停。发送“继续”可接着处理，也可以补充或调整要求。', 'This request is paused. Send “continue” to proceed, or add or change your requirements.'],
   AGENT_RESTART_PAUSED: ['上次处理在应用退出或中断后暂停。发送“继续”可接着处理。', 'The previous request was paused after the app closed or was interrupted. Send “continue” to proceed.'],
@@ -27,6 +35,7 @@ export const agentRunInterruptionCopy = (locale: Locale, run: AgentRun): string 
   if (run.pauseReason === 'PROVIDER_RESULT_UNKNOWN' || run.steps.some((step) => step.state === 'unknown' && step.paid)) return t(locale, '本轮处理已中断，但有图片请求的结果尚未确认。请先核对已有结果；再次提交图片请求可能产生额外费用。', 'This request was interrupted, but an image request still has an unconfirmed result. Check the available results first; submitting another image request may incur an additional charge.');
   const copy = run.pauseReason && Object.hasOwn(interruptionCopy, run.pauseReason) ? interruptionCopy[run.pauseReason] : undefined;
   if (copy) return t(locale, ...copy);
+  if (isGeneratedImageDownloadError(run.pauseReason)) return t(locale, '图片已生成，但下载结果失败。本轮已暂停；请检查网络后发送“继续”，重试取回已有图片，不会重新生图。', 'The image was generated, but downloading it failed. This request is paused; check the network and send “continue” to retrieve the existing image without generating it again.');
   if (run.state === 'stopped') return t(locale, '本轮处理已停止。你可以发送新的要求。', 'This request has stopped. You can send a new request.');
   if (run.state === 'partial') return t(locale, '本轮仅完成了部分处理。你可以查看已有结果，继续说明需要调整的地方。', 'Only part of this request was completed. Review the available results and tell me what to adjust.');
   if (run.state === 'failed') return t(locale, '本轮处理未能完成。你可以发送“继续”重试，或调整要求。', 'This request could not be completed. Send “continue” to retry, or change your requirements.');

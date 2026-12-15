@@ -48,19 +48,20 @@ const downloadGeneratedImage = async (
   }
   if (!image.url) throw new Error('GENERATED_IMAGE_EMPTY');
 
-  let response: Response;
-  try {
-    response = await abortable(signal, () => fetcher(image.url!, { signal }));
-  } catch (cause) {
-    signal?.throwIfAborted();
-    throw Object.assign(new Error('GENERATED_IMAGE_URL_FETCH_FAILED'), {
-      diagnostic: downloadDiagnostic(image.url, cause),
-    });
-  }
+  const download = async <T>(operation: () => Promise<T>): Promise<T> => {
+    try { return await abortable(signal, operation); }
+    catch (cause) {
+      signal?.throwIfAborted();
+      throw Object.assign(new Error('GENERATED_IMAGE_URL_FETCH_FAILED'), {
+        diagnostic: downloadDiagnostic(image.url!, cause),
+      });
+    }
+  };
+  const response = await download(() => fetcher(image.url!, { signal }));
   if (!response.ok) throw new Error(`GENERATED_IMAGE_URL_HTTP_${response.status}`);
   const mimeType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
   if (!mimeType?.startsWith('image/')) throw new Error('GENERATED_IMAGE_URL_NOT_IMAGE');
-  const bytes = new Uint8Array(await abortable(signal, () => response.arrayBuffer()));
+  const bytes = new Uint8Array(await download(() => response.arrayBuffer()));
   if (bytes.byteLength === 0) throw new Error('GENERATED_IMAGE_URL_EMPTY');
   return { bytes, mimeType };
 };

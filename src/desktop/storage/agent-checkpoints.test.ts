@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { lstat, mkdtemp, readdir, rename, rm, symlink, utimes } from 'node:fs/promises';
+import { readFile, writeFile, lstat, mkdtemp, readdir, rename, rm, symlink, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -72,4 +72,42 @@ it('rejects a linked internal directory before creating any checkpoint files or 
     expect(await readdir(outside)).toEqual([]);
     await expect(store.reconcile({ referencedIds: [] })).rejects.toThrow('INVALID_CHECKPOINT_PATH');
   } finally { library.close(); await rm(root, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); }
+});
+
+
+it('quarantines invalid evidence bytes intact and leaves read-only checkpoints untouched', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'designhub-evidence-quarantine-'));
+  const writer = await initializeProjectLibrary(root);
+  let reader: Awaited<ReturnType<typeof openProjectLibrary>> | undefined;
+  try {
+    const store = createAgentCheckpointStore(writer);
+    await store.save('evidence-test', { invalid: true });
+    const directory = join(root, '.designhub', 'agent-checkpoints');
+    const path = join(directory, 'evidence-test.json');
+    await writeFile(path, '{broken-json');
+    reader = await openProjectLibrary(root);
+    expect(reader.library.openMode).toBe('read-only');
+    expect(await createAgentCheckpointStore(reader).quarantine('evidence-test')).toBe(false);
+    expect(await readFile(path, 'utf8')).toBe('{broken-json');
+    reader.close(); reader = undefined;
+    expect(await store.quarantine('evidence-test')).toBe(true);
+    const name = (await readdir(directory)).find(name => name.startsWith('evidence-test.json.corrupt-'))!;
+    expect(await readFile(join(directory, name), 'utf8')).toBe('{broken-json');
+    await expect(store.load('evidence-test')).rejects.toThrow('TASK_CHECKPOINT_MISSING');
+  } finally { reader?.close(); writer.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+
+it('quarantines an invalid checkpoint symlink as an entry without modifying its target', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'designhub-evidence-link-'));
+  const library = await initializeProjectLibrary(root);
+  try {
+    const store = createAgentCheckpointStore(library); await store.save('healthy', { source: 'retained' });
+    const directory = join(root, '.designhub', 'agent-checkpoints');
+    const target = join(directory, 'healthy.json'); await symlink(target, join(directory, 'invalid.json'));
+    expect(await store.quarantine('invalid')).toBe(true);
+    expect(await store.load('healthy')).toEqual({ source: 'retained' });
+    const moved = (await readdir(directory)).find(name => name.startsWith('invalid.json.corrupt-'))!;
+    expect((await lstat(join(directory, moved))).isSymbolicLink()).toBe(true);
+  } finally { library.close(); await rm(root, { recursive: true, force: true }); }
 });

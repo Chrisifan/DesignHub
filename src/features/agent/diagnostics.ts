@@ -24,6 +24,8 @@ export type AgentDiagnostic = TraceContext & {
   outputTokens?: number;
   totalTokens?: number;
   contextWindow?: number;
+  inputBudget?: number;
+  capacitySource?: 'provider' | 'catalog' | 'manual' | 'fallback';
   model?: string;
   requestId?: string;
   usageSource?: 'provider' | 'estimated';

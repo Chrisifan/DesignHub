@@ -9,7 +9,7 @@ export type AgentContextInput = {
   countTokens?: (text: string) => number;
   countTokensIsEstimate?: boolean;
 };
-export type AgentContextBuildResult = { text: string; includedIds: string[]; omittedIds: string[]; estimatedTokens: number; estimated: boolean };
+export type AgentContextBuildResult = { text: string; includedIds: string[]; omittedIds: string[]; estimatedTokens: number; estimated: boolean; structuralCompaction?: boolean };
 /** One token per UTF-8 byte is a conservative fallback for unknown tokenizers. */
 export const estimateContextTokens = (text: string): number => new TextEncoder().encode(text).byteLength;
 /** A practical mixed-language estimate for planner requests with large JSON tool schemas. */

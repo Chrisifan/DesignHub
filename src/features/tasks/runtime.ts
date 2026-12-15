@@ -322,7 +322,11 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
   const retry = (taskId: string): TaskRecord | undefined => {
     const task = tasks.get(taskId);
     if (!task) return undefined;
-    const retried = retryTask(task, `${task.id}-retry-${crypto.randomUUID()}`);
+    // Keep retries under their original prefix: nested retry IDs eventually
+    // exceed checkpoint ID limits and make an already generated result unreadable.
+    const root = [...tasks.values()].reduce((earliest, candidate) => candidate.requestId === task.requestId
+      && task.id.startsWith(`${candidate.id}-retry-`) && candidate.attempt < earliest.attempt ? candidate : earliest, task);
+    const retried = retryTask(task, `${root.id}-retry-${crypto.randomUUID()}`);
     tasks.set(retried.id, retried);
     schedulePersistence();
     return structuredClone(retried);

@@ -108,3 +108,18 @@ it('reports inconclusive results separately and refuses native probing on generi
   await expect(searchProviderWeb({ connectionId: 'gemini', baseUrl: 'https://google.example/v1beta', apiKey: 'secret', model: 'gemini-test', query: 'q', fetch: async () => Response.json({ candidates: [{ content: { parts: [{ text: 'No citations returned.' }] } }] }) })).resolves.toMatchObject({ status: 'unverified', sources: [] });
   await expect(probeProviderNativeSearch({ connectionId: 'openai-compatible', baseUrl: 'https://gateway.example/v1', apiKey: 'secret', model: 'model' })).rejects.toThrow('PROVIDER_SEARCH_UNSUPPORTED');
 });
+
+
+it('records a provider deadline as a search timeout and gives runtime searches time beyond the probe deadline', async () => {
+  vi.useFakeTimers();
+  const records: ProviderRequestLog[] = [];
+  try {
+    const fetcher: typeof fetch = async (_url, init) => new Promise((_resolve, reject) => { init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true }); });
+    const pending = searchProviderWeb({ ...options, timeoutMs: 90000, fetch: fetcher, onProviderRequest: record => { records.push(record); } });
+    const rejection = expect(pending).rejects.toThrow('PROVIDER_SEARCH_TIMEOUT');
+    await vi.advanceTimersByTimeAsync(31000);
+    expect(records.map(record => record.outcome)).toEqual(['started']);
+    await vi.advanceTimersByTimeAsync(59000); await rejection;
+    expect(records.at(-1)).toMatchObject({ outcome: 'network_error', error: { code: 'PROVIDER_SEARCH_TIMEOUT' } });
+  } finally { vi.useRealTimers(); }
+});

@@ -7,7 +7,7 @@ import { providerConnectionIds } from '../../features/providers/config';
 export const isAgentSettings = (value: unknown): value is AgentSettings => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const input = value as Record<string, unknown>;
-  if (Object.keys(input).some((key) => !['enabled', 'toolMode', 'providerId', 'search', 'context'].includes(key)) || typeof input.enabled !== 'boolean' || !['native', 'structured'].includes(String(input.toolMode)) || input.providerId !== undefined && !providerConnectionIds.includes(input.providerId as typeof providerConnectionIds[number]) || !input.search || typeof input.search !== 'object' || Array.isArray(input.search)) return false;
+  if (Object.keys(input).some((key) => !['enabled', 'toolMode', 'providerId', 'search', 'context', 'contextMode'].includes(key)) || input.contextMode !== undefined && !['auto', 'manual'].includes(String(input.contextMode)) || typeof input.enabled !== 'boolean' || !['native', 'structured'].includes(String(input.toolMode)) || input.providerId !== undefined && !providerConnectionIds.includes(input.providerId as typeof providerConnectionIds[number]) || !input.search || typeof input.search !== 'object' || Array.isArray(input.search)) return false;
   if (input.context !== undefined) {
     if (!input.context || typeof input.context !== 'object' || Array.isArray(input.context)) return false;
     const context = input.context as Record<string, unknown>;

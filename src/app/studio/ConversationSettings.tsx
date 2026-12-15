@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { defaultAgentContext, defaultAgentSettings, type AgentSettings } from '../../platform/agent-contracts';
+import { agentContextMode, resolveAgentContext } from '../../features/agent/context-policy';
+import { publicModelContexts } from '../../features/providers/model-context';
+import type { ProviderConfigMap } from '../../features/providers/config';
 import { getDesktopApi } from '../../platform/runtime';
 import type { Locale } from '../i18n';
 import { Button, Field, Select, t } from './ui';
@@ -8,7 +11,7 @@ import './settings-rows.css';
 
 type Props = { locale: Locale; libraryId?: string; readOnly?: boolean; embedded?: boolean };
 type Status = 'loading' | 'ready' | 'saving' | 'saved' | 'load-error' | 'save-error';
-const initialSettings = (): AgentSettings => ({ ...structuredClone(defaultAgentSettings), enabled: true, context: { ...defaultAgentContext } });
+const initialSettings = (): AgentSettings => ({ ...structuredClone(defaultAgentSettings), enabled: true, contextMode: 'auto', context: { ...defaultAgentContext } });
 const contextFields = [
   ['maxInputTokens', '输入上下文上限', 'Input context limit'],
   ['modelContextTokens', '模型上下文窗口', 'Model context window'],
@@ -18,6 +21,7 @@ const contextFields = [
 export const ConversationSettings = ({ locale, libraryId, readOnly = false, embedded = false }: Props) => {
   const [settings, setSettings] = useState(initialSettings);
   const [secret, setSecret] = useState('');
+  const [providers, setProviders] = useState<ProviderConfigMap>({});
   const [status, setStatus] = useState<Status>('loading');
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
@@ -26,21 +30,56 @@ export const ConversationSettings = ({ locale, libraryId, readOnly = false, embe
   currentScope.current = libraryId;
   useEffect(() => {
     const token = ++generation.current;
+    let modelRequest = 0;
+    let selectedProvider: AgentSettings['providerId'] | undefined;
+    const isCurrent = () => generation.current === token && currentScope.current === libraryId;
+    const refreshModels = async (refreshSelection = false) => {
+      const request = ++modelRequest;
+      let configs: ProviderConfigMap | null | undefined;
+      let activeSettings: AgentSettings | null | undefined;
+      try {
+        const api = getDesktopApi();
+        [configs, activeSettings] = await Promise.all([
+          Promise.resolve(api.loadProviderConfigs?.()).catch(() => null),
+          refreshSelection ? Promise.resolve(api.loadAgentSettings?.()).catch(() => null) : Promise.resolve(undefined),
+        ]);
+      } catch { configs = null; }
+      if (isCurrent() && modelRequest === request) {
+        setProviders(configs ?? {});
+        if (activeSettings) {
+          const providerId = activeSettings.providerId;
+          selectedProvider = providerId;
+          setSettings(current => current.providerId === providerId ? current : { ...current, providerId });
+        }
+      }
+    };
+    const refreshProvider = () => { void refreshModels(true); };
+    window.addEventListener('focus', refreshProvider);
+    window.addEventListener('designhub:provider-config-changed', refreshProvider);
     saving.current = false;
-    setStatus('loading'); setSettings(initialSettings()); setSecret('');
+    setStatus('loading'); setSettings(initialSettings()); setSecret(''); setProviders({});
     void Promise.resolve().then(async () => {
       const api = getDesktopApi();
       if (!api.loadAgentSettings) throw new Error('SETTINGS_UNAVAILABLE');
-      return api.loadAgentSettings();
+      const [loaded] = await Promise.all([api.loadAgentSettings(), refreshModels()]);
+      return loaded;
     }).then((loaded) => {
       if (generation.current !== token || currentScope.current !== libraryId) return;
       if (!loaded) throw new Error('SETTINGS_UNAVAILABLE');
-      setSettings({ ...defaultAgentSettings, ...loaded, enabled: true, context: { ...(loaded.context ?? defaultAgentContext) } });
+      setSettings({ ...defaultAgentSettings, ...loaded, providerId: selectedProvider ?? loaded.providerId, enabled: true, contextMode: agentContextMode(loaded), context: { ...(loaded.context ?? defaultAgentContext) } });
       setStatus('ready');
     }).catch(() => { if (generation.current === token && currentScope.current === libraryId) setStatus('load-error'); });
-    return () => { generation.current++; };
+    return () => { generation.current++; window.removeEventListener('focus', refreshProvider); window.removeEventListener('designhub:provider-config-changed', refreshProvider); };
   }, [libraryId, retry]);
   const disabled = readOnly || status === 'loading' || status === 'load-error' || status === 'saving';
+  const mode = agentContextMode(settings);
+  const profile = providers[settings.providerId]?.conversation;
+  const modelId = profile?.models.conversation ?? '';
+  const resolved = resolveAgentContext(settings, { modelId, metadata: profile?.modelLimits?.[modelId] });
+  const displayedContext = mode === 'auto' ? resolved.context : settings.context ?? defaultAgentContext;
+  const capacitySource = resolved.capacitySource === 'provider' ? t(locale, '服务商声明', 'Provider-declared limits')
+    : resolved.capacitySource === 'catalog' ? t(locale, '官方模型资料表', 'Official model catalog')
+    : t(locale, '容量未验证，当前使用保守预算。', 'Capacity unverified; using a conservative budget.');
   const save = async () => {
     if (disabled || saving.current) return;
     const token = generation.current;
@@ -72,9 +111,26 @@ export const ConversationSettings = ({ locale, libraryId, readOnly = false, embe
           { value: 'native', label: t(locale, '原生工具调用', 'Native tool calls') },
         ]} />
       </Field>
+      <Field label={t(locale, '上下文额度', 'Context sizing')}>
+        <Select ariaLabel={t(locale, '上下文额度', 'Context sizing')} disabled={disabled} value={mode} onChange={value => {
+          const contextMode = value === 'manual' ? 'manual' : 'auto';
+          const customized = agentContextMode({ ...settings, contextMode: undefined }) === 'manual';
+          setSettings({ ...settings, contextMode, ...(contextMode === 'manual' && !customized ? { context: { ...resolved.context } } : {}) }); setStatus('ready');
+        }} options={[{ value: 'auto', label: t(locale, '自动识别模型', 'Automatic model detection') }, { value: 'manual', label: t(locale, '手动设置（高级）', 'Manual limits (advanced)') }]} />
+      </Field>
+      {status !== 'loading' && <div className="settings-field-help" aria-live="polite">
+        <p><strong>{resolved.displayName || t(locale, '尚未选择规划模型', 'No planning model selected')}</strong>{modelId && ` · API: ${modelId}`}</p>
+        <p>{mode === 'manual' && t(locale, '手动预算 · 参考来源：', 'Manual budget · Reference: ')}{capacitySource}{resolved.reviewedAt && ` · ${resolved.reviewedAt.slice(0, 10)}`}{resolved.match === 'fuzzy' && t(locale, ' · 近似名称匹配', ' · Approximate name match')}</p>
+        {resolved.match === 'ambiguous' && <p>{t(locale, '名称存在多个可能结果，暂不自动套用容量：', 'Multiple possible model identities; no catalog limit was assumed: ')}{resolved.candidates?.join(' / ')}</p>}
+        {mode === 'manual' && <p>{t(locale, '有效输入上限：', 'Effective input limit: ')}{resolved.context.maxInputTokens.toLocaleString()} · {t(locale, '预留输出：', 'Reserved output: ')}{resolved.context.reservedOutputTokens.toLocaleString()}</p>}
+      </div>}
       <div className="provider-model-grid">{contextFields.map(([field, zh, en]) => <Field key={field} label={t(locale, zh, en)}>
-        <input aria-label={t(locale, zh, en)} type="number" min={256} max={2000000} step={1} required disabled={disabled} value={Number.isNaN(settings.context?.[field]) ? '' : settings.context?.[field] ?? defaultAgentContext[field]} onChange={(event) => { setSettings({ ...settings, context: { ...(settings.context ?? defaultAgentContext), [field]: event.target.valueAsNumber } }); setStatus('ready'); }} />
+        <input aria-label={t(locale, zh, en)} type="number" min={256} max={2000000} step={1} required disabled={disabled || mode === 'auto'} value={Number.isNaN(displayedContext[field]) ? '' : displayedContext[field]} onChange={(event) => { setSettings({ ...settings, context: { ...(settings.context ?? defaultAgentContext), [field]: event.target.valueAsNumber } }); setStatus('ready'); }} />
       </Field>)}</div>
+      <details className="settings-field-help"><summary>{t(locale, '查看内置模型资料', 'View built-in model catalog')}</summary>
+        <div style={{ maxHeight: 260, overflow: 'auto' }}><table><thead><tr><th>{t(locale, '模型', 'Model')}</th><th>{t(locale, '上下文窗口', 'Context window')}</th><th>{t(locale, '最大输出', 'Maximum output')}</th></tr></thead><tbody>{publicModelContexts.map(model => <tr key={model.id} title={model.sourceUrl}><td>{model.name}</td><td>{model.contextWindow?.toLocaleString() ?? t(locale, '未核验', 'Unverified')}</td><td>{model.maxOutputTokens?.toLocaleString() ?? '—'}</td></tr>)}</tbody></table></div>
+        <p>{t(locale, '资料表包含历史型号，用于识别和推荐预算，不代表服务商当前可用；服务商声明的限制优先。', 'The catalog includes historical models and does not guarantee current availability; provider-declared limits take precedence.')}</p>
+      </details>
       {embedded && <h2 className="settings-group-title settings-group-title--separated">{t(locale, '联网搜索', 'Web search')}</h2>}
       <Field label={t(locale, '启用联网搜索', 'Enable web search')}><input className="settings-switch" aria-label={t(locale, '启用联网搜索', 'Enable web search')} type="checkbox" disabled={disabled} checked={settings.search.enabled} onChange={(event) => { setSettings({ ...settings, search: { ...settings.search, enabled: event.target.checked } }); setStatus('ready'); }} /></Field>
       <Field label={t(locale, 'Tavily 服务地址', 'Tavily service URL')}>

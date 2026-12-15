@@ -1,3 +1,5 @@
+import { agentRecoveredStepIds } from '../../features/agent/run-recovery';
+import { agentMissingDeliverySlots } from '../../features/agent/run-delivery';
 import { useEffect, useRef, useState } from 'react';
 import { type AgentRun, type AgentStep } from '../../features/agent/run-model';
 import type { EvidenceSource } from '../../features/agent/evidence';
@@ -20,6 +22,22 @@ type RunPatch = Omit<AgentRunControl, 'libraryId' | 'projectId' | 'runId'>;
 type RunControl = (patch: RunPatch, onSuccess?: () => void) => Promise<void>;
 const states: Record<string, [string, string]> = { running: ['运行中', 'Running'], paused: ['已暂停', 'Paused'], 'waiting-input': ['等待输入', 'Waiting for input'], 'waiting-approval': ['等待确认', 'Waiting for approval'], completed: ['已完成', 'Completed'], partial: ['部分完成', 'Partially completed'], failed: ['失败', 'Failed'], stopped: ['已停止', 'Stopped'], pending: ['待执行', 'Pending'], blocked: ['已阻塞', 'Blocked'], unknown: ['结果未知', 'Result unknown'], passed: ['通过', 'Passed'], unverified: ['未验证', 'Unverified'] };
 const reasons: Record<string, [string, string]> = {
+  AGENT_REPEATED_PLAN_FAILURE: ['连续三次无法形成有效操作，已暂停。请调整要求或检查模型的工具调用兼容性。', 'Three consecutive plans were invalid. Processing is paused; revise the request or check tool-call compatibility.'],
+  AGENT_DUPLICATE_OPERATION: ['同一图片上的重复操作已停止，已有结果保留。请指出不同的修改目标。', 'A repeated operation on the same image was stopped. Existing results are retained; specify a different change.'],
+  AGENT_DELIVERY_INCOMPLETE: ['图片尚未交付齐全，已停止提前结束。请补充要求后继续。', 'Some requested images are still missing. Premature completion was stopped; add guidance to continue.'],
+  AGENT_DELIVERY_CLARIFICATION: ['请将单批图片数量设为 1 至 8 张，或说明如何分批。', 'Choose 1 to 8 images for this batch, or specify separate batches.'],
+  SEARCH_IMAGE_INVALID: ['来源没有返回可解码的图片，请换一个图片链接或提供参考图。', 'The source did not return a decodable image. Use another image URL or provide a reference.'],
+  SEARCH_RESPONSE_TOO_LARGE: ['来源内容超过读取大小限制，请改用较小的图片或其他来源。', 'The source exceeds the download size limit. Use a smaller image or another source.'],
+  SEARCH_URL_NOT_PUBLIC: ['来源地址未通过公网检查，已阻止访问。请检查链接与代理设置，重复搜索不会修复地址问题。', 'The source failed the public address check. Check its URL and proxy settings; repeating the search will not fix it.'],
+  SEARCH_CREDENTIAL_REQUIRED: ['网页读取与备用搜索需要 Tavily 密钥，请在连接设置中配置。', 'Page reading and fallback search need a Tavily key in connection settings.'],
+  SEARCH_NOT_CONFIGURED: ['联网搜索未启用，请检查设置。', 'Web search is disabled. Check settings.'],
+  SEARCH_CONFIG_INVALID: ['搜索服务地址配置有误，请检查设置。', 'The search service configuration is invalid. Check settings.'],
+  SEARCH_NO_RESULTS: ['没有取得可用的来源内容，请改用其他来源或提供参考图。', 'No usable source content was retrieved. Use another source or provide a reference image.'],
+  SEARCH_TIMEOUT: ['读取来源超时，请检查网络或改用其他来源。', 'Source retrieval timed out. Check the network or use another source.'],
+  SEARCH_REQUEST_FAILED: ['搜索服务连接失败，请检查网络与服务状态。', 'The search service connection failed. Check the network and service status.'],
+  SEARCH_HTTP_401: ['搜索服务密钥无效，请更新后继续。', 'The search service key is invalid. Update it before continuing.'],
+  SEARCH_HTTP_403: ['搜索服务拒绝访问，请检查账号权限。', 'The search service denied access. Check account permissions.'],
+  PROVIDER_SEARCH_TIMEOUT: ['模型联网搜索超时，请稍后重试。', 'The model web search timed out. Try again later.'],
   CONTEXT_REQUIRED_TOO_LARGE: ['目标和必要上下文超出模型窗口，请缩短目标或调整上下文额度。', 'The required context exceeds the model window. Shorten the goal or adjust context limits.'],
   PROVIDER_CONTEXT_LENGTH_EXCEEDED: ['模型拒绝了超出上下文窗口的请求；历史压缩后仍无法继续。请缩短要求或调整模型上下文额度。', 'The provider rejected the request for exceeding its context window. Compaction did not make it fit; shorten the request or adjust the configured context window.'],
   AGENT_CONTEXT_COMPACTION_FAILED: ['历史上下文整理失败，原对话已保留。请缩短较早要求或调整上下文额度后继续。', 'Conversation compaction failed; the original history was preserved. Shorten older requirements or adjust context limits before continuing.'],
@@ -98,6 +116,10 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
   const [processOpen, setProcessOpen] = useState<boolean>();
   const pending = historical ? [] : run.approvals.filter((approval) => approval.state === 'pending');
   const artifacts = run.artifacts.filter((artifact) => artifact.kind === 'export');
+  const recovered = agentRecoveredStepIds(run);
+  const missingSlots = agentMissingDeliverySlots(run);
+  const hasImageOutput = run.artifacts.some((artifact) => artifact.kind === 'image' && run.steps.some((step) => step.id === artifact.sourceStepId && step.tool !== 'inspect-image'));
+  const hasInspectedImage = run.artifacts.some((artifact) => artifact.kind === 'image' && run.steps.some((step) => step.id === artifact.sourceStepId && step.tool === 'inspect-image'));
   const hasEvidence = run.artifacts.some((artifact) => artifact.kind === 'evidence');
   const steps = run.steps.filter((step) => step.tool !== 'discuss' && step.state !== 'pending');
   const runningStep = steps.find((step) => step.state === 'running');
@@ -135,8 +157,8 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
         const needsMask = !historical && run.state === 'waiting-input' && step.state === 'waiting-input' && (step.tool === 'inpaint' || step.tool === 'remove-watermark' || step.errorCode === 'AGENT_MASK_REQUIRED');
         return <li key={step.id} data-step-state={step.state}>
           <div className="conversation-run__step-line"><Icon name={step.state === 'completed' ? 'check' : ['failed', 'unknown', 'blocked'].includes(step.state) ? 'circle-alert' : 'clock'} size={12} />
-          <span className={step.state === 'running' ? 'agent-progress-text' : undefined}>{agentRunStepLabel(locale, step)}</span><small>{textFor(locale, step.state)}</small></div>
-          {step.errorCode && step.state !== 'failed' && <small>{textFor(locale, step.errorCode)}</small>}
+          <span className={step.state === 'running' ? 'agent-progress-text' : undefined}>{agentRunStepLabel(locale, step)}</span><small>{recovered.has(step.id) ? t(locale, '已恢复', 'Recovered') : textFor(locale, step.state)}</small></div>
+          {step.errorCode && (step.state !== 'failed' || /^(?:SEARCH_|PROVIDER_SEARCH_)/u.test(step.errorCode)) && <small>{textFor(locale, step.errorCode)}</small>}
           {needsMask && <MaskInput key={run.revision} run={run} step={step} locale={locale} disabled={disabled || otherActive} control={control} />}
         </li>;
       })}
@@ -144,6 +166,9 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
     </ol></details>}
     {!historical && run.pendingGuidance && <p className="conversation-run__muted" role="status">{t(locale, '已收到补充要求，当前操作完成后采用新方向。', 'Guidance received. It will apply after the current operation.')}</p>}
     {needsInput && run.pauseReason && !pending.some((approval) => approval.reason === run.pauseReason) && <p>{textFor(locale, run.pauseReason)}</p>}
+    {needsInput && missingSlots.length > 0 && <p>{t(locale, `尚缺 ${missingSlots.length} 张图片，已有结果保留。`, `${missingSlots.length} requested images are still missing. Existing results are retained.`)}</p>}
+    {run.state === 'completed' && !hasImageOutput && hasInspectedImage && <p className="conversation-run__muted">{run.acceptance.status === 'passed' ? t(locale, '检查已完成，质量检查通过。', 'Inspection complete; quality checks passed.') : run.acceptance.status === 'unverified' ? t(locale, '检查已完成，质量结论尚未验证。', 'Inspection complete; the quality conclusion remains unverified.') : t(locale, '检查已完成，发现待修正项。', 'Inspection complete; some issues need correction.')}</p>}
+    {run.state === 'completed' && hasImageOutput && <p className="conversation-run__muted">{run.acceptance.status === 'passed' ? t(locale, '图片已交付，质量检查通过。', 'Images delivered; quality checks passed.') : run.acceptance.status === 'unverified' ? t(locale, '图片已交付，质量未验证。', 'Images delivered; quality is unverified.') : t(locale, '图片已交付，部分质量要求尚未通过。', 'Images delivered; some quality requirements have not passed.')}</p>}
     {replyText && <AnalysisMessageBody key="reply" text={replyText} />}
     {!historical && replies.length === 0 && ['partial', 'failed', 'paused', 'stopped'].includes(run.state) && <p>{agentRunInterruptionCopy(locale, run)}</p>}
     {replies.length === 0 && (run.state === 'completed' || historical && steps.length > 0 && steps.every((step) => step.state === 'completed')) && <p>{agentRunCompletionCopy(locale, run)}</p>}

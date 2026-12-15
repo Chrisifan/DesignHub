@@ -127,14 +127,14 @@ it('finishes after the explicit final reply without another planner call repeati
   expect(f.runtime.list()[0]?.state).toBe('completed');
 });
 
-it('ends the current request after one successful edit of the same image lineage', async () => {
+it('stops a repeated identical edit of its own output without claiming completion', async () => {
   let sequence = 0;
   const edit = vi.fn(async ({ run, step }: Parameters<AgentRunTool['execute']>[0]) => ({
     artifacts: [{ id: `image-${step.id}`, projectId: run.projectId, kind: 'image' as const, assetId: `asset-${step.id}`, title: 'Edited image' }],
     acceptance: { status: 'passed' as const, checks: [] },
   }));
   const planner = async (run: AgentRun) => run.steps.some((step) => step.messageId === run.messages!.at(-1)!.id && step.tool === 'edit-image')
-    ? [{ id: `repeat-${sequence++}`, tool: 'edit-image', params: { sourceStepId: run.steps.find((step) => step.tool === 'edit-image')!.id, prompt: 'Refine the same detail again' } }]
+    ? [{ id: `repeat-${sequence++}`, tool: 'edit-image', params: { sourceStepId: run.steps.find((step) => step.tool === 'edit-image')!.id, prompt: 'Refine the detail' } }]
     : [{ id: `edit-${sequence++}`, tool: 'edit-image', params: { sourceAssetId: 'source-image', prompt: 'Refine the detail' } }];
   const f = fixture([
     { name: 'edit-image', imageEdit: true, validate: () => true, execute: edit },
@@ -144,9 +144,9 @@ it('ends the current request after one successful edit of the same image lineage
   await f.runtime.submit(input); await f.runtime.flush();
 
   expect(edit).toHaveBeenCalledTimes(1);
-  expect(f.runtime.list()[0]).toMatchObject({ state: 'completed', steps: [
+  expect(f.runtime.list()[0]).toMatchObject({ state: 'waiting-input', pauseReason: 'AGENT_DUPLICATE_OPERATION', steps: [
     { id: 'edit-0', tool: 'edit-image', state: 'completed' },
-    { tool: 'discuss', state: 'completed', summary: expect.stringContaining('already') },
+    { tool: 'edit-image', state: 'pending' },
   ] });
 });
 
@@ -159,7 +159,7 @@ it('allows a new user message to edit the same image lineage again', async () =>
   const planner = async (run: AgentRun) => {
     const current = run.steps.filter((step) => step.messageId === run.messages!.at(-1)!.id);
     if (!current.some((step) => step.tool === 'edit-image')) return [{ id: `edit-${sequence++}`, tool: 'edit-image', params: { sourceStepId: run.steps.find((step) => step.tool === 'edit-image')?.id ?? 'original-step', sourceAssetId: 'source-image', prompt: 'Apply this request' } }];
-    return [{ id: `repeat-${sequence++}`, tool: 'edit-image', params: { sourceStepId: current.find((step) => step.tool === 'edit-image')!.id, prompt: 'Repeat within this request' } }];
+    return [{ id: `repeat-${sequence++}`, tool: 'edit-image', params: { sourceStepId: current.find((step) => step.tool === 'edit-image')!.id, prompt: 'Apply this request' } }];
   };
   const f = fixture([
     { name: 'edit-image', imageEdit: true, validate: () => true, execute: edit },
@@ -553,7 +553,7 @@ it('protects the active project owner from controls targeting a previous run', a
     () => f.runtime.provideInput(older.id, 'check', {}),
     () => f.runtime.acceptStep(older.id, 'check'),
   ]) await expect(act()).rejects.toThrow('AGENT_PROJECT_BUSY');
-  expect(f.runtime.get(older.id)).toMatchObject({ state: 'partial', goal: input.goal });
+  expect(f.runtime.get(older.id)).toMatchObject({ state: 'completed', goal: input.goal, acceptance: { status: 'unverified' } });
   expect(f.runtime.get(active.id)?.state).toBe('waiting-approval');
 });
 
@@ -820,4 +820,87 @@ it('records tool attempts and child task links even when the diagnostic sink fai
     expect.objectContaining({ event: 'tool.completed', runId: run.id, stepId: 'edit' }),
   ]));
   expect(JSON.stringify(records)).not.toContain('PRIVATE TOOL ARGUMENT');
+});
+
+
+it('pauses repeated web failures across changing queries before a third search is charged', async () => {
+  const search: AgentRunTool = { name: 'search-web', budget: { searches: 1 }, validate: () => true, execute: async () => { throw new Error('SEARCH_REQUEST_FAILED'); } };
+  const f = fixture([search], { planner: async run => [{ id: `search-${run.steps.length}`, tool: 'search-web', params: { query: `reference ${run.steps.length}` } }] });
+  const run = await f.runtime.submit({ ...input, budget: { searches: 2 } }); await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'paused', pauseReason: 'AGENT_REPEATED_TOOL_FAILURE', approvals: [], budget: { used: { searches: 2 } } });
+  expect(f.runtime.get(run.id)?.steps).toHaveLength(2);
+});
+
+
+it('permits distinct sequential operations on the same image', async () => {
+  const first = { ...resize, imageEdit: true };
+  const second = { ...resize, name: 'edit-image', imageEdit: true };
+  const reply: AgentRunTool = { name: 'discuss', validate: () => true, execute: async ({ step }) => ({ summary: String(step.params.message), acceptance: { status: 'passed', checks: [] } }) };
+  const f = fixture([first, second, reply], { planner: async run => run.steps.length === 0
+    ? { type: 'tool', step: { id: 'size', tool: 'resize', params: { sourceAssetId: 'original' } } }
+    : run.steps.length === 1 ? { type: 'tool', step: { id: 'color', tool: 'edit-image', params: { sourceStepId: 'size', prompt: 'Make the background red' } } }
+    : { type: 'final', text: 'Both operations completed' } });
+  const run = await f.runtime.submit({ ...input, goal: 'Resize first, then make the background red' }); await f.runtime.flush();
+  expect(f.runtime.get(run.id)?.steps.some(step=>step.tool==='edit-image'&&step.state==='completed')).toBe(true);
+});
+
+it('bounds repeated invalid tool plans before spending the whole reasoning allowance', async () => {
+  const f = fixture([], { planner: async run => ({ type: 'tool', step: { id: `unknown-${run.steps.length}`, tool: 'not-a-tool', params: {} } }) });
+  const run = await f.runtime.submit(input); await f.runtime.flush();
+  const actual = f.runtime.get(run.id)!;
+  expect(actual.budget.used.reasoningCalls).toBeLessThanOrEqual(3);
+  expect(actual.state).toBe('paused');
+});
+
+
+it('marks a failed action recovered by its successful retry and does not replay it on resume', async () => {
+  let calls = 0;
+  const search: AgentRunTool = { name: 'search-web', validate: () => true, execute: async () => {
+    if (++calls === 1) throw new Error('SEARCH_TIMEOUT');
+    return { acceptance: { status: 'passed', checks: [{ id: 'source', status: 'passed', description: 'Source retrieved' }] } };
+  } };
+  const discuss: AgentRunTool = { name: 'discuss', validate: () => true, execute: async () => ({ acceptance: { status: 'passed', checks: [] } }) };
+  const f = fixture([search, discuss], { planner: async run => run.steps.length < 2
+    ? { type: 'tool', step: { id: `search-${run.steps.length}`, tool: 'search-web', params: { query: 'official release' } } }
+    : { type: 'final', text: 'The source was found.' } });
+  const run = await f.runtime.submit(input); await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', steps: [{ state: 'failed' }, { state: 'completed', recoveryOf: 'search-0' }, { state: 'completed' }] });
+  const reopened = fixture([search, discuss], { initialRuns: [{ ...f.runtime.get(run.id)!, state: 'paused' }] });
+  await reopened.runtime.resume(run.id); await reopened.runtime.flush();
+  expect(reopened.runtime.get(run.id)?.state).toBe('completed');
+  expect(calls).toBe(2);
+});
+
+
+it('resets consecutive invalid plan counting only after effective execution and on a new user request', async () => {
+  const reply: AgentRunTool = { name: 'discuss', validate: () => true, execute: async () => ({ acceptance: { status: 'passed', checks: [] } }) };
+  let count = 0;
+  const f = fixture([resize, reply], { planner: async () => {
+    const index = count++;
+    return index === 0 || index === 2 ? { type: 'tool', step: { id: `bad-${index}`, tool: 'unknown-tool', params: {} } }
+      : index === 1 ? { type: 'tool', step: { id: 'valid', tool: 'resize', params: {} } }
+        : { type: 'final', text: 'Ready.' };
+  } });
+  const run = await f.runtime.submit(input); await f.runtime.flush();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', consecutivePlanFailures: 1 });
+  await f.runtime.sendMessage(run.id, 'New request'); await f.runtime.flush();
+  expect(f.runtime.get(run.id)?.consecutivePlanFailures).toBe(0);
+});
+
+
+it.each([true, false])('validates recovery across changed search queries against a stable logical goal: %s', async (sameGoal) => {
+  let calls = 0;
+  const search: AgentRunTool = { name: 'search-web', validate: () => true, execute: async () => {
+    if (++calls === 1) throw new Error('SEARCH_TIMEOUT');
+    return { acceptance: { status: 'passed', checks: [] } };
+  } };
+  const reply: AgentRunTool = { name: 'discuss', validate: () => true, execute: async () => ({ acceptance: { status: 'passed', checks: [] } }) };
+  const f = fixture([search, reply], { planner: async run => !run.steps.length
+    ? { type: 'tool', step: { id: 'original', tool: 'search-web', logicalActionId: 'head-reference', params: { query: 'unit 13 head' } } }
+    : run.steps.length === 1 ? { type: 'tool', step: { id: 'retry', tool: 'search-web', logicalActionId: sameGoal ? 'head-reference' : 'weather', recoveryOf: 'original', params: { query: 'official head detail' } } }
+      : { type: 'final', text: 'Search finished.' } });
+  const run = await f.runtime.submit(input); await f.runtime.flush();
+  expect(calls).toBe(sameGoal ? 2 : 1);
+  expect(f.runtime.get(run.id)?.state).toBe(sameGoal ? 'completed' : 'partial');
+  if (!sameGoal) expect(f.runtime.get(run.id)?.steps[1]?.errorCode).toBe('AGENT_RECOVERY_INVALID');
 });

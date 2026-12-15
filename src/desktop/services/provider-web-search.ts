@@ -6,7 +6,7 @@ import type { TraceContext } from '../../features/agent/diagnostics';
 import { withDeadline } from '../../features/agent/execution-policy';
 
 export type ProviderSearchProbeResult = { status: 'supported' | 'unsupported' | 'unverified'; sources: EvidenceSource[]; reason?: ProviderSearchReason };
-type SearchOptions = { connectionId: ProviderConnectionId; baseUrl: string; apiKey: string; model: string; query: string; fetch?: typeof fetch; signal?: AbortSignal; onProviderRequest?: (record: ProviderRequestLog) => void | Promise<void>; getDiagnosticContext?: () => TraceContext };
+type SearchOptions = { connectionId: ProviderConnectionId; baseUrl: string; apiKey: string; model: string; query: string; timeoutMs?: number; fetch?: typeof fetch; signal?: AbortSignal; onProviderRequest?: (record: ProviderRequestLog) => void | Promise<void>; getDiagnosticContext?: () => TraceContext };
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const supported = (url: string): boolean => {
   try {
@@ -53,7 +53,7 @@ const geminiSources = (payload: Record<string, unknown>): EvidenceSource[] => {
 const unique = (sources: EvidenceSource[]): EvidenceSource[] => [...new Map(sources.map((item) => [item.url, item])).values()].slice(0, 5);
 
 /** Calls a provider's native search surface. A 2xx response without citations is inconclusive, never proof of support. */
-export const searchProviderWeb = (options: SearchOptions): Promise<ProviderSearchProbeResult> => withDeadline(options.signal, 30_000, 'PROVIDER_SEARCH_TIMEOUT', async (signal) => {
+export const searchProviderWeb = (options: SearchOptions): Promise<ProviderSearchProbeResult> => withDeadline(options.signal, options.timeoutMs ?? 30_000, 'PROVIDER_SEARCH_TIMEOUT', async (signal) => {
   if (options.connectionId === 'openai-compatible') throw new Error('PROVIDER_SEARCH_UNSUPPORTED');
   if (!options.apiKey.trim() || !options.baseUrl.trim() || !options.model.trim()) throw new Error('PROVIDER_SEARCH_CONFIG_REQUIRED');
   const root = options.baseUrl.replace(/\/+$/u, '');
@@ -128,7 +128,8 @@ export const searchProviderWeb = (options: SearchOptions): Promise<ProviderSearc
     await log({ outcome: invalidJson || reason === 'unexpected-response' ? 'invalid_response' : 'success', status: response.status, responseHeaders, responseKeys, responseOutputTypes, searchEventCount: searchEvents.length, searchEventStatuses, searchSourceCount: sources.length, searchStatus: result.status, ...(reason ? { searchReason: reason } : {}) });
     return result;
   } catch (error) {
-    if (!failureLogged) await log({ outcome: signal.aborted ? 'cancelled' : 'network_error', error: { code: signal.aborted ? 'CANCELLED' : 'PROVIDER_SEARCH_REQUEST_FAILED', requestId } });
+    const timedOut = signal.aborted && !options.signal?.aborted && signal.reason instanceof Error && signal.reason.message === 'PROVIDER_SEARCH_TIMEOUT';
+    if (!failureLogged) await log({ outcome: signal.aborted && !timedOut ? 'cancelled' : 'network_error', error: { code: timedOut ? 'PROVIDER_SEARCH_TIMEOUT' : signal.aborted ? 'CANCELLED' : 'PROVIDER_SEARCH_REQUEST_FAILED', requestId } });
     signal.throwIfAborted();
     if (failureLogged) throw error;
     throw new Error('PROVIDER_SEARCH_REQUEST_FAILED');

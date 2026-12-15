@@ -36,7 +36,10 @@ export const ProviderModelManager = (props: ProviderSettingsProps) => {
   const configured = connections.flatMap((connection) => modelPurposes.flatMap((purpose) => {
     const config = configs[connection.id as ProviderConnectionId];
     const profile = modelPurposeProfile(purpose.id);
-    const assigned = purpose.id === 'image-generation' ? config?.image.baseUrl || configurationModels(config, 'image').length || keys[providerCredentialAccount(connection.id, 'image')] : config?.conversation.models[purpose.id] || purpose.id === 'conversation' && !config?.conversation.models['vision-analysis'] && (config?.conversation.baseUrl || keys[providerCredentialAccount(connection.id, 'conversation')]);
+    // Credentials and endpoints can remain after migration or removal without an assigned model.
+    const assigned = purpose.id === 'image-generation'
+      ? config?.image.models['image-generation'] || config?.image.models['image-editing']
+      : config?.conversation.models[purpose.id];
     return assigned ? [{ connection, profile, purpose, config }] : [];
   }));
   const changed = () => { setRevision((value) => value + 1); setFailure(''); };
@@ -242,6 +245,7 @@ const ModelEditor = ({ selection, savedKeys, onClose, onSaved, ...props }: Edito
       if (purpose === 'conversation' && defaultModel && (!configs[props.defaultProviderId as ProviderConnectionId]?.conversation.models.conversation || !savedKeys[providerCredentialAccount(props.defaultProviderId ?? '', 'conversation')]) && props.onSetDefaultProvider) {
         if (!await props.onSetDefaultProvider(providerId)) throw new Error('DEFAULT_SAVE_FAILED');
       }
+      window.dispatchEvent(new Event('designhub:provider-config-changed'));
       onSaved();
     } catch (error) { setFailure(error instanceof Error && error.message === 'ROLLBACK_FAILED'
       ? t(locale, '密钥保存失败，恢复原配置也未完成。请检查系统密钥存储后重新保存。', 'The key could not be saved and the previous settings could not be restored. Check secure storage and save again.')
