@@ -1,0 +1,22 @@
+{
+  "date": "2026-12-16",
+  "target": "Formelier 0.1.14 Windows x64",
+  "typecheck": "passed",
+  "eslint": "passed",
+  "productionBuild": "passed",
+  "unitIntegration": {
+    "numTotalTests": 2301,
+    "numPassedTests": 2298,
+    "numFailedTests": 0,
+    "numPendingTests": 3
+  },
+  "failures": [],
+  "note": "Windows CI separately checks update tooling, QR rendering, installer metadata and packaged storage. Native installed Windows upgrade is not verified by unit tests.",
+  "nativeChecks": {
+    "passed": 2,
+    "scope": [
+      "Electron storage startup",
+      "production main-bundle QR rendering"
+    ]
+  }
+}

@@ -15,6 +15,8 @@ const interruptionCopy: Record<string, [zh: string, en: string]> = {
   SEARCH_HTTP_403: ['搜索服务拒绝了访问，请检查账号权限后继续。', 'The search service denied access. Check account permissions before continuing.'],
   AGENT_STOPPED: ['已按你的操作停止本轮处理。你可以发送新的要求。', 'This request was stopped as requested. You can send a new request.'],
   AGENT_PAUSED: ['本轮处理已暂停。发送“继续”可接着处理，也可以补充或调整要求。', 'This request is paused. Send “continue” to proceed, or add or change your requirements.'],
+  AGENT_CONTEXT_COMPACTION_TIMEOUT: ['整理历史对话超时，原对话已保留。请稍后重试。', 'Conversation summarization timed out. Your history is intact. Try again later.'],
+  LOCAL_STORAGE_WRITE_FAILED: ['本地保存失败。请检查存储空间和写入权限后发送“继续”。', 'Local save failed. Check free space and write permissions, then send “continue”.'],
   AGENT_RESTART_PAUSED: ['上次处理在应用退出或中断后暂停。发送“继续”可接着处理。', 'The previous request was paused after the app closed or was interrupted. Send “continue” to proceed.'],
   PROVIDER_STAGE_TIMEOUT: ['模型响应超时，本轮处理已暂停。请稍后发送“继续”重试。', 'The model response timed out and this request is paused. Send “continue” to retry later.'],
   PROVIDER_RESPONSE_INVALID: ['模型服务已返回响应，但内容无法解析。本轮已暂停；请检查模型或 API 兼容设置，调整后再继续。', 'The model returned a response that could not be parsed. This request is paused; check model or API compatibility settings before continuing.'],
@@ -48,6 +50,7 @@ export const agentRunInterruptionCopy = (locale: Locale, run: AgentRun): string 
 
 const operationLabels: Record<AgentTool, [zh: string, en: string]> = {
   'read-project': ['读取项目上下文', 'Read project context'],
+  'read-canvas': ['读取画布', 'Read canvas'],
   'generate-image': ['生成图片', 'Generate image'],
   'edit-image': ['编辑图片', 'Edit image'],
   'remove-background': ['移除背景', 'Remove background'],

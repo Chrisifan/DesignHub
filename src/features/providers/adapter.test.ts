@@ -720,3 +720,28 @@ it('records cancellation during JSON body reading as cancelled rather than malfo
   await expect(adapter.chat({ messages: [] }, controller.signal)).rejects.toBeDefined();
   expect(records.at(-1)).toMatchObject({ outcome: 'cancelled', error: { code: 'PROVIDER_STAGE_TIMEOUT' } });
 });
+
+
+it.each(['images', 'responses'] as const)('labels source-first image uploads with explicit edit roles over %s', async (imageTransport) => {
+  const base = new Blob(['warrior-base'], { type: 'image/png' });
+  const face = new Blob(['phone-face'], { type: 'image/jpeg' });
+  const adapter = createOpenAICompatibleAdapter({ baseUrl: 'https://example.test/v1', apiKey: 'secret', imageTransport, fetch: async (_url, init) => {
+    let prompt: string;
+    if (imageTransport === 'images') {
+      const form = init!.body as FormData;
+      expect(form.getAll('image[]').map((image) => (image as Blob).type)).toEqual(['image/png', 'image/jpeg']);
+      prompt = String(form.get('prompt'));
+    } else {
+      const body = JSON.parse(String(init!.body));
+      const content = body.input[0].content as Array<{ type: string; text?: string; image_url?: string }>;
+      expect(content.filter((part) => part.type === 'input_image').map((part) => part.image_url)).toEqual(['data:image/png;base64,d2Fycmlvci1iYXNl', 'data:image/jpeg;base64,cGhvbmUtZmFjZQ==']);
+      prompt = content.filter((part) => part.type === 'input_text').map((part) => part.text).join('\n');
+    }
+    expect(prompt).toContain('Uploaded image 1 is BASE_IMAGE');
+    expect(prompt).toContain('Uploaded image 2 is REFERENCE_IMAGE_1');
+    expect(prompt).toContain('Return the edited BASE_IMAGE');
+    expect(prompt).toContain('Apply the face from REFERENCE_IMAGE_1 to BASE_IMAGE');
+    return imageTransport === 'images' ? response({ data: [{ b64_json: pngBase64 }] }) : response({ output: [{ type: 'image_generation_call', result: pngBase64 }] });
+  } });
+  await adapter.editImage({ image: base, referenceImages: [face], prompt: 'Apply the face from REFERENCE_IMAGE_1 to BASE_IMAGE' });
+});

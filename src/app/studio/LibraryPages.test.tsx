@@ -377,11 +377,23 @@ it('changes theme and locale through the settings controls', () => {
 
 it('reports configured models in settings when a provider credential exists', async () => {
   const hasCredential = vi.fn(async (account: string) => account === 'openai-compatible:conversation');
-  window.designhub = {  hasCredential };
+  window.designhub = {
+    hasCredential,
+    loadProviderConfigs: async () => ({ 'openai-compatible': {
+      conversation: { baseUrl: 'https://text.example.test/v1', models: { conversation: 'chat-model' } },
+      image: { baseUrl: '', imageTransport: 'images', models: {} },
+    } }),
+  };
   render(<Harness initialView="settings" />);
 
   await waitFor(() => expect(hasCredential).toHaveBeenCalledWith('openai-compatible:image'));
-  expect(screen.getByRole('button', { name: /OpenAI 兼容接口/ })).toBeInTheDocument();
+  const provider = await screen.findByRole('region', { name: /OpenAI 兼容接口.*规划模型/ });
+  expect(within(provider).getByText('chat-model')).toBeVisible();
+  expect(await within(provider).findByRole('img', { name: '密钥已保存' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '常规' }));
+  const connection = screen.getByText('模型连接').closest<HTMLElement>('.settings-row')!;
+  await waitFor(() => expect(connection).toHaveTextContent('已配置'));
+  expect(within(connection).getByRole('button', { name: '详细配置' })).toBeEnabled();
 });
 
 it('keeps model setup on the connections page without a redundant settings action', () => {

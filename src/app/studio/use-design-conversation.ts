@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isAgentRun, type AgentRun, type AgentRunPreferences } from '../../features/agent/run-model';
+import { isAgentRun, type AgentRun, type AgentRunPreferences, type AgentCanvasContext } from '../../features/agent/run-model';
 import { getDesktopApi } from '../../platform/runtime';
 import type { ConversationDockAttachment } from './ConversationDock';
 
@@ -80,7 +80,7 @@ export const useDesignConversation = ({ libraryId, projectId, readOnly, notify }
     timer = setTimeout(() => { void poll(); }, getDesktopApi().onAgentRunChanged ? 1500 : 400);
     return () => { disposed = true; clearTimeout(timer); };
   }, [running, refresh]);
-  const send = async (message: string, attachments: ConversationDockAttachment[], referenced: string[], preferences: AgentRunPreferences): Promise<boolean> => {
+  const send = async (message: string, attachments: ConversationDockAttachment[], referenced: string[], preferences: AgentRunPreferences, canvas?: AgentCanvasContext): Promise<boolean> => {
     const traceId = `message-${crypto.randomUUID()}`;
     const record = (event: import('../../platform/agent-contracts').ClientAgentDiagnostic['event'], reason?: string) => {
       try { void getDesktopApi().recordAgentDiagnostic?.({ traceId, libraryId, projectId, event, ...(reason ? { reason } : {}) }).catch(() => undefined); } catch { /* Diagnostics cannot block sending. */ }
@@ -103,7 +103,7 @@ export const useDesignConversation = ({ libraryId, projectId, readOnly, notify }
       }
       const latest = [...runsRef.current].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       const target = latest.find(active) ?? (latest[0]?.state !== 'stopped' ? latest[0] : undefined);
-      const result = await getDesktopApi().sendAgentMessage?.({ libraryId, projectId, traceId, message: message.trim(), assetIds, preferences, ...(target ? { runId: target.id } : {}) });
+      const result = await getDesktopApi().sendAgentMessage?.({ libraryId, projectId, traceId, message: message.trim(), assetIds, preferences, ...(canvas ? { canvas } : {}), ...(target ? { runId: target.id } : {}) });
       if (!mounted.current || current.current !== scope || generation.current !== submittedGeneration) { record('client.send.rejected', 'PROJECT_SCOPE_CHANGED'); return false; }
       if (!result || result.libraryId !== libraryId || result.projectId !== projectId) throw new Error('CONVERSATION_SEND_FAILED');
       setRuns((prior) => [...prior.filter((run) => run.id !== result.id), newerRun(prior.find((run) => run.id === result.id), result)]);

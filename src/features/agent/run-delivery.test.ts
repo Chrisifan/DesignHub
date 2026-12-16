@@ -9,7 +9,7 @@ it.each([
 ] as const)('resolves file quantity for %s without counting subjects or default overrides', (text, fallback, count) => {
   const delivery = resolveAgentDelivery(run(text, fallback));
   expect(delivery?.expectedImageCount).toBe(count);
-  expect(delivery?.slots).toHaveLength(count > 8 ? 0 : count);
+  expect(delivery?.slots).toHaveLength(count);
 });
 
 it.each(['搜索第13号机的图片参考', '查找资料，不要生成三张图片', 'Tell me how image search works'])('does not demand images for a research or discussion request: %s', text => {

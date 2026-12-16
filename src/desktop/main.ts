@@ -366,6 +366,7 @@ const getDesignAgentService = async (workspace: ProjectLibraryHandle): Promise<D
     resolveAdapter: resolveConversationAdapter, resolvePlanningContext: resolveConversationSession,
 
     exportImage: ({ run, step, assetId, format, signal }) => exports.export({ projectId: run.projectId, runId: run.id, stepId: step.id, assetId, format, signal }),
+    verifyExport: ({ run, step, assetId, format, id, path }) => exports.verify({ projectId: run.projectId, runId: run.id, stepId: step.id, assetId, format, id, path }),
   })).then((agent) => { createdDesignAgents.add(agent); return agent; }).catch((error: unknown) => {
     if (designAgentPromise === pending) designAgentPromise = null;
     throw error;
@@ -511,6 +512,11 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     validateAssets: async (workspace, scope, assetIds) => {
       const assets = createAssetStore(workspace);
       return (await Promise.all(assetIds.map(async (assetId) => Boolean(await assets.readAsset({ ...scope, assetId, includeContextAssets: true }))))).every(Boolean);
+    },
+    validateCanvas: async (workspace, scope, canvas) => {
+      const project = await createProjectStore(workspace).getProjectMetadata(scope.projectId);
+      const ids = new Set(project?.designs?.map(design => design.id));
+      return Boolean(project && [...canvas.selectedDesignIds, ...Object.keys(canvas.positions ?? {})].every(id => ids.has(id)));
     },
     onDiagnostic: logAgentDiagnostic, withDiagnosticContext: withTraceContext,
     resolveService: getDesignAgentService, loadSettings: agentSettings.load, saveSettings: agentSettings.save,

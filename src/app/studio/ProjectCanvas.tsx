@@ -716,7 +716,9 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
       const text = answerOverride ?? message;
       setConversationSubmitting(true);
       try {
-        const sent = await designConversation.send(text, submittedAttachments, submittedReferences, { imageCount: defaultImageCount, generationRatio: project.generationRatio ?? 'original' });
+        const positions = Object.fromEntries(Object.entries(layout?.nodes ?? {}).filter(([id]) => designs.some(design => design.id === id)).slice(0, 128));
+        const canvas = { selectedDesignIds: selectedDesigns.slice(0, 64).map(design => design.id), positions };
+        const sent = await designConversation.send(text, submittedAttachments, submittedReferences, { imageCount: defaultImageCount, generationRatio: project.generationRatio ?? 'original' }, canvas);
         if (projectScopeRef.current !== submittedScope) return false;
         if (sent) { setMessage((current) => current === draft ? answerOverride ? draft : '' : current); setAttachments((current) => current === submittedAttachments ? [] : current); setReferencedAssetIds((current) => current === submittedReferences ? [] : current); void refresh(); }
         return sent;

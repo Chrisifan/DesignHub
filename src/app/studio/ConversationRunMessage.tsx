@@ -24,7 +24,11 @@ const states: Record<string, [string, string]> = { running: ['运行中', 'Runni
 const reasons: Record<string, [string, string]> = {
   AGENT_REPEATED_PLAN_FAILURE: ['连续三次无法形成有效操作，已暂停。请调整要求或检查模型的工具调用兼容性。', 'Three consecutive plans were invalid. Processing is paused; revise the request or check tool-call compatibility.'],
   AGENT_DUPLICATE_OPERATION: ['同一图片上的重复操作已停止，已有结果保留。请指出不同的修改目标。', 'A repeated operation on the same image was stopped. Existing results are retained; specify a different change.'],
-  AGENT_DELIVERY_INCOMPLETE: ['图片尚未交付齐全，已停止提前结束。请补充要求后继续。', 'Some requested images are still missing. Premature completion was stopped; add guidance to continue.'],
+  AGENT_DELIVERY_INCOMPLETE: ['还有交付项未完成。可查看清单后补充要求。', 'Some deliverables are incomplete. Review the checklist and add guidance.'],
+  AGENT_EXPORT_RECEIPT_MISMATCH: ['无法验证导出文件，可能已移动、删除或修改。', 'An exported file could not be verified. It may have moved, changed, or been removed.'],
+  AGENT_CANVAS_TARGET_AMBIGUOUS: ['请在画布上选中一张要处理的设计，再继续。', 'Select one design on the canvas to continue.'],
+  AGENT_CANVAS_TARGET_MISMATCH: ['当前操作对应的图片与画布选择不一致。', 'The operation does not match the canvas selection.'],
+  AGENT_IMAGE_FORBIDDEN: ['本次要求禁止生成或修改图片。', 'This request disallows generating or editing images.'],
   AGENT_DELIVERY_CLARIFICATION: ['请将单批图片数量设为 1 至 8 张，或说明如何分批。', 'Choose 1 to 8 images for this batch, or specify separate batches.'],
   SEARCH_IMAGE_INVALID: ['来源没有返回可解码的图片，请换一个图片链接或提供参考图。', 'The source did not return a decodable image. Use another image URL or provide a reference.'],
   SEARCH_RESPONSE_TOO_LARGE: ['来源内容超过读取大小限制，请改用较小的图片或其他来源。', 'The source exceeds the download size limit. Use a smaller image or another source.'],
@@ -42,7 +46,7 @@ const reasons: Record<string, [string, string]> = {
   PROVIDER_CONTEXT_LENGTH_EXCEEDED: ['模型拒绝了超出上下文窗口的请求；历史压缩后仍无法继续。请缩短要求或调整模型上下文额度。', 'The provider rejected the request for exceeding its context window. Compaction did not make it fit; shorten the request or adjust the configured context window.'],
   AGENT_CONTEXT_COMPACTION_FAILED: ['历史上下文整理失败，原对话已保留。请缩短较早要求或调整上下文额度后继续。', 'Conversation compaction failed; the original history was preserved. Shorten older requirements or adjust context limits before continuing.'],
   AGENT_CONTEXT_SUMMARY_INVALID: ['模型未能生成有效的历史摘要，原对话已保留。', 'The model did not produce a valid conversation summary; the original history was preserved.'],
-  AGENT_CONTEXT_COMPACTION_INTERRUPTED: ['应用中断时历史摘要未完成，原对话已保留。', 'Compaction was interrupted when the app stopped; the original history was preserved.'],
+  AGENT_CONTEXT_COMPACTION_INTERRUPTED: ['历史摘要已中断，原对话已保留。', 'Conversation summarization was interrupted. The original history was preserved.'],
   PROVIDER_CONTENT_POLICY_VIOLATION: ['图片服务因内容策略拒绝了这次修正，自动处理已暂停。请调整修正要求后再继续。', 'The image provider rejected this correction under its content policy. Automatic processing is paused; revise the correction request before continuing.'],
   AGENT_BUDGET_EXCEEDED: ['此步骤需要提高预算上限。', 'This step needs a higher budget limit.'],
   PROVIDER_RESULT_UNKNOWN: ['上次请求的结果未知。重试可能再次产生费用。', 'The previous request has an unknown result. Retrying may incur another charge.'],
@@ -140,6 +144,12 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
   const waitingApproval = !historical && run.state === 'waiting-approval' && pending.length > 0;
   const processLabel = waitingApproval ? t(locale, '等待确认后继续', 'Waiting for approval to continue') : !processLive ? t(locale, '处理过程', 'Process') : activeCompaction ? t(locale, '正在整理历史上下文', 'Compacting conversation history') : replyingStep ? t(locale, '正在整理回复', 'Preparing a response') : thinking && currentProgress?.kind === 'reply' ? t(locale, '正在整理回复', 'Preparing a response') : thinking ? hasCompletedAction ? t(locale, '正在规划下一个步骤', 'Planning the next step') : t(locale, '正在规划处理步骤', 'Planning the steps') : runningStep?.tool === 'inspect-image' && runningStep.params.purpose === 'reference' ? t(locale, '正在理解参考图', 'Understanding reference images') : runningStep?.tool === 'inspect-image' ? t(locale, '正在检查生成结果', 'Checking generated result') : ['generate-image', 'edit-image', 'inpaint', 'replace-background'].includes(runningStep?.tool ?? '') ? t(locale, '正在作图', 'Drawing') : t(locale, '正在处理', 'Processing');
   const needsInput = !historical && run.state === 'waiting-input';
+  const plan = run.plan?.messageId === run.messages?.at(-1)?.id ? run.plan : undefined;
+  const planStatus = {
+    pending: t(locale, '待处理', 'Pending'), running: t(locale, '处理中', 'Running'),
+    blocked: t(locale, '受阻', 'Blocked'), review: t(locale, '待检查', 'Needs review'),
+    export: t(locale, '待导出', 'Needs export'), completed: t(locale, '已完成', 'Complete'),
+  };
   return <article className="conversation-run__run" aria-label={run.goal}>
     {(thinking || processSteps.length > 0 || Boolean(run.contextCompactions?.length) || !historical && run.state === 'running' || waitingApproval) && <details className={`agent-turn-process conversation-run__process${waitingApproval ? ' conversation-run__process--approval' : ''}`} open={processOpen ?? (live || needsInput || waitingApproval)}>
       <summary onClick={(event) => { event.preventDefault(); setProcessOpen((value) => !(value ?? (processLive || needsInput || waitingApproval))); }}>{waitingApproval && <Icon name="circle-alert" size={13} />}<span className={waitingApproval ? 'conversation-run__approval-status' : processLive ? 'agent-progress-text' : undefined} role={processLive || waitingApproval ? 'status' : undefined}>{processLabel}</span><RunElapsedTime startedAt={run.messages?.at(-1)?.createdAt ?? run.createdAt} locale={locale} active={!historical && run.state === 'running'} /><Icon name="chevron-down" size={13} /></summary>
@@ -154,7 +164,7 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
       </li>)}
       {processSteps.map((step) => {
         if (step.tool === 'discuss') return <li key={step.id} className="conversation-run__thinking"><AnalysisMessageBody text={step.summary!} /></li>;
-        const needsMask = !historical && run.state === 'waiting-input' && step.state === 'waiting-input' && (step.tool === 'inpaint' || step.tool === 'remove-watermark' || step.errorCode === 'AGENT_MASK_REQUIRED');
+        const needsMask = !historical && run.state === 'waiting-input' && step.state === 'waiting-input' && (step.tool === 'inpaint' || step.tool === 'remove-watermark' || step.errorCode === 'AGENT_MASK_REQUIRED' || step.tool === 'edit-image' && run.pauseReason === 'AGENT_MASK_REQUIRED');
         return <li key={step.id} data-step-state={step.state}>
           <div className="conversation-run__step-line"><Icon name={step.state === 'completed' ? 'check' : ['failed', 'unknown', 'blocked'].includes(step.state) ? 'circle-alert' : 'clock'} size={12} />
           <span className={step.state === 'running' ? 'agent-progress-text' : undefined}>{agentRunStepLabel(locale, step)}</span><small>{recovered.has(step.id) ? t(locale, '已恢复', 'Recovered') : textFor(locale, step.state)}</small></div>
@@ -164,8 +174,20 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
       })}
       {showPlannerProgress && thinkingText && <li className="conversation-run__thinking"><span className="agent-progress-text">{thinkingText}</span></li>}
     </ol></details>}
+    {plan && plan.items.length > 0 && <details className="conversation-run__process">
+      <summary><span>{t(locale, '交付清单', 'Deliverables')} {plan.completed}/{plan.items.length}</span><Icon name="chevron-down" size={13} /></summary>
+      <ol className="conversation-run__steps">{plan.items.map((item, index) => {
+        const slot = run.delivery?.slots.find(entry => entry.id === item.id);
+        const label = slot?.size ? `${slot.size.width} × ${slot.size.height}` : slot?.ratio;
+        return <li key={item.id}>
+          <div className="conversation-run__step-line"><span>{label ?? t(locale, `图片 ${index + 1}`, `Image ${index + 1}`)}</span><small>{planStatus[item.state]}</small></div>
+          {item.errorCode && <small>{textFor(locale, item.errorCode)}</small>}
+        </li>;
+      })}</ol>
+      {run.execution && <p className="conversation-run__muted">{t(locale, `图像调用 ${run.execution.imageCalls} 次 · 推理 ${run.execution.reasoningCalls} 次`, `${run.execution.imageCalls} image calls · ${run.execution.reasoningCalls} reasoning calls`)}</p>}
+    </details>}
     {!historical && run.pendingGuidance && <p className="conversation-run__muted" role="status">{t(locale, '已收到补充要求，当前操作完成后采用新方向。', 'Guidance received. It will apply after the current operation.')}</p>}
-    {needsInput && run.pauseReason && !pending.some((approval) => approval.reason === run.pauseReason) && <p>{textFor(locale, run.pauseReason)}</p>}
+    {(needsInput || run.state === 'partial') && run.pauseReason && !pending.some((approval) => approval.reason === run.pauseReason) && <p>{textFor(locale, run.pauseReason)}</p>}
     {needsInput && missingSlots.length > 0 && <p>{t(locale, `尚缺 ${missingSlots.length} 张图片，已有结果保留。`, `${missingSlots.length} requested images are still missing. Existing results are retained.`)}</p>}
     {run.state === 'completed' && !hasImageOutput && hasInspectedImage && <p className="conversation-run__muted">{run.acceptance.status === 'passed' ? t(locale, '检查已完成，质量检查通过。', 'Inspection complete; quality checks passed.') : run.acceptance.status === 'unverified' ? t(locale, '检查已完成，质量结论尚未验证。', 'Inspection complete; the quality conclusion remains unverified.') : t(locale, '检查已完成，发现待修正项。', 'Inspection complete; some issues need correction.')}</p>}
     {run.state === 'completed' && hasImageOutput && <p className="conversation-run__muted">{run.acceptance.status === 'passed' ? t(locale, '图片已交付，质量检查通过。', 'Images delivered; quality checks passed.') : run.acceptance.status === 'unverified' ? t(locale, '图片已交付，质量未验证。', 'Images delivered; quality is unverified.') : t(locale, '图片已交付，部分质量要求尚未通过。', 'Images delivered; some quality requirements have not passed.')}</p>}
@@ -347,4 +369,3 @@ const EvidenceList = ({ run, locale }: { run: AgentRun; locale: Locale }) => {
     </>}
   </details>;
 };
-

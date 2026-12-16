@@ -1,4 +1,5 @@
 import { diagnosticError, type TraceContext } from '../agent/diagnostics';
+import { imageCapabilityFailure, normalizeImageModelCatalog, validImageRemoteId, type ImageModelCatalog, type ImageModelCapabilities, type ResolveImageOperations } from './image-capabilities';
 import { defaultProviderToolCapabilities, normalizeProviderToolCapabilities, providerCapabilities, validateProviderToolCapability, type ImageTransport, type ProviderCapability, type ProviderModelConfig, type ProviderToolCapability, type ProviderSearchCapability, type ProviderSearchReason } from './config';
 import type { ImageTool, ToolParams } from '../image-tools/target';
 
@@ -32,10 +33,10 @@ export type ChatResponse = { text: string; toolCalls?: ChatToolCall[]; projectNa
 export type ChatStreamEvent = { text: string; finishReason?: string | null; toolCalls?: ChatToolCall[]; projectName?: string; model?: string; usage?: ChatUsage; requestId?: string; toolCallDeltas?: Array<{ index: number; name?: string; arguments: string }>; structuredDelta?: string };
 export type VisionImage = { url: string } | { base64: string; mimeType?: string };
 export type VisionRequest = { prompt: string; images: VisionImage[]; model?: string };
-export type ImageRequest = { prompt: string; model?: string; size?: string; count?: number; referenceImages?: Blob[]; tool?: ImageTool; toolParams?: ToolParams; requiresTransparency?: boolean; width?: number; height?: number; bytes?: number };
-export type ImageEditRequest = { prompt: string; image: Blob; referenceImages?: Blob[]; mask?: Blob; model?: string; size?: string; tool?: ImageTool; toolParams?: ToolParams; region?: { x: number; y: number; width: number; height: number }; requiresTransparency?: boolean; width?: number; height?: number; bytes?: number };
+export type ImageRequest = { prompt: string; model?: string; size?: string; count?: number; referenceImages?: Blob[]; tool?: ImageTool; toolParams?: ToolParams; requiresTransparency?: boolean; width?: number; height?: number; bytes?: number; idempotencyKey?: string };
+export type ImageEditRequest = Omit<ImageRequest, 'count'> & { image: Blob; mask?: Blob; region?: { x: number; y: number; width: number; height: number } };
 export type GeneratedImage = { url?: string; base64?: string; mimeType?: string };
-export type ImageResponse = { images: GeneratedImage[]; cost: number | null; remoteRequestId?: string; supportsRemoteCancellation?: boolean; supportsStatusQuery?: boolean };
+export type ImageResponse = { images: GeneratedImage[]; cost: number | null; remoteRequestId?: string; remoteStatus?: 'queued' | 'running' | 'completed' | 'cancelled' | 'failed'; supportsRemoteCancellation?: boolean; supportsStatusQuery?: boolean };
 
 export type ImageResponseLog = {
   path: string;
@@ -97,6 +98,7 @@ export type ProviderAdapterError = Error & {
 };
 
 export type MainOnlyAdapterOptions = {
+  imageModelCapabilities?: ImageModelCatalog;
   baseUrl: string;
   apiKey: string;
   imageTransport?: ImageTransport;
@@ -110,6 +112,7 @@ export type MainOnlyAdapterOptions = {
 };
 
 export type OpenAICompatibleAdapter = {
+  resolveImageOperations?: ResolveImageOperations;
   capabilities: typeof providerCapabilities;
   toolCapabilities?: readonly ProviderToolCapability[];
   chat: (request: ChatRequest, signal?: AbortSignal) => Promise<ChatResponse>;
@@ -308,6 +311,12 @@ const responsesImages = (payload: Record<string, unknown>): GeneratedImage[] => 
 };
 
 const editInstruction = (request: ImageEditRequest): string => [
+  ...(request.referenceImages?.length ? [
+    'Image roles follow the actual upload order, independently of the user attachment numbering.',
+    'Uploaded image 1 is BASE_IMAGE, the image to edit.',
+    ...request.referenceImages.map((_, index) => `Uploaded image ${index + 2} is REFERENCE_IMAGE_${index + 1}, reference material for the requested edit.`),
+    'Return the edited BASE_IMAGE. Do not use a reference image as the output canvas.',
+  ] : []),
   ...(request.tool === 'remove-background'
     ? [
       'Remove only the background from the supplied image.',
@@ -337,10 +346,29 @@ const imageResponse = (payload: Record<string, unknown>): ImageResponse => ({
     };
   }) : [],
   cost: typeof payload.cost === 'number' ? payload.cost : null,
-  ...(typeof payload.id === 'string' ? { remoteRequestId: payload.id } : {}),
-  ...(typeof payload.supportsRemoteCancellation === 'boolean' ? { supportsRemoteCancellation: payload.supportsRemoteCancellation } : {}),
-  ...(typeof payload.supportsStatusQuery === 'boolean' ? { supportsStatusQuery: payload.supportsStatusQuery } : {}),
+  ...(validImageRemoteId(payload.id) ? { remoteRequestId: payload.id } : {}),
 });
+
+const hostedImageResponse = (payload: Record<string, unknown>, background: boolean): ImageResponse => {
+  const id = validImageRemoteId(payload.id) ? payload.id : undefined;
+  const status = payload.status === 'in_progress' ? 'running'
+    : payload.status === 'incomplete' ? 'failed' : payload.status;
+  const pending = status === 'queued' || status === 'running';
+  const terminalFailure = status === 'failed' || status === 'cancelled';
+  const stored = Boolean(id && payload.store !== false && (background || payload.background === true || payload.store === true || pending));
+  if (pending && !stored || status !== undefined && !pending && !terminalFailure && status !== 'completed') {
+    throw toError('Provider returned invalid image status.', 'invalid_response');
+  }
+  const images = pending || terminalFailure ? [] : responsesImages(payload);
+  if (!pending && !terminalFailure && images.length === 0) throw toError('Provider returned no hosted image result.', 'invalid_response');
+  return {
+    images, cost: null,
+    ...(id ? { remoteRequestId: id } : {}),
+    ...(pending || terminalFailure ? { remoteStatus: status } : {}),
+    ...(stored ? { supportsStatusQuery: true } : {}),
+    ...(stored && pending && (payload.background === true || background && payload.background !== false) ? { supportsRemoteCancellation: true } : {}),
+  };
+};
 
 const appendImages = (form: FormData, images: readonly Blob[]): void => {
   const field = images.length > 1 ? 'image[]' : 'image';
@@ -525,6 +553,14 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
   const baseUrl = options.baseUrl.replace(/\/+$/, '');
   const apiKey = options.apiKey;
   const imageTransport = options.imageTransport ?? 'images';
+  const catalog = normalizeImageModelCatalog(options.imageModelCapabilities ?? {}, imageTransport);
+  if (!catalog) throw new Error('PROVIDER_CAPABILITY_INVALID');
+  const imageLimits = (model?: string): ImageModelCapabilities => model && Object.hasOwn(catalog, model) ? catalog[model]! : {};
+  const validateImage = (request: ImageRequest | ImageEditRequest, limits: ImageModelCapabilities) => {
+    const failure = imageCapabilityFailure(request, limits, imageTransport);
+    if (failure) throw capabilityError(failure);
+    if (request.idempotencyKey !== undefined && (!limits.idempotency || !validImageRemoteId(request.idempotencyKey))) throw capabilityError('IDEMPOTENCY_UNSUPPORTED');
+  };
   const normalizedToolCapabilities = normalizeProviderToolCapabilities(options.toolCapabilities);
   if (normalizedToolCapabilities === null) throw new Error('PROVIDER_CAPABILITY_INVALID');
   const toolCapabilities = normalizedToolCapabilities ?? defaultProviderToolCapabilities;
@@ -551,6 +587,8 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     signal?: AbortSignal,
     logImageResponse = false,
     requestContext?: { capability: ProviderRequestLog['capability']; model?: string },
+    idempotencyKey?: string,
+    method: 'GET' | 'POST' = 'POST',
   ): Promise<Record<string, unknown>> => {
     const traceContext = options.getDiagnosticContext?.() ?? {};
     const requestId = globalThis.crypto.randomUUID();
@@ -570,13 +608,14 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     let response: Response;
     try {
       response = await fetcher(`${baseUrl}${path}`, {
-        method: 'POST',
+        method,
         headers: {
           authorization: `Bearer ${apiKey}`,
           'content-type': 'application/json',
+          ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
           ...(requestContext ? { 'x-client-request-id': requestId } : {}),
         },
-        body: JSON.stringify(body),
+        ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
         signal,
       });
     } catch (cause) {
@@ -670,6 +709,7 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     capability: 'image-generation' | 'image-editing',
     model: string | undefined,
     signal?: AbortSignal,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> => {
     const traceContext = options.getDiagnosticContext?.() ?? {};
     const requestId = globalThis.crypto.randomUUID();
@@ -681,7 +721,7 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     try {
       response = await fetcher(`${baseUrl}${path}`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${apiKey}`, 'x-client-request-id': requestId },
+        headers: { authorization: `Bearer ${apiKey}`, 'x-client-request-id': requestId, ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}) },
         body: form,
         signal,
       });
@@ -826,7 +866,36 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     }));
     return chatFor('vision-analysis', { messages: [{ role: 'user', content: [{ type: 'text', text: request.prompt }, ...images] }], ...(request.model ? { model: request.model } : {}) }, signal);
   };
+  const resolveImageOperations: ResolveImageOperations = async (capability, requested) => {
+    const model = configuredModel(capability, requested);
+    const limits = imageLimits(model);
+    const idempotency = limits.idempotency === true;
+    if (imageTransport !== 'responses' && !idempotency) return undefined;
+    // Only a digest of the deployment binding is retained by the task.
+    const binding = new TextEncoder().encode(JSON.stringify([baseUrl, imageTransport, capability, model, apiKey]));
+    const scope = Buffer.from(await crypto.subtle.digest('SHA-256', binding)).toString('hex');
+    if (imageTransport !== 'responses') return { scope, idempotency };
+    const read = async (id: string, signal: AbortSignal, cancel = false): Promise<Record<string, unknown>> => {
+      if (!validImageRemoteId(id)) throw capabilityError('REMOTE_ID_INVALID');
+      signal.throwIfAborted();
+      const payload = await postJson(`/responses/${id}${cancel ? '/cancel' : ''}`, {}, signal, false,
+        { capability, ...(model ? { model } : {}) }, undefined, cancel ? 'POST' : 'GET');
+      if (id !== payload.id) throw toError('Remote response identity mismatch.', 'invalid_response');
+      return payload;
+    };
+    return {
+      scope, idempotency,
+      retrieve: async (id, signal) => hostedImageResponse(await read(id, signal), true),
+      cancel: async (id, signal) => {
+        const payload = await read(id, signal, true);
+        if (payload.status !== 'cancelled') throw toError('Remote cancellation unconfirmed.', 'invalid_response');
+      },
+    };
+  };
   const generateImage = async (request: ImageRequest, signal?: AbortSignal): Promise<ImageResponse> => {
+    const model = configuredModel('image-generation', request.model);
+    const limits = imageLimits(model);
+    validateImage(request, limits);
     if (request.tool) {
       const size = parseImageSize(request.size);
       const validation = validateProviderToolCapability({
@@ -841,9 +910,9 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     }
     if (imageTransport === 'responses') {
       if (request.count !== undefined && request.count !== 1) throw new Error('RESPONSES_IMAGE_COUNT_UNSUPPORTED');
-      const model = configuredModel('image-generation', request.model);
       const referenceImages = request.referenceImages ?? [];
       const payload = await postJson('/responses', {
+        ...(limits.background ? { background: true } : {}),
         ...(model ? { model } : {}),
         input: [{
           role: 'user',
@@ -854,26 +923,25 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
         }],
         tools: [{ type: 'image_generation', ...(request.size ? { size: request.size } : {}), ...(request.requiresTransparency ? { background: 'transparent', output_format: 'png' } : {}) }],
         tool_choice: { type: 'image_generation' },
-      }, signal, true, { capability: 'image-generation', ...(model ? { model } : {}) });
-      const images = responsesImages(payload);
-      if (images.length === 0) throw toError('Provider returned no hosted image result.', 'invalid_response');
-      return { images, cost: null };
+      }, signal, true, { capability: 'image-generation', ...(model ? { model } : {}) }, request.idempotencyKey);
+      return hostedImageResponse(payload, Boolean(limits.background));
     }
     if (request.referenceImages?.length) {
       const form = new FormData();
       form.append('prompt', request.prompt);
       appendImages(form, request.referenceImages);
-      const model = configuredModel('image-generation', request.model);
       if (model) form.append('model', model);
       if (request.size) form.append('size', request.size);
       if (request.count !== undefined) form.append('n', String(request.count));
-      return imageResponse(await postImageForm('/images/edits', form, 'image-generation', model, signal));
+      return imageResponse(await postImageForm('/images/edits', form, 'image-generation', model, signal, request.idempotencyKey));
     }
-    const model = configuredModel('image-generation', request.model);
-    const payload = await postJson('/images/generations', { prompt: request.prompt, ...(model ? { model } : {}), ...(request.size ? { size: request.size } : {}), ...(request.count === undefined ? {} : { n: request.count }) }, signal, true, { capability: 'image-generation', ...(model ? { model } : {}) });
+    const payload = await postJson('/images/generations', { prompt: request.prompt, ...(model ? { model } : {}), ...(request.size ? { size: request.size } : {}), ...(request.count === undefined ? {} : { n: request.count }), ...(request.requiresTransparency ? { background: 'transparent', output_format: 'png' } : {}) }, signal, true, { capability: 'image-generation', ...(model ? { model } : {}) }, request.idempotencyKey);
     return imageResponse(payload);
   };
   const editImage = async (request: ImageEditRequest, signal?: AbortSignal): Promise<ImageResponse> => {
+    const model = configuredModel('image-editing', request.model);
+    const limits = imageLimits(model);
+    validateImage(request, limits);
     if (request.tool) {
       const size = parseImageSize(request.size);
       const validation = validateProviderToolCapability({
@@ -888,8 +956,8 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
       if (!validation.ok) throw capabilityError(validation.reason);
     }
     if (imageTransport === 'responses') {
-      const model = configuredModel('image-editing', request.model);
       const payload = await postJson('/responses', {
+        ...(limits.background ? { background: true } : {}),
         ...(model ? { model } : {}),
         input: [{
           role: 'user',
@@ -902,10 +970,8 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
         }],
         tools: [{ type: 'image_generation', ...(request.size ? { size: request.size } : {}), ...(request.requiresTransparency ? { background: 'transparent', output_format: 'png' } : {}) }],
         tool_choice: { type: 'image_generation' },
-      }, signal, false, { capability: 'image-editing', ...(model ? { model } : {}) });
-      const images = responsesImages(payload);
-      if (images.length === 0) throw toError('Provider returned no hosted image result.', 'invalid_response');
-      return { images, cost: null };
+      }, signal, false, { capability: 'image-editing', ...(model ? { model } : {}) }, request.idempotencyKey);
+      return hostedImageResponse(payload, Boolean(limits.background));
     }
     const form = new FormData();
     form.append('prompt', editInstruction(request));
@@ -915,10 +981,9 @@ export const createOpenAICompatibleAdapter = (options: MainOnlyAdapterOptions): 
     if (request.tool) form.append('tool', request.tool);
     if (request.toolParams) form.append('tool_params', JSON.stringify(request.toolParams));
     if (request.region && !request.mask) form.append('region', JSON.stringify(request.region));
-    const model = configuredModel('image-editing', request.model);
     if (model) form.append('model', model);
     if (request.size) form.append('size', request.size);
-    return imageResponse(await postImageForm('/images/edits', form, 'image-editing', model, signal));
+    return imageResponse(await postImageForm('/images/edits', form, 'image-editing', model, signal, request.idempotencyKey));
   };
-  return { capabilities: providerCapabilities, toolCapabilities, chat, streamChat, analyzeVision, generateImage, editImage };
+  return { capabilities: providerCapabilities, toolCapabilities, chat, streamChat, analyzeVision, generateImage, editImage, resolveImageOperations };
 };

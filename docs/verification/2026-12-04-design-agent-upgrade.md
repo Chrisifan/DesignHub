@@ -40,6 +40,8 @@ Live model quality, live Tavily, Windows behavior and the full 60-run evaluation
 
 Use the [30-case fixture](../../tests/fixtures/design-agent-evaluation.json). Run every case twice using separate project copies and fresh runs. Start each repeat with the listed inputs and equivalent settings. Record model and gateway versions, protocol, date, project/run IDs, fixture or output identifiers, and the trace or screenshots used for each decision. Recovery cases use controlled interruptions, fault injection and fixture adapters so the dispatch record can be inspected.
 
+The current release gate also includes eight [extension cases](../../tests/fixtures/design-agent-evaluation-extensions.json), with two repeats each. Prepare an empty evidence directory with `node scripts/agent-evaluation-prepare.mjs NEW_DIRECTORY`. This writes fixture assets, fault descriptions and observation templates. For release, record the 76 observations with their evidence and only use controlled fixtures for the cases that call for fault injection. Report the release result with `node scripts/agent-evaluation-report.mjs --release NEW_DIRECTORY/observations.json`. Set `DESIGNHUB_AGENT_EVALUATION` to the observation file when running the release check.
+
 Prepare synthetic fixture assets locally. The fixture prompts and source snippets below were written for this evaluation, with no bundled third-party assets. Use licensed fonts already available on the evaluation machine.
 
 - Create a square postage illustration, an orange foreground object, an ivory cup on a plain background, and a paper texture with a same-size PNG mask. Use a simple drawing tool or original geometric shapes. Keep baseline assets and masks in the test project; copy them into each repeat.

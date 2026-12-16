@@ -38,6 +38,31 @@ export type ToolCandidate = {
 export const designGenerationSlotIds = ['primary', 'composition', 'expressive'] as const;
 export const drawingGenerationSlotIds = [...designGenerationSlotIds, 'image-4', 'image-5', 'image-6', 'image-7', 'image-8'] as const;
 export type DesignGenerationSlotId = typeof drawingGenerationSlotIds[number];
+export type ImageOperation = {
+  scope: string;
+  idempotencyKey?: string;
+  queryId?: string;
+  cancellable?: boolean;
+};
+export type ImageOperationId = DesignGenerationSlotId | 'image';
+
+export const isImageOperation = (value: unknown): value is ImageOperation => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const op = value as ImageOperation;
+  return Object.keys(value).every((key) => ['scope', 'queryId', 'idempotencyKey', 'cancellable'].includes(key))
+    && typeof op.scope === 'string' && /^[a-f0-9]{64}$/u.test(op.scope)
+    && (op.queryId === undefined || typeof op.queryId === 'string' && /^[a-zA-Z0-9_-]{1,200}$/u.test(op.queryId))
+    && (op.idempotencyKey === undefined || typeof op.idempotencyKey === 'string' && /^[a-zA-Z0-9_-]{1,200}$/u.test(op.idempotencyKey))
+    && (op.cancellable === undefined || typeof op.cancellable === 'boolean');
+};
+
+/** Only lookup is safe to resume without reserving another paid image call. */
+export const canRecoverRemoteImage = (task: TaskRecord): boolean => {
+  const op = task.imageOperations?.image;
+  return (task.capability === 'image-generation' || task.capability === 'image-editing')
+    && !task.imageCheckpoint && task.remoteSupportsStatusQuery === true && isImageOperation(op)
+    && Boolean(op.queryId && op.queryId === task.remoteRequestId);
+};
 export type DesignGenerationSlotState = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 export const isGeneratedImageDownloadError = (code?: string): boolean => code === 'GENERATED_IMAGE_DOWNLOAD_TIMEOUT'
   || /^GENERATED_IMAGE_URL_(?:FETCH_FAILED|HTTP_\d{3}|NOT_IMAGE|EMPTY)$/u.test(code ?? '');
@@ -149,10 +174,11 @@ export const taskRecordKeys = new Set<keyof TaskRecord>([
   'remoteRequestId', 'remoteSupportsCancellation', 'remoteSupportsStatusQuery',
   'agentTurn', 'agentEvents', 'agentPlan', 'defaultImageCount', 'intentAssetIds', 'explicitAssetIds',
   'preparation',
-  'imageCheckpoint',
+  'imageCheckpoint', 'imageOperations',
 ]);
 
 export type TaskRecord = {
+  imageOperations?: Partial<Record<ImageOperationId, ImageOperation>>;
   imageCheckpoint?: { id: string; stage: 'generated' | 'ready' | 'imported'; assetIds?: string[]; designIds: string[] };
   preparation?: { kind: 'drawing' | 'conversation' | 'design-generation'; inputId: string; completed: boolean };
   /** Immutable images explicitly attached or referenced by the user in this turn. */
@@ -266,7 +292,10 @@ export const retryTask = (task: TaskRecord, id: string): TaskRecord => {
     errorCode: undefined,
     providerFailure: undefined,
     analysisDiagnostic: undefined,
-    ...(!canResumeGeneratedOutput(task.errorCode) ? { imageCheckpoint: undefined } : {}),
+    ...(!canResumeGeneratedOutput(task.errorCode) ? {
+      imageCheckpoint: undefined, imageOperations: undefined, remoteRequestId: undefined,
+      remoteSupportsCancellation: undefined, remoteSupportsStatusQuery: undefined,
+    } : {}),
     ...(task.capability === 'design-generation' && !task.agentTurn && !task.generationSlots?.length
       ? { generationSlots: createDesignGenerationSlots(), result: undefined }
       : {}),

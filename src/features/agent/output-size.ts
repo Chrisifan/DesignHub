@@ -1,5 +1,5 @@
 import { isProjectGenerationRatio, resolveGenerationRatioSize } from '../projects/size';
-import type { AgentRun } from './run-model';
+import type { AgentDeliverySlot, AgentRun } from './run-model';
 
 type Ratio = { width: number; height: number } | 'original';
 
@@ -36,4 +36,11 @@ export const agentOutputSizeRequirement = (run: Pick<AgentRun, 'goal' | 'message
   const scale = 1080 / Math.min(ratio.width, ratio.height);
   const width = Math.round(ratio.width * scale); const height = Math.round(ratio.height * scale);
   return Math.max(width, height) <= 30000 ? { width, height } : undefined;
+};
+
+export const slotSize = (run:AgentRun, slot?:AgentDeliverySlot, original?:{width:number;height:number}) => {
+  if (slot?.size) return slot.size;
+  if (slot?.ratio) return agentOutputSizeRequirement({goal:'ratio ' + slot.ratio});
+  if (run.delivery?.mode === 'create') return agentOutputSizeRequirement({goal:run.messages?.at(-1)?.text ?? run.goal, preferences:run.preferences},original);
+  return agentOutputSizeRequirement(run,original);
 };

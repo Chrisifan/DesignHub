@@ -1,8 +1,10 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 
 import {
   buildReleaseCheckReport,
   getReleaseCommands,
+  releaseExitCode,
   scanPackageArtifacts,
 } from '../../scripts/release-check.mjs';
 
@@ -57,7 +59,9 @@ describe('release check orchestration', () => {
       'packaged-native',
       'keychain-persistence',
       'installer-upgrade',
+      'agent-evaluation',
     ]);
+    expect(releaseExitCode(report)).toBe(2);
   });
 
   it('fails the report when a local gate fails', () => {

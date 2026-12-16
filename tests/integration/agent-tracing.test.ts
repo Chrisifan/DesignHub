@@ -2,7 +2,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createAgentRunRuntime } from '../../src/features/agent/run-runtime';
 import { createAgentDiagnosticWriter, withTraceContext } from '../../src/desktop/agent-diagnostics';
 import { appendProviderRequestLog } from '../../src/desktop/provider-request-log';
@@ -43,7 +43,15 @@ it('traces a received message through a failed HTTP stream and a fresh successfu
     await post('PRIVATE FOLLOW UP'); await runtime.flush();
     const run = runtime.list()[0]!;
     expect(run.state).toBe('completed');
-    const eventText = await readFile(join(directory, 'agent-events.jsonl'), 'utf8');
+    const eventText = await vi.waitFor(async () => {
+      const written = await readFile(join(directory, 'agent-events.jsonl'), 'utf8');
+      const entries = written.trim().split('\n').map(line => JSON.parse(line));
+      for (const message of run.messages!) {
+        expect(entries).toContainEqual(expect.objectContaining({ event: 'planner.started', messageId: message.id }));
+      }
+      expect(entries).toContainEqual(expect.objectContaining({ event: 'planner.failed' }));
+      return written;
+    });
     const providerText = await readFile(join(directory, 'provider-requests.jsonl'), 'utf8');
     const events = eventText.trim().split('\n').map((line) => JSON.parse(line));
     const requests = providerText.trim().split('\n').map((line) => JSON.parse(line));

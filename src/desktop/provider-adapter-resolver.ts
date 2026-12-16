@@ -46,6 +46,7 @@ export const createProviderAdapterResolver = (options: ProviderAdapterResolverOp
       apiKey,
       models: configured?.models,
       toolCapabilities: options.config?.toolCapabilities,
+      ...(profile === 'image' && options.config?.image.modelCapabilities ? { imageModelCapabilities: options.config.image.modelCapabilities } : {}),
       ...(profile === 'image' && options.onImageResponse ? { onImageResponse: options.onImageResponse } : {}),
       getDiagnosticContext: currentTraceContext,
       ...(options.onProviderRequest ? { onProviderRequest: options.onProviderRequest } : {}),
@@ -95,5 +96,6 @@ export const createProviderAdapterResolver = (options: ProviderAdapterResolverOp
     analyzeVision: (request, signal) => getProfileAdapter('conversation').then((adapter) => adapter.analyzeVision(request, signal)),
     generateImage: (request, signal) => getProfileAdapter('image').then((adapter) => adapter.generateImage(request, signal)),
     editImage: (request, signal) => getProfileAdapter('image').then((adapter) => adapter.editImage(request, signal)),
+    resolveImageOperations: async (capability, model) => (await getProfileAdapter('image')).resolveImageOperations?.(capability, model),
   });
 };

@@ -40,7 +40,14 @@ const navigateFromUserMenu = (label: string): void => {
   fireEvent.click(screen.getByRole('menuitem', { name: label }));
 };
 
-it('opens the repair dialog from the top-right menu without leaving the current page', async () => {
+const navigateFromSidebar = (label: '设计师' | '素材库'): void => {
+  const navigation = within(screen.getByRole('navigation', { name: '项目导航' }));
+  const expand = navigation.queryByRole('button', { name: '展开侧栏' });
+  if (expand) fireEvent.click(expand);
+  fireEvent.click(within(navigation.getByRole('group', { name: '主导航' })).getByRole('button', { name: label }));
+};
+
+it('opens the repair dialog from the user menu without leaving the current page', async () => {
   enter();
   navigateFromUserMenu('检查并修复');
   const dialog = await screen.findByRole('dialog', { name: '检查并修复' });
@@ -48,25 +55,30 @@ it('opens the repair dialog from the top-right menu without leaving the current 
   expect(screen.getByRole('heading', { name: '欢迎使用 Formelier' })).toBeInTheDocument();
 });
 
-it('opens model connection settings as a dialog without leaving the current page', () => {
+it('opens model connection settings as a dialog without leaving the current page', async () => {
   enter();
-  expect(screen.queryByRole('navigation', { name: '主导航' })).not.toBeInTheDocument();
-  navigateFromUserMenu('模型连接');
+  navigateFromUserMenu('设置');
+  const dialog = within(screen.getByRole('dialog', { name: '设置' }));
+  expect(dialog.getByRole('heading', { name: '模型设置' })).toBeVisible();
   expect(screen.getByRole('heading', { name: '欢迎使用 Formelier' })).toBeInTheDocument();
-  const dialog = screen.getByRole('dialog', { name: '连接配置' });
-  expect(dialog).toBeInTheDocument();
-  expect(screen.getByRole('heading', { name: '欢迎使用 Formelier' })).toBeInTheDocument();
-  fireEvent.click(within(dialog).getByRole('button', { name: '图片生成与编辑' }));
-  expect(within(dialog).getByLabelText('图片服务地址')).toBeInTheDocument();
-  expect(within(dialog).getByLabelText('生成模型')).toBeInTheDocument();
-  expect(within(dialog).getByLabelText('编辑模型')).toBeInTheDocument();
+  const add = dialog.getByRole('button', { name: '添加模型配置' });
+  await waitFor(() => expect(add).toBeEnabled());
+  fireEvent.click(add);
+  fireEvent.click(dialog.getByRole('combobox', { name: '模型用途' }));
+  fireEvent.click(screen.getByRole('option', { name: '图像生成与编辑' }));
+  expect(dialog.getByLabelText('API 地址')).toBeEnabled();
+  expect(dialog.getByRole('combobox', { name: '图片传输模式' })).toBeEnabled();
+  fireEvent.change(dialog.getByRole('combobox', { name: '输入模型 ID' }), { target: { value: 'poster-model' } });
+  fireEvent.click(dialog.getByRole('button', { name: '添加模型' }));
+  expect(dialog.getByRole('radio', { name: /poster-model.*生图/ })).toBeChecked();
+  expect(dialog.getByRole('checkbox', { name: 'poster-model 用于图片编辑' })).toBeChecked();
   expect(screen.queryByRole('heading', { name: '模型连接' })).not.toBeInTheDocument();
   expect(screen.queryByText('已保存到本地')).not.toBeInTheDocument();
 });
 
-it('opens the designer library and its creation flow from the user menu', async () => {
+it('opens the designer library and its creation flow from project navigation', async () => {
   enter();
-  navigateFromUserMenu('设计师');
+  navigateFromSidebar('设计师');
 
   expect(await screen.findByRole('heading', { name: '设计师', level: 1 })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '新建档案' }));
@@ -89,7 +101,7 @@ it('explains why designer creation cannot open in a read-only workspace', async 
     />,
   );
 
-  navigateFromUserMenu('设计师');
+  navigateFromSidebar('设计师');
 
   expect(await screen.findByRole('status')).toHaveTextContent('当前工作区为只读模式，无法创建设计师档案。');
   expect(screen.queryByRole('dialog', { name: '导入作品集分析 · 生成 AI 设计师档案' })).not.toBeInTheDocument();
@@ -109,7 +121,7 @@ it('does not seed an unscoped studio with example projects or designers', async 
 
   expect(screen.getByRole('heading', { name: '欢迎使用 Formelier' })).toBeInTheDocument();
   expect(screen.queryByRole('complementary', { name: '项目列表' })).toBeNull();
-  navigateFromUserMenu('设计师');
+  navigateFromSidebar('设计师');
   await waitFor(() => expect(screen.queryByRole('button', { name: /纸感排版/ })).not.toBeInTheDocument());
 });
 
@@ -252,7 +264,7 @@ it('removes the global top bar while keeping the home composer', () => {
 
 it('orders asset controls in the workspace toolbar', () => {
   enter();
-  navigateFromUserMenu('素材库');
+  navigateFromSidebar('素材库');
   const toolbar = screen.getByRole('banner', { name: '工作区工具栏' });
 
   expect(document.querySelectorAll('.destination--active')).toHaveLength(1);
@@ -267,7 +279,7 @@ it('orders asset controls in the workspace toolbar', () => {
 
 it('reverses the page transition when returning to the project home', () => {
   enter();
-  navigateFromUserMenu('素材库');
+  navigateFromSidebar('素材库');
   fireEvent.click(screen.getByRole('button', { name: '返回项目' }));
 
   expect(document.querySelector('.studio-home')).toHaveClass('studio-view-enter-backward');
@@ -278,19 +290,20 @@ it('keeps the project home ready for the shared page entrance transition', () =>
   expect(document.querySelector('.studio-home')).toHaveClass('studio-view-enter');
 });
 
-it('returns from a settings destination to the project home', () => {
+it('returns to the same home draft after closing settings', () => {
   enter();
+  fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: '春季海报' } });
   navigateFromUserMenu('设置');
-  const toolbar = screen.getByRole('banner', { name: '工作区工具栏' });
-
-  expect(within(toolbar).getByText('设置', { selector: '.toolbar-page-title' })).toBeInTheDocument();
-  fireEvent.click(within(toolbar).getByRole('button', { name: '返回项目' }));
+  const dialog = screen.getByRole('dialog', { name: '设置' });
+  fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
+  expect(dialog).not.toBeInTheDocument();
+  expect(screen.getByRole('textbox', { name: '设计需求' })).toHaveValue('春季海报');
   expect(screen.getByRole('heading', { name: '欢迎使用 Formelier' })).toBeInTheDocument();
 });
 
 it('keeps sidebar project navigation when returning from another destination', () => {
   enter();
-  navigateFromUserMenu('素材库');
+  navigateFromSidebar('素材库');
   fireEvent.click(screen.getByRole('button', { name: '返回项目' }));
   expect(screen.getByRole('button', { name: '打开项目 春间市集' })).toBeInTheDocument();
   expect(screen.queryByRole('searchbox', { name: '搜索项目' })).not.toBeInTheDocument();
@@ -357,7 +370,7 @@ it('keeps an empty real workspace free of example projects and designers', async
   expect(screen.getByRole('heading', { name: '欢迎使用 Formelier' })).toBeInTheDocument();
   expect(screen.queryByRole('complementary', { name: '项目列表' })).toBeNull();
   expect(screen.queryByRole('button', { name: '打开项目 春间市集' })).not.toBeInTheDocument();
-  navigateFromUserMenu('设计师');
+  navigateFromSidebar('设计师');
   await waitFor(() => expect(screen.queryByRole('button', { name: /纸感排版/ })).not.toBeInTheDocument());
 });
 
@@ -674,7 +687,7 @@ it.each([{ mode: 'place', button: '放入画布' }, { mode: 'reference', button:
   window.designhub = { listActiveProjects, listAssets, addProjectDesigns };
   render(<Studio locale="zh-CN" theme="system" library={{ libraryId: 'workspace-1', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: 'writable' }} onLocaleChange={() => undefined} onThemeChange={() => undefined} onExit={() => undefined} />);
   await screen.findByRole('button', { name: '打开项目 素材项目' });
-  navigateFromUserMenu('素材库');
+  navigateFromSidebar('素材库');
   fireEvent.click(await screen.findByRole('button', { name: /^原图 ·/ }));
   const details = screen.getByRole('dialog', { name: '素材详情' });
   fireEvent.click(within(details).getByRole('button', { name: button }));
@@ -893,7 +906,7 @@ it('replaces the live canvas selection in the last opened project, retaining lay
   render(<Studio locale="zh-CN" theme="system" library={{ libraryId: 'workspace', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: 'writable' }} onLocaleChange={vi.fn()} onThemeChange={vi.fn()} />);
   fireEvent.click(await screen.findByRole('button', { name: '打开项目 Second' }));
   fireEvent.click(screen.getByRole('button', { name: '设计稿 Keep title' }));
-  navigateFromUserMenu('素材库');
+  navigateFromSidebar('素材库');
   fireEvent.click(await screen.findByRole('button', { name: /^Replacement ·/ }));
   fireEvent.click(screen.getByRole('button', { name: '替换选中图像' }));
   await screen.findByText('图像已替换');
@@ -909,7 +922,7 @@ it.each(['no-selection', 'reference', 'multiple', 'deleted-asset', 'write-failur
   window.designhub = { listActiveProjects: vi.fn(async () => [metadata]), listAssets, updateProjectMetadata };
   render(<Studio locale="zh-CN" theme="system" library={{ libraryId: 'workspace', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: scenario === 'read-only' ? 'read-only' : 'writable' }} onLocaleChange={vi.fn()} onThemeChange={vi.fn()} />);
   await screen.findByRole('button', { name: '打开项目 Project' });
-  navigateFromUserMenu('素材库');
+  navigateFromSidebar('素材库');
   fireEvent.click(await screen.findByRole('button', { name: /^Replacement ·/ }));
   if (scenario === 'deleted-asset') deleted = true;
   const action = screen.getByRole('button', { name: '替换选中图像' });

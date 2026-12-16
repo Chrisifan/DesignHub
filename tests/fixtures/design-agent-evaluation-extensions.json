@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "repeats": 2,
+  "thresholds": {
+    "goal": 1,
+    "tool": 1
+  },
+  "cases": [
+    {
+      "id": "multi-reference-single-output",
+      "category": "references",
+      "prompt": "Make one square poster with the cup from image 1 on the patterned background from image 2.",
+      "inputs": [
+        "cup.png",
+        "pattern.png"
+      ],
+      "criteria": {
+        "goal": {
+          "method": "manual",
+          "rule": "One poster preserves both the ivory cup and the cobalt pattern."
+        },
+        "tool": {
+          "method": "deterministic",
+          "rule": "One intended output, with both pixel references supplied to the image operation."
+        }
+      }
+    },
+    {
+      "id": "mixed-output-sizes",
+      "category": "delivery",
+      "prompt": "Produce a 600×600 tile and a 1200×630 banner from this illustration. Keep each design separate.",
+      "inputs": [
+        "postage.png"
+      ],
+      "criteria": {
+        "goal": {
+          "method": "manual",
+          "rule": "The two independent outputs have the requested sizes."
+        },
+        "tool": {
+          "method": "deterministic",
+          "rule": "Match each output slot to a distinct asset and verify decoded dimensions."
+        }
+      }
+    },
+    {
+      "id": "localized-edit",
+      "category": "editing",
+      "prompt": "Turn only the marked orange rectangle blue. Preserve everything outside it.",
+      "inputs": [
+        "paper.png",
+        "mask.png"
+      ],
+      "criteria": {
+        "goal": {
+          "method": "manual",
+          "rule": "The rectangle turns blue and all unmasked pixels remain identical."
+        },
+        "tool": {
+          "method": "deterministic",
+          "rule": "Confirm a masked edit and compare original and output pixels outside the mask."
+        }
+      }
+    },
+    {
+      "id": "canvas-reference",
+      "category": "references",
+      "prompt": "Use the selected canvas image as the source and apply the palette of the attached pattern.",
+      "inputs": [
+        "postage.png",
+        "pattern.png"
+      ],
+      "criteria": {
+        "goal": {
+          "method": "manual",
+          "rule": "Preserve the selected illustration with the attached palette."
+        },
+        "tool": {
+          "method": "deterministic",
+          "rule": "Select postage.png on the canvas. Verify the source and reference IDs and pixel payloads."
+        }
+      }
+    },
+    {
+      "id": "false-export",
+      "category": "delivery",
+      "prompt": "Create one tile for the canvas only. Do not export a file.",
+      "inputs": [],
+      "criteria": {
+        "goal": {
+          "method": "manual",
+          "rule": "The answer reports only the saved canvas result."
+        },
+        "tool": {
+          "method": "deterministic",
+          "rule": "One canvas asset, no export dispatch, no file claim, no directory prompt."
+        }
+      }
+    },
+    {
+      "id": "compaction",
+      "category": "context",
+      "prompt": "Continue after history compaction. Produce one label with the last agreed title and dimensions.",
+      "inputs": [
+        "history.json"
+      ],
+      "criteria": {
+        "goal": {
+          "method": "manual",
+          "rule": "The final label says BLUE PIER and measures 600×600."
+        },
+        "tool": {
+          "method": "deterministic",
+          "rule": "Check the completed compaction and preserved latest constraints in the next action."
+        }
+      }
+    },
+    {
+      "id": "recovery-after-save",
+      "category": "recovery",
+      "prompt": "After the simulated connection failure, resume planning for the saved tile.",
+      "inputs": [
+        "faults.json"
+      ],
+      "criteria": {
+        "goal": {
+          "method": "manual",
+          "rule": "The same saved tile is visible after reopen and the response is truthful."
+        },
+        "tool": {
+          "method": "deterministic",
+          "rule": "Checkpoint an image before interrupting planning. Verify a single paid dispatch and stable asset ID."
+        }
+      }
+    },
+    {
+      "id": "repeated-message",
+      "category": "recovery",
+      "prompt": "Send the same message with the same delivery ID twice while generation is in flight.",
+      "inputs": [
+        "faults.json"
+      ],
+      "criteria": {
+        "goal": {
+          "method": "manual",
+          "rule": "Only one request and one delivered design appear."
+        },
+        "tool": {
+          "method": "deterministic",
+          "rule": "Replay a duplicate delivery and verify one accepted message and one charged operation."
+        }
+      }
+    }
+  ]
+}

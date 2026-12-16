@@ -20,7 +20,10 @@ export const updateModelProfile = (previous: ProviderConfig | undefined, profile
   const config: ProviderConfig = previous ?? { conversation: { baseUrl: '', models: {} }, image: { baseUrl: '', imageTransport: 'images', models: {} } };
   const assignments = Object.fromEntries(profilePurposes(profile).flatMap(({ id }) => draft.assignments[id] ? [[id, draft.assignments[id]]] : []));
   const next: ProviderConfig = profile === 'image'
-    ? { ...config, image: { baseUrl: draft.baseUrl, imageTransport: draft.imageTransport ?? config.image.imageTransport, models: assignments, availableModels: draft.catalog } }
+    ? { ...config, image: { baseUrl: draft.baseUrl, imageTransport: draft.imageTransport ?? config.image.imageTransport, models: assignments, availableModels: draft.catalog,
+      ...(!draft.keyChanged && draft.baseUrl.trim().replace(/\/+$/u, '') === config.image.baseUrl && config.image.modelCapabilities
+        && (draft.imageTransport ?? config.image.imageTransport) === config.image.imageTransport ? { modelCapabilities: config.image.modelCapabilities } : {}),
+    } }
     : { ...config, conversation: { baseUrl: draft.baseUrl, models: assignments, availableModels: draft.catalog,
       ...(config.conversation.modelLimits === undefined ? {} : { modelLimits: !draft.keyChanged && draft.baseUrl.trim().replace(/\/+$/u, '') === config.conversation.baseUrl ? config.conversation.modelLimits : {} }),
       ...(!draft.keyChanged && draft.baseUrl.trim().replace(/\/+$/u, '') === config.conversation.baseUrl && config.conversation.modelLimitsScope ? { modelLimitsScope: config.conversation.modelLimitsScope } : {}),

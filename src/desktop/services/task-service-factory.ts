@@ -62,6 +62,7 @@ export const expectedImageResultSize = (
   if (input.tool === 'smart-crop' || input.tool === 'resize') {
     return { width: Number(input.toolParams?.width), height: Number(input.toolParams?.height) };
   }
+  if (!input.tool && (input.originalMask ?? input.mask) && sourceMetadata?.width && sourceMetadata.height) return { width: sourceMetadata.width, height: sourceMetadata.height };
   if (['remove-background', 'replace-background', 'inpaint', 'remove-watermark'].includes(input.tool ?? '')) {
     if (input.projectDesign) return { width: input.projectDesign.width, height: input.projectDesign.height };
     if (sourceMetadata?.width && sourceMetadata.height) return { width: sourceMetadata.width, height: sourceMetadata.height };
@@ -91,7 +92,7 @@ export const normalizeProviderImageResults = async (
   signal?: AbortSignal,
 ): Promise<GeneratedImage[]> => {
   signal?.throwIfAborted();
-  if ((!input.tool && !input.targetSize) || input.tool === 'resize') return [...images];
+  if ((!input.tool && !input.targetSize && !(input.originalMask ?? input.mask)) || input.tool === 'resize') return [...images];
   const source = input.originalImage ?? input.image;
   const sourceMetadata = source ? await sharp(Buffer.from(await source.arrayBuffer()), { animated: false }).metadata() : undefined;
   const target = expectedImageResultSize(input, sourceMetadata);
@@ -134,7 +135,7 @@ export const normalizeProviderImageResults = async (
       bytes = await sharp(bytes, { animated: false }).resize({ width: target.width, height: target.height, fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
     }
     const mask = input.originalMask ?? input.mask;
-    if ((input.tool === 'inpaint' || input.tool === 'remove-watermark') && source && mask) {
+    if ((!input.tool || input.tool === 'inpaint' || input.tool === 'remove-watermark') && source && mask) {
       const original = await sharp(Buffer.from(await source.arrayBuffer())).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
       const edited = await sharp(bytes).ensureAlpha().raw().toBuffer();
       const alpha = await sharp(Buffer.from(await mask.arrayBuffer())).resize(target.width, target.height, { fit: 'fill', kernel: 'nearest' }).ensureAlpha().extractChannel('alpha').raw().toBuffer();

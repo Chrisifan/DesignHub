@@ -8,7 +8,7 @@ import {
 
 it('exposes the production Design Agent tools', () => {
   expect(AGENT_TOOL_ALLOWLIST).toEqual([
-    'read-project', 'generate-image', 'edit-image', ...imageTools, 'inspect-image', 'export-image',
+    'read-project', 'read-canvas', 'generate-image', 'edit-image', ...imageTools, 'inspect-image', 'export-image',
     'remember-requirement', 'discuss', 'search-web', 'read-web',
   ]);
   expect(validateAgentToolRequest({ tool: 'run-shell', target: {}, params: {} })).toEqual({

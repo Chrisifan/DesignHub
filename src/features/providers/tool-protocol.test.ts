@@ -32,12 +32,18 @@ it('uses only the explicitly requested structured protocol and normalizes its ac
   let body: Record<string, unknown> = {};
   const adapter = createOpenAICompatibleAdapter({ baseUrl: 'https://example.test/v1', apiKey: 'key', fetch: async (_url, init) => {
     body = JSON.parse(String(init?.body));
-    return reply({ choices: [{ message: { content: JSON.stringify({ text: 'Resize next', toolCalls: [{ id: 'call-1', name: 'resize', arguments: { width: 200 } }] }) } }] });
+    return reply({ choices: [{ message: { content: JSON.stringify({ tool: 'resize', params: { width: 200 } }) } }] });
   } });
   const result = await adapter.chat({ ...nativeRequest, toolMode: 'structured' } as ChatRequest);
   expect(body.tools).toBeUndefined();
-  expect(JSON.stringify(body.messages)).toContain('toolCalls');
-  expect(result).toMatchObject({ text: 'Resize next', toolCalls: [call] });
+  expect(JSON.stringify(body.messages)).toContain('params');
+  expect(result).toMatchObject({ text: '', toolCalls: [{ ...call, id: 'structured-tool-call' }] });
+});
+
+it('rejects structured tool batches including the old array protocol', async () => {
+  const adapter = createOpenAICompatibleAdapter({ baseUrl: 'https://example.test/v1', apiKey: 'key', fetch: async () =>
+    reply({ choices: [{ message: { content: JSON.stringify({ text: 'Next', toolCalls: [{ id: 'call-1', name: 'resize', arguments: { width: 200 } }] }) } }] }) });
+  await expect(adapter.chat({ ...nativeRequest, toolMode: 'structured' })).rejects.toMatchObject({ kind: 'invalid_response' });
 });
 
 it('rejects malformed or undeclared native calls without resending the request', async () => {
@@ -73,7 +79,7 @@ it('rejects an interrupted native stream rather than exposing partial executable
 
 it('handles structured streaming and serializes structured tool results without native fields', async () => {
   let body: Record<string, unknown> = {};
-  const text = JSON.stringify({ text: 'Next', toolCalls: [{ id: 'call-1', name: 'resize', arguments: { width: 200 } }] });
+  const text = JSON.stringify({ tool: 'resize', params: { width: 200 } });
   const frames = [{ choices: [{ delta: { content: text.slice(0, 30) } }] }, { choices: [{ delta: { content: text.slice(30) }, finish_reason: 'stop' }] }];
   const adapter = createOpenAICompatibleAdapter({ baseUrl: 'https://example.test/v1', apiKey: 'key', fetch: async (_url, init) => {
     body = JSON.parse(String(init?.body));
@@ -81,8 +87,8 @@ it('handles structured streaming and serializes structured tool results without 
   } });
   const events: ChatStreamEvent[] = [];
   for await (const event of adapter.streamChat({ ...nativeRequest, toolMode: 'structured', messages: [{ role: 'assistant', content: null, tool_calls: [call] }, { role: 'tool', tool_call_id: 'call-1', content: '{"assetId":"resized"}' }] })) events.push(event);
-  expect(events.flatMap((event) => event.toolCalls ?? [])).toEqual([call]);
-  expect(events.at(-1)).toMatchObject({ text: 'Next', finishReason: 'stop' });
+  expect(events.flatMap((event) => event.toolCalls ?? [])).toEqual([{ ...call, id: 'structured-tool-call' }]);
+  expect(events.at(-1)).toMatchObject({ text: '', finishReason: 'stop' });
   expect(events.map((event) => event.structuredDelta ?? '').join('')).toBe(text);
   expect(body.tools).toBeUndefined();
   expect((body.messages as ChatRequest['messages']).map((message) => message.role)).toEqual(['system', 'assistant', 'user']);

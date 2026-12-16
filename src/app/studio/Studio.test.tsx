@@ -28,23 +28,26 @@ const projects: ActiveProject[] = [
 ];
 const renderStudio = () => render(<Studio library={library} locale="en" theme="light" onLocaleChange={vi.fn()} onThemeChange={vi.fn()} />);
 
-it('exposes active projects at home and in navigation, opens the project and clears finished activity', async () => {
+it('marks only active projects in the home sidebar, opens the project and clears finished activity', async () => {
   const run: AgentRun = { version: 1, id: 'run-active', libraryId: library.libraryId, projectId: 'older', goal: 'Poster', state: 'running', planningComplete: false, revision: 0, steps: [], artifacts: [], approvals: [], acceptance: { status: 'unverified', checks: [] }, budget: { limits: { ...defaultAgentBudgetLimits }, used: { toolExecutions: 0, imageCalls: 0, reasoningCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null }, createdAt: '2026-12-07T00:00:00Z', updatedAt: '2026-12-07T00:00:00Z' };
   let receive!: (value: AgentRun) => void;
   window.designhub = { listActiveProjects: async () => projects, listAgentRuns: async ({ projectId }) => projectId === 'older' ? [run] : [], onAgentRunChanged: (listener) => { receive = listener; return () => undefined; } };
   renderStudio();
-  const activity = await screen.findByRole('region', { name: 'Project activity' });
-  expect(within(activity).getByText('A older')).toBeVisible();
-  expect(within(activity).queryByText('Z newer')).toBeNull();
   const navigation = screen.getByRole('navigation', { name: 'Project navigation' });
-  expect(within(navigation).getByRole('button', { name: 'Open project A older' })).toHaveTextContent('Processing');
-  fireEvent.click(within(activity).getByRole('button', { name: /A older/ }));
+  const activeProject = await within(navigation).findByRole('button', { name: 'Open project A older' });
+  expect(await within(activeProject).findByLabelText('Processing')).toBeVisible();
+  expect(activeProject).toHaveAttribute('title', 'A older · Processing');
+  const idleProject = within(navigation).getByRole('button', { name: 'Open project Z newer' });
+  expect(within(idleProject).queryByLabelText('Processing')).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Project activity' })).toBeNull();
+  fireEvent.click(activeProject);
+  expect(activeProject).toHaveAttribute('aria-current', 'page');
   expect(screen.getByLabelText('Project update time')).toBeVisible();
   expect(within(navigation).getByLabelText('Processing')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Return home' }));
   act(() => receive({ ...run, state: 'completed', updatedAt: '2026-12-07T00:00:02Z' }));
-  await waitFor(() => expect(screen.queryByRole('region', { name: 'Project activity' })).toBeNull());
-  expect(within(navigation).queryByLabelText('Processing')).toBeNull();
+  await waitFor(() => expect(within(navigation).queryByLabelText('Processing')).toBeNull());
+  expect(within(navigation).getByRole('button', { name: 'Open project A older' })).toHaveAttribute('title', 'A older');
 });
 
 it('keeps the updated timestamp returned by a project edit', async () => {

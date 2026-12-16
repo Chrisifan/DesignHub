@@ -15,6 +15,7 @@ export type ReleaseCheckResult = {
   externalGates: ReleaseCheckEntry[];
 };
 export function getReleaseCommands(runPackage?: boolean): Array<[string, string[]]>;
+export function releaseExitCode(report: ReleaseCheckResult): number;
 export function scanPackageArtifacts(roots?: string[]): ReleaseCheckResult['packageScan'];
 export function getExternalGates(env?: NodeJS.ProcessEnv, platform?: string): ReleaseCheckEntry[];
 export function buildReleaseCheckReport(commands: ReleaseCheckEntry[], options?: {

@@ -40,14 +40,16 @@ it('uses semantic colors for status UI without consuming brand or decorative acc
   const libraryStyles = readStyle('../../src/app/studio/library.css');
   const personaStyles = readStyle('../../src/app/studio/persona.css');
   const workbenchStyles = readStyle('../../src/app/studio/workbench.css');
-  const conversationDockStyles = readStyle('../../src/app/studio/conversation-dock.css');
+  const chatStyles = readStyle('../../src/app/studio/project-workspace.css');
 
   expect(studioStyles).toMatch(/\.badge--success\s*\{[\s\S]*?color:\s*var\(--success\)/u);
   expect(studioStyles).toMatch(/\.badge--warning\s*\{[\s\S]*?color:\s*var\(--warning\)/u);
   expect(studioStyles).toMatch(/\.badge--error\s*\{[\s\S]*?color:\s*var\(--error\)/u);
   expect(studioStyles).toMatch(/\.badge--primary\s*\{[\s\S]*?color:\s*var\(--primary\)/u);
   expect(studioStyles).toMatch(/\.inline-notice\s*>\s*\.ui-icon\s*\{[\s\S]*?color:\s*var\(--info\)/u);
-  expect(conversationDockStyles).toMatch(/\.conversation-dock__status\s*>\s*\.conversation-dock__indicator\.is-connected\s*\{[\s\S]*?background:\s*var\(--success\)/u);
+  expect(chatStyles).toMatch(/\.project-chat-status\s*\{[^}]*color:\s*var\(--success\)/u);
+  expect(chatStyles).toMatch(/\.project-chat-status--approval\s*\{[^}]*color:\s*var\(--warning[,)]/u);
+  expect(chatStyles).toMatch(/\.agent-turn-error\s*\{[^}]*color:\s*var\(--error\)/u);
   expect(libraryStyles).toMatch(/\.portfolio-steps li\.is-complete > span\s*\{[\s\S]*?background:\s*var\(--success\)/u);
   expect(libraryStyles).toMatch(/\.portfolio-analysis-section--texture[\s\S]*?var\(--accent-warm\)/u);
   expect(libraryStyles).toMatch(/\.portfolio-review__published\s*\{[\s\S]*?color:\s*var\(--success\)/u);
@@ -219,14 +221,20 @@ it('prevents the designer page from creating document-level outer scroll', () =>
   );
 });
 
-it('uses a seamless 30/70 conversation-first home without global divider lines', () => {
+it('centers the home composer in the sidebar workspace without global divider lines', () => {
   const homeStyles = readStyle('../../src/app/studio/studio-home.css');
+  const shellStyles = readStyle('../../src/app/studio/workspace-shell.css');
   const conversationDockStyles = readStyle('../../src/app/studio/conversation-dock.css');
   const workbenchStyles = readStyle('../../src/app/studio/workbench.css');
   const windowStyles = readStyle('../../src/app/styles/window.css');
   const studioStyles = readStyle('../../src/app/styles/studio.css');
-  const projectPanelRule = homeStyles.match(/\.studio-home-projects\s*\{([\s\S]*?)\n\}/u)?.[1] ?? '';
+  const projectPanelRule = [...homeStyles.matchAll(/\.studio-home-projects\s*\{([^}]*)\}/gu)]
+    .map((match) => match[1]).join('\n');
 
+  expect(shellStyles).toMatch(/\.studio\.studio-frame\s*\{[^}]*grid-template-columns:\s*var\(--sidebar-width,\s*232px\)\s+minmax\(0,\s*1fr\)/u);
+  expect(shellStyles).toMatch(/\.studio-frame \.studio-home\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/u);
+  expect(shellStyles).toMatch(/\.studio-frame \.studio-home-create\s*\{[^}]*width:\s*min\(680px,\s*100%\);[^}]*margin:\s*0 auto;/u);
+  expect(shellStyles).toMatch(/\.studio-frame \.studio-home-projects\s*\{[^}]*border:\s*0;\s*box-shadow:\s*none;/u);
   expect(homeStyles).toMatch(/\.studio-home\s*\{[\s\S]*grid-template-columns:\s*minmax\(260px,\s*3fr\)\s+minmax\(0,\s*7fr\)/);
   expect(homeStyles).toMatch(/\.studio-home-projects__list\s*\{[\s\S]*overflow-y:\s*auto/);
   expect(homeStyles).toMatch(/\.home-designer-rail__list\s*\{[\s\S]*overflow-x:\s*auto/);
@@ -235,8 +243,9 @@ it('uses a seamless 30/70 conversation-first home without global divider lines',
   expect(homeStyles).not.toMatch(/\.home-conversation__suggestions/);
   expect(homeStyles).not.toMatch(/\.home-conversation__composer/);
   expect(workbenchStyles).not.toMatch(/\.workbench-command-dock/);
-  expect(conversationDockStyles).toMatch(/\.conversation-dock\s*\{[\s\S]*background:[\s\S]*var\(--conversation-glass\)/);
-  expect(conversationDockStyles).toMatch(/\.conversation-dock\s*\{[\s\S]*box-shadow:\s*inset/);
+  expect(conversationDockStyles).toMatch(/\.conversation-dock\s*\{[^}]*background:\s*var\(--loop-raised\)/u);
+  expect(conversationDockStyles).toMatch(/\.conversation-dock\s*\{[^}]*box-shadow:\s*0 8px 24px/u);
+  expect(conversationDockStyles).toMatch(/\.conversation-dock:focus-within\s*\{[^}]*border-color:\s*var\(--loop-border\)/u);
   expect(conversationDockStyles).not.toMatch(/box-shadow:[^;]*0\s+14px\s+34px/);
   expect(windowStyles.match(/\.window-bar\s*\{([\s\S]*?)\n\}/u)?.[1] ?? '').toMatch(/border-bottom:\s*0/);
   expect(windowStyles).toMatch(/\.app-shell::before\s*\{[\s\S]*radial-gradient\(circle,[\s\S]*var\(--workspace-dot-base\)/);

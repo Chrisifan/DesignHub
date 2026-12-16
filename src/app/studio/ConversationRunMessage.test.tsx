@@ -51,6 +51,8 @@ it.each([
   ['paused', 'GENERATED_IMAGE_URL_HTTP_403', '图片已生成，但下载结果失败。本轮已暂停；请检查网络后发送“继续”，重试取回已有图片，不会重新生图。', 'The image was generated, but downloading it failed. This request is paused; check the network and send “continue” to retrieve the existing image without generating it again.'],
   ['stopped', 'AGENT_STOPPED', '已按你的操作停止本轮处理。你可以发送新的要求。', 'This request was stopped as requested. You can send a new request.'],
   ['paused', 'AGENT_PAUSED', '本轮处理已暂停。发送“继续”可接着处理，也可以补充或调整要求。', 'This request is paused. Send “continue” to proceed, or add or change your requirements.'],
+  ['paused', 'AGENT_CONTEXT_COMPACTION_TIMEOUT', '整理历史对话超时，原对话已保留。请稍后重试。', 'Conversation summarization timed out. Your history is intact. Try again later.'],
+  ['paused', 'LOCAL_STORAGE_WRITE_FAILED', '本地保存失败。请检查存储空间和写入权限后发送“继续”。', 'Local save failed. Check free space and write permissions, then send “continue”.'],
   ['paused', 'AGENT_RESTART_PAUSED', '上次处理在应用退出或中断后暂停。发送“继续”可接着处理。', 'The previous request was paused after the app closed or was interrupted. Send “continue” to proceed.'],
   ['paused', 'PROVIDER_STAGE_TIMEOUT', '模型响应超时，本轮处理已暂停。请稍后发送“继续”重试。', 'The model response timed out and this request is paused. Send “continue” to retry later.'],
   ['paused', 'PROVIDER_RESPONSE_INVALID', '模型服务已返回响应，但内容无法解析。本轮已暂停；请检查模型或 API 兼容设置，调整后再继续。', 'The model returned a response that could not be parsed. This request is paused; check model or API compatibility settings before continuing.'],
@@ -86,7 +88,7 @@ it('does not append interruption copy to historical turns or a completed final r
 });
 it('shows live thinking and tool calls in the existing process hierarchy with management tucked away', () => {
   const view = render(<ConversationRunMessage run={{ ...run, state: 'running', approvals: [] }} locale="en" readOnly={false} notify={vi.fn()} />);
-  expect(screen.getByText('Thinking')).toBeVisible();
+  expect(screen.getByRole('status')).toHaveTextContent('Planning the steps');
   expect(screen.queryByText(/Acceptance result/u)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Pause', hidden: true })).toBeNull();
   view.rerender(<ConversationRunMessage run={{ ...run, state: 'running', approvals: [], steps: [{ id: 'draw', tool: 'generate-image', params: {}, dependsOn: [], state: 'running', attempt: 1 }] }} locale="en" readOnly={false} notify={vi.fn()} />);
@@ -124,23 +126,25 @@ it('renders a partial result as a normal reply without task management or repeat
   expect(container.querySelectorAll('button')).toHaveLength(0);
   expect(container.querySelector('.agent-turn-process')).not.toHaveAttribute('open');
 });
-it('renders incremental reply text as the answer before the plan completes, then replaces it without duplication', async () => {
+it('shows incremental text as progress until the final reply replaces it without duplication', async () => {
   const task: AgentRun = { ...run, state: 'running', approvals: [], progress: { kind: 'reply', stepId: 'answer', text: 'The poster is ready' } };
   const view = render(<ConversationRunMessage run={task} locale="en" readOnly={false} notify={vi.fn()} />);
   const answer = screen.getByText('The poster is ready');
   expect(answer).toBeVisible();
-  expect(answer.closest('.agent-turn-process')).toBeNull();
-  expect(view.container.querySelector('.agent-turn-process')).not.toHaveAttribute('open');
+  expect(screen.getByRole('status')).toHaveTextContent('Preparing a response');
+  expect(answer.closest('.agent-turn-process')).toHaveAttribute('open');
   view.rerender(<ConversationRunMessage run={{ ...task, progress: { ...task.progress!, text: 'The poster is ready. I preserved the title.' } }} locale="en" readOnly={false} notify={vi.fn()} />);
   expect(await screen.findByText('The poster is ready. I preserved the title.')).toBeVisible();
   view.rerender(<ConversationRunMessage run={{ ...task, state: 'completed', steps: [{ id: 'answer', tool: 'discuss', params: { purpose: 'reply' }, dependsOn: [], state: 'completed', attempt: 1, summary: 'The poster is ready. I preserved the title.' }] }} locale="en" readOnly={false} notify={vi.fn()} />);
-  expect(screen.getAllByText('The poster is ready. I preserved the title.')).toHaveLength(1);
+  const finalAnswer = screen.getByText('The poster is ready. I preserved the title.');
+  expect(finalAnswer).toBeVisible();
+  expect(finalAnswer.closest('.agent-turn-process')).toBeNull();
 });
 it('does not show a previous message reply preview while new guidance is being planned', () => {
   const task: AgentRun = { ...run, state: 'running', approvals: [], messages: [{ id: 'new-message', role: 'user', text: 'Use blue instead', createdAt: run.createdAt }], progress: { kind: 'reply', messageId: 'old-message', text: 'OBSOLETE ANSWER' } };
   render(<ConversationRunMessage run={task} locale="en" readOnly={false} notify={vi.fn()} />);
   expect(screen.queryByText('OBSOLETE ANSWER')).toBeNull();
-  expect(screen.getByText('Thinking')).toBeVisible();
+  expect(screen.getByRole('status')).toHaveTextContent('Planning the steps');
 });
 
 it('keeps a finished answer out of the process even when an older run has a duplicate thinking update', () => {
@@ -154,15 +158,13 @@ it('keeps an in-flight tool visible in its original message after new guidance a
   expect(screen.getByText('Edit image')).toBeVisible();
   expect(screen.getByText('Edit image')).toHaveClass('agent-progress-text');
 });
-it('puts explicit budget decisions inside a reply without a second goal or start form', async () => {
-  const controlAgentRun = vi.fn(async () => run);
-  window.designhub = { controlAgentRun };
+it('shows the waiting status without duplicating the composer approval actions or a task form', () => {
   render(<ConversationRunMessage run={run} locale="en" readOnly={false} notify={vi.fn()} />);
   expect(screen.queryByRole('textbox', { name: 'Task goal' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Start task' })).toBeNull();
-  expect(screen.getByText('8 → 9')).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-  await waitFor(() => expect(controlAgentRun).toHaveBeenCalledWith({ libraryId: 'library', projectId: 'project', runId: 'run', action: 'approve', approvalId: 'approval' }));
+  expect(screen.getByRole('status')).toHaveTextContent('Waiting for approval to continue');
+  expect(screen.getByRole('status').closest('details')).toHaveAttribute('open');
+  expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
 });
 it('chooses an export folder inline then continues the waiting output', async () => {
   const chooseAgentExportDirectory = vi.fn(async () => ({ id: 'directory', label: 'Output' }));
@@ -173,10 +175,10 @@ it('chooses an export folder inline then continues the waiting output', async ()
   await waitFor(() => expect(controlAgentRun).toHaveBeenCalledWith(expect.objectContaining({ action: 'resume', runId: 'run' })));
 });
 
-it('draws and imports a mask for the waiting step source image', async () => {
+it.each(['inpaint', 'edit-image'] as const)('draws and imports a mask for the waiting %s source image', async (tool) => {
   const source = { id: 'source-1', name: 'Source', format: 'PNG' as const, mimeType: 'image/png', contentHash: '0'.repeat(64), managed: true, decode: { width: 20, height: 10 } };
   const task: AgentRun = { ...run,  state: 'waiting-input', pauseReason: 'AGENT_MASK_REQUIRED', steps: [
-    { id: 'waiting', tool: 'inpaint', params: { sourceStepId: 'draw' }, dependsOn: ['draw'], state: 'waiting-input', attempt: 1 },
+    { id: 'waiting', tool, params: { sourceStepId: 'draw' }, dependsOn: ['draw'], state: 'waiting-input', attempt: 1 },
   ], artifacts: [{ id: 'source-artifact', projectId: run.projectId, kind: 'image', title: 'Source', assetId: source.id, sourceStepId: 'draw' }] };
   const api = { listAssets: vi.fn(async () => [source]), readAsset: vi.fn(async (): Promise<Uint8Array | null> => null), importAssets: vi.fn<(input: import('../../features/assets/asset-store').AssetImportInput) => Promise<import('../../features/assets/import-assets').AssetImportResult[]>>(async () => []), controlAgentRun: vi.fn(async () => task) };
   window.designhub = api;
@@ -198,7 +200,7 @@ it('draws and imports a mask for the waiting step source image', async () => {
   expect(f.api.readAsset).toHaveBeenCalledWith({ libraryId: run.libraryId, projectId: run.projectId, assetId: source.id });
   expect(f.api.importAssets).toHaveBeenCalledTimes(1);
   const item = f.api.importAssets.mock.calls[0]?.[0].items[0];
-  expect(item).toMatchObject({ mimeType: 'image/png', metadata: { purpose: 'agent-mask', tool: 'inpaint' } });
+  expect(item).toMatchObject({ mimeType: 'image/png', metadata: { purpose: 'agent-mask', tool } });
   expect(Array.from(item!.data as Uint8Array).slice(0, 8)).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
 });
 

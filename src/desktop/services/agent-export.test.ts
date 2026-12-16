@@ -38,6 +38,10 @@ it('exports once to a chosen directory and reuses its stable receipt after a ret
     await expect(restarted.export(input)).rejects.toThrow('AGENT_EXPORT_DIRECTORY_REQUIRED');
     await restarted.selectDirectory('project', directory);
     expect(await restarted.export(input)).toEqual(first);
+    expect(await restarted.verify({ ...input, ...first })).toBe(true);
+    expect(await restarted.verify({ ...input, ...first, assetId: 'other' })).toBe(false);
+    await writeFile(first.path, 'different bytes');
+    expect(await restarted.verify({ ...input, ...first })).toBe(false);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 

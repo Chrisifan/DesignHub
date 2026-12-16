@@ -285,3 +285,19 @@ it('round trips a portrait watermark edit through a square provider canvas witho
   expect([...data.subarray((4 * 6 + 2) * 4, (4 * 6 + 2) * 4 + 4)]).toEqual([171, 205, 239, 255]);
   expect([...data.subarray((9 * 6 + 5) * 4, (9 * 6 + 5) * 4 + 4)]).toEqual([18, 52, 86, 255]);
 });
+
+
+it('restores every protected source pixel for a masked general edit including source alpha', async () => {
+  const source = await sharp({ create: { width: 12, height: 12, channels: 4, background: { r: 18, g: 52, b: 86, alpha: 0.5 } } }).png().toBuffer();
+  const edited = await sharp({ create: { width: 12, height: 12, channels: 4, background: '#abcdef' } }).png().toBuffer();
+  const mask = rasterizeMask({ width: 12, height: 12, shapes: [{ kind: 'rectangle', region: { x: 4, y: 4, width: 4, height: 4 } }] });
+  const input = { image: new NodeBlob([new Uint8Array(source).buffer]) as unknown as Blob, mask: new NodeBlob([new Uint8Array(mask.bytes).buffer]) as unknown as Blob, size: '12x12' };
+  const result = await taskServiceFactory.normalizeProviderImageResults(input, [{ base64: edited.toString('base64'), mimeType: 'image/png' }], async () => ({ bytes: edited, mimeType: 'image/png' }));
+  const original = await sharp(source).ensureAlpha().raw().toBuffer();
+  const actual = await sharp(Buffer.from(result[0]!.base64!, 'base64')).ensureAlpha().raw().toBuffer();
+  for (let y = 0; y < 12; y++) for (let x = 0; x < 12; x++) {
+    const offset = (y * 12 + x) * 4;
+    if (x < 4 || x >= 8 || y < 4 || y >= 8) expect([...actual.subarray(offset, offset + 4)]).toEqual([...original.subarray(offset, offset + 4)]);
+  }
+  expect([...actual.subarray((5 * 12 + 5) * 4, (5 * 12 + 5) * 4 + 4)]).toEqual([171, 205, 239, 255]);
+});

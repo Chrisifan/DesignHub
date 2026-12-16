@@ -174,7 +174,8 @@ it('validates tool, mask, dimensions, transparency and parameter range requireme
   expect(validateProviderToolCapability({ tool: 'inpaint', requiresTransparency: true }, capabilities)).toMatchObject({ ok: false, reason: 'TRANSPARENCY_UNSUPPORTED' });
   expect(validateProviderToolCapability({ tool: 'inpaint', width: 2048 }, capabilities)).toMatchObject({ ok: false, reason: 'SIZE_UNSUPPORTED' });
   expect(validateProviderToolCapability({ tool: 'inpaint', params: { feather: 21 } }, capabilities)).toMatchObject({ ok: false, reason: 'PARAMETER_OUT_OF_RANGE' });
-  expect(validateProviderToolCapability({ tool: 'inpaint' }, capabilities)).toMatchObject({ ok: false, reason: 'TOOL_UNSUPPORTED' });
+  expect(validateProviderToolCapability({ tool: 'inpaint' }, capabilities)).toMatchObject({ ok: true });
+  expect(validateProviderToolCapability({ tool: 'expand' }, capabilities)).toMatchObject({ ok: false, reason: 'TOOL_UNSUPPORTED' });
 });
 
 it('declares generated outpainting masks for expand in the default capability set', () => {

@@ -1,4 +1,4 @@
-import type { AgentRun, AgentBudgetLimits, AgentRunPreferences } from '../features/agent/run-model';
+import type { AgentRun, AgentBudgetLimits, AgentRunPreferences, AgentCanvasContext } from '../features/agent/run-model';
 import type { ProviderConnectionId } from '../features/providers/config';
 import type { ProjectMemoryEntry, ProjectMemoryScope } from '../features/agent/project-memory';
 import type { EvidenceSource } from '../features/agent/evidence';
@@ -7,7 +7,7 @@ export type AgentContextSettings = { maxInputTokens: number; modelContextTokens:
 export const defaultAgentContext: AgentContextSettings = { maxInputTokens: 16000, modelContextTokens: 20096, reservedOutputTokens: 4096 };
 export type AgentSettings = { contextMode?: 'auto' | 'manual'; context?: AgentContextSettings; enabled: boolean; toolMode: 'native' | 'structured'; providerId: ProviderConnectionId; search: { enabled: boolean; baseUrl: string } };
 export const defaultAgentSettings: AgentSettings = { enabled: true, toolMode: 'native', providerId: 'openai-compatible', search: { enabled: false, baseUrl: 'https://api.tavily.com' } };
-export type AgentMessageInput = ProjectMemoryScope & { message: string; traceId?: string; assetIds?: string[]; runId?: string; preferences?: AgentRunPreferences };
+export type AgentMessageInput = ProjectMemoryScope & { message: string; traceId?: string; assetIds?: string[]; runId?: string; preferences?: AgentRunPreferences; canvas?: AgentCanvasContext };
 export type AgentRunControl = ProjectMemoryScope & { runId: string; action: 'pause' | 'resume' | 'stop' | 'approve' | 'reject' | 'goal' | 'budget' | 'input' | 'accept'; approvalId?: string; goal?: string; budget?: Partial<AgentBudgetLimits>; stepId?: string; params?: Record<string, unknown> };
 export type AgentMemoryControl = ProjectMemoryScope & { action: 'confirm' | 'delete' | 'update'; id: string; text?: string; status?: 'active' | 'inactive' };
 export type AgentExportDirectory = { id: string; label: string };

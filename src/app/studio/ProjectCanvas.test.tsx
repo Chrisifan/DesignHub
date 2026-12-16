@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProjectCanvas, generationDesignNodeIds, getAnalysisHistory, getLatestConversationTask, getPendingCanvasDesigns, imageToolDesignAnchors } from './ProjectCanvas';
 import { updatePreparation } from '../updates/preparation';
 import type { ConversationImageAttachment } from '../../features/agent/task-service';
+import { defaultAgentBudgetLimits, type AgentRun } from '../../features/agent/run-model';
 import type { ProjectCanvasLayout, ProjectDesign } from '../../features/projects/metadata';
 import type { ProjectGenerationRatio } from '../../features/projects/size';
 import type { TaskRecord } from '../../features/tasks/state';
@@ -1968,10 +1969,39 @@ it('keeps export available but disables editing and reference removal in a read-
   expect(screen.getByRole('menuitem', { name: '移除参考图层' })).toBeDisabled();
 });
 
+it.each([['Approve', 'approve'], ['Decline', 'reject']] as const)('handles %s from the composer with explicit image budget limits', async (label, action) => {
+  const createdAt = '2026-12-05T00:00:00Z';
+  const run: AgentRun = {
+    version: 1, id: 'run', libraryId: 'workspace-1', projectId: 'project-1', goal: 'Make a blue poster',
+    state: 'waiting-approval', planningComplete: false, revision: 0, createdAt, updatedAt: createdAt,
+    messages: [{ id: 'm', role: 'user', text: 'Make a blue poster', createdAt }],
+    steps: [], artifacts: [], acceptance: { status: 'unverified', checks: [] },
+    approvals: [{ id: 'approval', kind: 'budget', stepId: 'planner', fingerprint: 'f', reason: 'AGENT_BUDGET_EXCEEDED', requestedLimits: { imageCalls: 9 }, state: 'pending', createdAt }],
+    budget: {
+      limits: { ...defaultAgentBudgetLimits },
+      used: { toolExecutions: 0, imageCalls: 8, reasoningCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 },
+      actualCost: null, estimatedCost: null,
+    },
+  };
+  const resolved: AgentRun = { ...run, revision: 1, state: action === 'approve' ? 'running' : 'paused', approvals: [] };
+  const controlAgentRun = vi.fn(async () => resolved);
+  window.designhub = {
+    sendAgentMessage: vi.fn(async () => run), controlAgentRun,
+    listAgentRuns: vi.fn(async () => [resolved]).mockResolvedValueOnce([run]),
+    listProjectDesigns: async () => [], listTasks: async () => [],
+  };
+  render(<ProjectCanvas locale="en" libraryId={run.libraryId} project={{ id: run.projectId, name: 'Poster', enName: 'Poster', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [] }} readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitConversation={vi.fn()} />);
+  const tray = await screen.findByRole('region', { name: 'Actions awaiting approval' });
+  expect(within(tray).getByText('Image requests · 8 → 9')).toBeVisible();
+  expect(controlAgentRun).not.toHaveBeenCalled();
+  fireEvent.click(within(tray).getByRole('button', { name: label }));
+  await waitFor(() => expect(tray).not.toBeInTheDocument());
+  expect(controlAgentRun).toHaveBeenCalledExactlyOnceWith({ libraryId: run.libraryId, projectId: run.projectId, runId: run.id, action, approvalId: 'approval' });
+});
+
 it('uses the existing composer for durable design messages without a separate task panel', async () => {
   const old = window.designhub;
-  const { defaultAgentBudgetLimits } = await import('../../features/agent/run-model');
-  const run: import('../../features/agent/run-model').AgentRun = { version: 1, id: 'run', libraryId: 'workspace-1', projectId: 'project-1', goal: 'Make a blue poster', state: 'running', planningComplete: false, revision: 0, messages: [{ id: 'm', role: 'user', text: 'Make a blue poster', createdAt: '2026-12-05T00:00:00Z' }], steps: [], artifacts: [], approvals: [], acceptance: { status: 'unverified', checks: [] }, budget: { limits: { ...defaultAgentBudgetLimits }, used: { toolExecutions: 0, imageCalls: 0, reasoningCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null }, createdAt: '2026-12-05T00:00:00Z', updatedAt: '2026-12-05T00:00:00Z' };
+  const run: AgentRun = { version: 1, id: 'run', libraryId: 'workspace-1', projectId: 'project-1', goal: 'Make a blue poster', state: 'running', planningComplete: false, revision: 0, messages: [{ id: 'm', role: 'user', text: 'Make a blue poster', createdAt: '2026-12-05T00:00:00Z' }], steps: [], artifacts: [], approvals: [], acceptance: { status: 'unverified', checks: [] }, budget: { limits: { ...defaultAgentBudgetLimits }, used: { toolExecutions: 0, imageCalls: 0, reasoningCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null }, createdAt: '2026-12-05T00:00:00Z', updatedAt: '2026-12-05T00:00:00Z' };
   const sendAgentMessage = vi.fn(async () => run);
   const legacy = vi.fn(async () => null);
   window.designhub = { sendAgentMessage, listAgentRuns: vi.fn(async () => []), listProjectDesigns: async () => [], listTasks: async () => [] };

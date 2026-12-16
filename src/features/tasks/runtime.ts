@@ -1,4 +1,4 @@
-import { canResumeGeneratedOutput, createDrawingGenerationSlots } from './state';
+import { canResumeGeneratedOutput, createDrawingGenerationSlots, drawingGenerationSlotIds, isImageOperation } from './state';
 import {
   type DesignGenerationSlot,
   type DesignGenerationSlotId,
@@ -62,6 +62,12 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
   const tasks = new Map<string, TaskRecord>();
   let recoveredInterruptedTask = false;
   options.initialTasks?.forEach((task) => {
+    if (task.imageOperations !== undefined && (!task.imageOperations || typeof task.imageOperations !== 'object'
+      || Array.isArray(task.imageOperations) || !Object.entries(task.imageOperations).every(([id, op]) =>
+        (id === 'image' || drawingGenerationSlotIds.some((slot) => slot === id)) && isImageOperation(op)))) {
+      // Malformed recovery metadata cannot authorize a fresh dispatch.
+      task = { ...task, imageOperations: undefined, errorCode: 'REMOTE_METADATA_INVALID' };
+    }
     if (task.capability === 'conversation' && task.state === 'completed' && !task.result?.text?.trim()) {
       recoveredInterruptedTask = true;
       tasks.set(task.id, structuredClone({
@@ -283,10 +289,14 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
       direction: slot.direction,
       state: 'queued' as const,
       attempt: slot.attempt + 1,
+      ...(slot.remoteRequestId && canResumeGeneratedOutput(slot.errorCode) ? { remoteRequestId: slot.remoteRequestId } : {}),
       ...(slot.checkpoint && canResumeGeneratedOutput(slot.errorCode) ? { checkpoint: slot.checkpoint } : {}),
     } : slot);
+    const imageOperations = { ...task.imageOperations };
+    if (!canResumeGeneratedOutput(current.errorCode)) delete imageOperations[slotId];
     const updated = {
       ...task,
+      ...(task.imageOperations ? { imageOperations } : {}),
       state: 'running' as const,
       cancelRequested: false,
       errorCode: undefined,
@@ -322,6 +332,9 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
   const retry = (taskId: string): TaskRecord | undefined => {
     const task = tasks.get(taskId);
     if (!task) return undefined;
+    if (task.errorCode === 'REMOTE_METADATA_INVALID') throw new Error('REMOTE_METADATA_INVALID');
+    if (['image-generation', 'image-editing'].includes(task.capability ?? '')
+      && [...tasks.values()].some((entry) => entry.requestId === task.requestId && entry.attempt > task.attempt)) throw new Error('TASK_RETRY_SUPERSEDED');
     // Keep retries under their original prefix: nested retry IDs eventually
     // exceed checkpoint ID limits and make an already generated result unreadable.
     const root = [...tasks.values()].reduce((earliest, candidate) => candidate.requestId === task.requestId

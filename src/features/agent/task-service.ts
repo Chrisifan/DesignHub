@@ -1,6 +1,7 @@
 import { extractDrawingSummary } from './drawing-progress';
 import { drawingPlanningInstruction, hasHistoricalImageInstruction, parseDrawingPlan, parseDrawingReview, type DrawingReview } from './drawing-quality';
 import type { ChatRequest, ChatResponse, GeneratedImage, ImageResponse, VisionRequest } from '../providers/adapter';
+import type { ResolveImageOperations } from '../providers/image-capabilities';
 import {
   createDesignGenerationSlots,
   type DesignGenerationSlotId,
@@ -83,6 +84,7 @@ export type ConversationImageAttachment = {
 
 export type ImageGenerationInput = {
   requestId?: string;
+  referenceAssetIds?: string[];
   projectId: string;
   baseRevisionId?: string | null;
   designerVersionId?: string;
@@ -180,11 +182,12 @@ export type ImageGenerationTestResult = {
 };
 
 type ConversationAdapter = {
+  resolveImageOperations?: ResolveImageOperations;
   chat: (request: ChatRequest, signal?: AbortSignal) => Promise<ChatResponse>;
   streamChat?: (request: ChatRequest, signal?: AbortSignal) => AsyncIterable<{ text: string; finishReason?: string | null }>;
   analyzeVision?: (request: VisionRequest, signal?: AbortSignal) => Promise<ChatResponse>;
-  generateImage?: (request: { prompt: string; model?: string; size?: string; count?: number; referenceImages?: Blob[] }, signal?: AbortSignal) => Promise<ImageResponse>;
-  editImage?: (request: { prompt: string; image: Blob; referenceImages?: Blob[]; mask?: Blob; model?: string; size?: string; tool?: ImageTool; toolParams?: ToolParams; region?: Region; requiresTransparency?: boolean; width?: number; height?: number; bytes?: number }, signal?: AbortSignal) => Promise<ImageResponse>;
+  generateImage?: (request: import('../providers/adapter').ImageRequest, signal?: AbortSignal) => Promise<ImageResponse>;
+  editImage?: (request: import('../providers/adapter').ImageEditRequest, signal?: AbortSignal) => Promise<ImageResponse>;
   toolCapabilities?: readonly ProviderToolCapability[];
 };
 
@@ -360,7 +363,10 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
     try { return await write; }
     finally { if (drawingWrites.get(projectId) === write) drawingWrites.delete(projectId); }
   };
-  const runtimeAdapter = createTaskRuntimeAdapter({ runtime: options.runtime, controllers, generationControllers });
+  const runtimeAdapter = createTaskRuntimeAdapter({
+    runtime: options.runtime, controllers, generationControllers, pending,
+    timeoutMs: options.providerTimeoutMs, pollDelayMs: options.imageRetryDelayMs,
+  });
   const recovery = createTaskRecovery({ runtime: options.runtime });
   const isTaskActive = (id: string): boolean => {
     const task = options.runtime.get(id);
@@ -681,6 +687,16 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
     });
     return options.runtime.start(task);
   };
+  const loadReferences = async (input: ImageEditSubmissionInput | ImageGenerationInput, signal: AbortSignal): Promise<Blob[]> => {
+    const ids = input.referenceAssetIds ?? [];
+    if (!Array.isArray(ids) || ids.length > 8 || new Set(ids).size !== ids.length
+      || ids.some((id) => typeof id !== 'string' || !id.trim() || 'sourceAssetId' in input && id === input.sourceAssetId)) throw new Error('REFERENCE_ASSETS_INVALID');
+    return Promise.all(ids.map(async (assetId) => {
+      const reference = await abortable(signal, async () => options.loadSourceImage?.({ projectId: input.projectId, assetId }, signal));
+      if (!reference) throw new Error('REFERENCE_ASSET_MISSING');
+      return reference;
+    }));
+  };
   const prepareImageSubmission = async (input: ImageEditSubmissionInput, signal: AbortSignal): Promise<ImageEditInput> => {
     const image = input.image ?? (input.sourceAssetId && options.loadSourceImage
       ? await abortable(signal, () => options.loadSourceImage!({ projectId: input.projectId, assetId: input.sourceAssetId! }, signal))
@@ -697,13 +713,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
       ? await abortable(signal, () => options.loadSourceImage!({ projectId: input.projectId, assetId: backgroundAssetId }, signal))
       : undefined;
     if (backgroundAssetId && !background) throw new Error('BACKGROUND_ASSET_MISSING');
-    const referenceIds = input.referenceAssetIds ?? [];
-    if (referenceIds.length > 8 || new Set(referenceIds).size !== referenceIds.length || referenceIds.some((id) => typeof id !== 'string' || !id.trim() || id === input.sourceAssetId)) throw new Error('REFERENCE_ASSETS_INVALID');
-    const references = await Promise.all(referenceIds.map(async (assetId) => {
-      const reference = await abortable(signal, async () => options.loadSourceImage ? options.loadSourceImage({ projectId: input.projectId, assetId }, signal) : null);
-      if (!reference) throw new Error('REFERENCE_ASSET_MISSING');
-      return reference;
-    }));
+    const references = await loadReferences(input, signal);
     const referenceImages = [...(input.referenceImages ?? []), ...references, ...(background ? [background] : [])];
     const loadedInput: ImageEditInput = {
       ...input,
@@ -722,7 +732,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
       try {
         controller.signal.throwIfAborted();
         const input = operation === 'edit' ? await prepareImageSubmission(submittedInput as ImageEditSubmissionInput, controller.signal) : submittedInput as ImageGenerationInput | DesignerArtworkGenerationInput;
-        const adapter = task.capability === 'local-transform' ? undefined : await resolveAdapter(input.connectionId, controller.signal);
+        const adapter = task.capability === 'local-transform' || task.imageCheckpoint ? undefined : await resolveAdapter(input.connectionId, controller.signal);
         if (adapter && operation === 'edit' && 'tool' in input && input.tool) {
           const imageInput = input as ImageEditInput;
           const definition = getToolDefinition(input.tool);
@@ -743,32 +753,40 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
         providerRequested = !checkpoint && task.capability !== 'local-transform';
         const response: ImageResponse | undefined = checkpoint ? await options.loadCheckpoint!(checkpoint.id) as ImageResponse : task.capability === 'local-transform'
           ? (options.executeLocalImageTool ? await abortable(controller.signal, () => options.executeLocalImageTool!(input as ImageEditInput, controller.signal)) : undefined)
-          : operation === 'generate'
-          ? (adapter?.generateImage ? await adapter.generateImage({ prompt: input.prompt.trim(), ...('model' in input && input.model ? { model: input.model } : {}), ...('size' in input && input.size ? { size: input.size } : {}), ...('count' in input && input.count === undefined ? {} : 'count' in input ? { count: input.count } : {}) }, controller.signal) : undefined)
-          : (adapter?.editImage ? await adapter.editImage({
-            prompt: input.prompt.trim(),
-            image: (input as ImageEditInput).image,
-            ...('referenceImages' in input && input.referenceImages?.length ? { referenceImages: [...input.referenceImages] } : {}),
-            ...('mask' in input && input.mask ? { mask: input.mask } : {}),
-            ...('model' in input && input.model ? { model: input.model } : {}),
-            ...('size' in input && input.size ? { size: input.size } : {}),
-            ...('tool' in input && input.tool ? { tool: input.tool } : {}),
-            ...('toolParams' in input && input.toolParams ? { toolParams: { ...input.toolParams } } : {}),
-            ...('region' in input && input.region ? { region: input.region } : {}),
-            ...('tool' in input && input.tool === 'remove-background' ? { requiresTransparency: true } : {}),
-            ...('tool' in input && input.toolParams?.width ? { width: Number(input.toolParams.width) } : {}),
-            ...('tool' in input && input.toolParams?.height ? { height: Number(input.toolParams.height) } : {}),
-            bytes: (input as ImageEditInput).image.size,
-          }, controller.signal) : undefined);
+          : await runtimeAdapter.requestImage({
+            taskId: task.id, model: input.model, signal: controller.signal, resolve: adapter?.resolveImageOperations,
+            capability: operation === 'generate' ? 'image-generation' : 'image-editing',
+            send: async (metadata) => {
+              if (operation === 'generate' && adapter?.generateImage) {
+                const references = 'referenceAssetIds' in input ? await loadReferences(input, controller.signal) : [];
+                return adapter.generateImage({
+                  prompt: input.prompt.trim(), ...(input.model ? { model: input.model } : {}), ...(input.size ? { size: input.size } : {}),
+                  ...('count' in input && input.count !== undefined ? { count: input.count } : {}),
+                  ...(references.length ? { referenceImages: references } : {}), ...metadata,
+                }, controller.signal);
+              }
+              if (operation !== 'edit' || !adapter?.editImage) throw new Error('IMAGE_CAPABILITY_UNAVAILABLE');
+              const edit = input as ImageEditInput;
+              return adapter.editImage({
+                ...metadata,
+                prompt: edit.prompt.trim(),
+                image: edit.image,
+                ...(edit.referenceImages?.length ? { referenceImages: [...edit.referenceImages] } : {}),
+                ...(edit.mask ? { mask: edit.mask } : {}),
+                ...(edit.model ? { model: edit.model } : {}),
+                ...(edit.size ? { size: edit.size } : {}),
+                ...(edit.tool ? { tool: edit.tool } : {}),
+                ...(edit.toolParams ? { toolParams: { ...edit.toolParams } } : {}),
+                ...(edit.region ? { region: edit.region } : {}),
+                ...(edit.tool === 'remove-background' ? { requiresTransparency: true } : {}),
+                ...(edit.toolParams?.width ? { width: Number(edit.toolParams.width) } : {}),
+                ...(edit.toolParams?.height ? { height: Number(edit.toolParams.height) } : {}),
+                bytes: edit.image.size,
+              }, controller.signal);
+            },
+          });
         if (!response) throw new Error('IMAGE_CAPABILITY_UNAVAILABLE');
         if (!isTaskActive(task.id)) return;
-        if (task.capability !== 'local-transform' && (response.remoteRequestId || response.supportsRemoteCancellation !== undefined || response.supportsStatusQuery !== undefined)) {
-          options.runtime.updateRemoteMetadata(task.id, {
-            ...(response.remoteRequestId ? { remoteRequestId: response.remoteRequestId } : {}),
-            ...(response.supportsRemoteCancellation !== undefined ? { remoteSupportsCancellation: response.supportsRemoteCancellation } : {}),
-            ...(response.supportsStatusQuery !== undefined ? { remoteSupportsStatusQuery: response.supportsStatusQuery } : {}),
-          });
-        }
         if (response.images.length === 0) throw new Error('IMAGE_RESULT_EMPTY');
         if (!checkpoint) {
           checkpoint = { id: `output-${crypto.randomUUID()}`, stage: 'generated', designIds: response.images.map(() => `design-${crypto.randomUUID()}`) };
@@ -1164,11 +1182,16 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
           let review = checkpoint?.review;
           let cost = checkpoint?.cost ?? null;
           if (!checkpoint) {
-            const response = prepared.editTarget && prepared.adapter.editImage
-              ? await prepared.adapter.editImage(providerEdit!, controller.signal)
-              : prepared.adapter.generateImage
-                ? await prepared.adapter.generateImage({ prompt, ...(task.model ? { model: task.model } : {}), ...(prepared.generationReferenceImages.length ? { referenceImages: prepared.generationReferenceImages } : {}), size, count: 1 }, controller.signal)
-                : undefined;
+            const edit = Boolean(prepared.editTarget && prepared.adapter.editImage);
+            const response = await runtimeAdapter.requestImage({
+              taskId: task.id, operationId: slotId, model: task.model, signal: controller.signal, resolve: prepared.adapter.resolveImageOperations,
+              capability: edit ? 'image-editing' : 'image-generation',
+              send: async (metadata) => {
+                if (edit) return prepared.adapter.editImage!({ ...providerEdit!, ...metadata }, controller.signal);
+                if (!prepared.adapter.generateImage) throw new Error('IMAGE_CAPABILITY_UNAVAILABLE');
+                return prepared.adapter.generateImage({ prompt, ...(task.model ? { model: task.model } : {}), ...(prepared.generationReferenceImages.length ? { referenceImages: prepared.generationReferenceImages } : {}), size, count: 1, ...metadata }, controller.signal);
+              },
+            });
             if (!currentAttempt() || !isTaskActive(task.id)) return;
             if (!response) throw new Error('IMAGE_CAPABILITY_UNAVAILABLE');
             if (!response.images[0]) throw new Error('IMAGE_RESULT_EMPTY');
@@ -1199,7 +1222,12 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
                   checkpoint = { ...checkpoint, correctionAttempted: true, review };
                   options.runtime.updateGenerationSlot(task.id, slotId, { checkpoint });
                   await options.runtime.flush();
-                  const corrected = await prepared.adapter.editImage(providerCorrection, controller.signal);
+                  const corrected = await runtimeAdapter.requestImage({
+                    taskId: task.id, operationId: slotId, model: task.model, signal: controller.signal, resolve: prepared.adapter.resolveImageOperations,
+                    capability: 'image-editing', correction: true,
+                    send: (metadata) => prepared.adapter.editImage!({ ...providerCorrection, ...metadata }, controller.signal),
+                  });
+                  remoteRequestId = corrected.remoteRequestId ?? remoteRequestId;
                   cost = cost === null || corrected.cost === null ? null : cost + corrected.cost;
                   if (!corrected.images[0]) throw new Error('IMAGE_RESULT_EMPTY');
                   const correctionId = `output-${crypto.randomUUID()}`;
@@ -1627,6 +1655,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
         : {
           projectId: previous.source.id,
           baseRevisionId: previous.baseRevisionId ?? null,
+          ...(previous.contextAssetIds?.length ? { referenceAssetIds: [...previous.contextAssetIds] } : {}),
           ...(previous.designerVersionId ? { designerVersionId: previous.designerVersionId } : {}),
           connectionId: previous.providerId,
           prompt: previous.requestText,

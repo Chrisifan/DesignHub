@@ -1,4 +1,5 @@
 import { imageTools, type ImageTool } from '../image-tools/target';
+import { normalizeImageModelCatalog, type ImageModelCatalog } from './image-capabilities';
 import { normalizeModelContextMetadata, type ModelContextMetadata } from './model-context';
 
 export const providerCapabilities = [
@@ -52,6 +53,7 @@ export type ProviderImageConfig = {
   baseUrl: string;
   imageTransport: ImageTransport;
   models: ProviderImageModels;
+  modelCapabilities?: ImageModelCatalog;
   availableModels?: readonly string[];
 };
 export type ProviderDiscoveryDraft = { baseUrl: string; apiKey?: string; profile?: ProviderProfile };
@@ -219,12 +221,15 @@ const normalizeConversationConfig = (value: unknown): ProviderConversationConfig
 };
 
 const normalizeImageConfig = (value: unknown): ProviderImageConfig | null => {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['baseUrl', 'imageTransport', 'models', 'availableModels'])) return null;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['baseUrl', 'imageTransport', 'models', 'availableModels', 'modelCapabilities'])) return null;
   const baseUrl = normalizeBaseUrl(value.baseUrl, true);
   const imageTransport = value.imageTransport === undefined ? 'images' : isImageTransport(value.imageTransport) ? value.imageTransport : null;
   const models = normalizeModels(value.models, imageCapabilities);
   const catalog = normalizeConversationConfig({ baseUrl: value.baseUrl, models: {}, ...(value.availableModels !== undefined ? { availableModels: value.availableModels } : {}) });
-  return baseUrl !== null && imageTransport && models && catalog ? { baseUrl, imageTransport, models, ...(catalog.availableModels ? { availableModels: catalog.availableModels } : {}) } : null;
+  if (baseUrl === null || !imageTransport || !models || !catalog) return null;
+  const modelCapabilities = value.modelCapabilities === undefined ? undefined : normalizeImageModelCatalog(value.modelCapabilities, imageTransport);
+  if (modelCapabilities === null) return null;
+  return { baseUrl, imageTransport, models, ...(modelCapabilities ? { modelCapabilities } : {}), ...(catalog.availableModels ? { availableModels: catalog.availableModels } : {}) };
 };
 
 const normalizeCanonicalProviderConfig = (value: Record<string, unknown>): ProviderConfig | null => {

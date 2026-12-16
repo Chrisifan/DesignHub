@@ -2,7 +2,7 @@ import { imageTools } from '../image-tools/target';
 import { isAgentIdentifier, isAgentParams } from './run-model';
 
 export const AGENT_TOOL_ALLOWLIST = [
-  'read-project', 'generate-image', 'edit-image', ...imageTools, 'inspect-image', 'export-image',
+  'read-project', 'read-canvas', 'generate-image', 'edit-image', ...imageTools, 'inspect-image', 'export-image',
   'remember-requirement', 'discuss', 'search-web', 'read-web',
 ] as const;
 

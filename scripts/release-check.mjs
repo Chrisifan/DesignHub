@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { evaluate } from './agent-evaluation-report.mjs';
 
 /** @typedef {{ name: string, status: 'passed'|'failed'|'blocked', exitCode?: number, elapsedMs?: number, reason?: string }} ReleaseCheckEntry */
 /** @typedef {{ status: 'passed'|'failed'|'passed-with-blockers', platform: string, node: string, commands: ReleaseCheckEntry[], packageScan: object, externalGates: ReleaseCheckEntry[] }} ReleaseCheckResult */
@@ -92,6 +93,21 @@ export const getExternalGates = (env = process.env, platform = process.platform)
   if (env.DESIGNHUB_INSTALL_UPGRADE_VERIFIED !== '1') {
     gates.push({ name: 'installer-upgrade', status: 'blocked', reason: 'Requires documented macOS/Windows install, upgrade and uninstall evidence.' });
   }
+  const name = 'agent-evaluation';
+  const path = env.DESIGNHUB_AGENT_EVALUATION;
+  if (!path || !existsSync(path)) {
+    gates.push({ name, status: 'blocked', reason: 'Set DESIGNHUB_AGENT_EVALUATION to a version 2 observations file.' });
+  } else {
+    try {
+      const result = evaluate(path, true);
+      if (result.status !== 'passed') gates.push({
+        name, status: result.status === 'failed' ? 'failed' : 'blocked',
+        reason: 'Agent evaluation ' + result.status + '. Base ' + result.base.observed + '/60, extensions ' + result.extensions.observed + '/16. Incidents ' + JSON.stringify(result.incidents),
+      });
+    } catch {
+      gates.push({ name, status: 'failed', reason: 'Invalid or missing evidence. Run agent-evaluation-report.mjs --release with the observation file.' });
+    }
+  }
   return gates;
 };
 
@@ -103,7 +119,7 @@ export const buildReleaseCheckReport = (commands, options = {}) => {
   const externalGates = options.externalGates ?? getExternalGates(env, platform);
   const localFailed = commands.some((entry) => entry.status === 'failed') || packageScan.status === 'failed';
   return {
-    status: localFailed ? 'failed' : externalGates.length > 0 ? 'passed-with-blockers' : 'passed',
+    status: localFailed || externalGates.some((gate) => gate.status === 'failed') ? 'failed' : externalGates.length > 0 ? 'passed-with-blockers' : 'passed',
     platform,
     node,
     commands,
@@ -112,12 +128,15 @@ export const buildReleaseCheckReport = (commands, options = {}) => {
   };
 };
 
+export const releaseExitCode = (report) => report.status === 'failed' ? 1 :
+  report.externalGates.some((gate) => gate.name === 'agent-evaluation' && gate.status === 'blocked') ? 2 : 0;
+
 const main = () => {
   const runPackage = process.argv.includes('--package') || process.env.DESIGNHUB_RUN_PACKAGE === '1';
   const commands = getReleaseCommands(runPackage).map(([name, args]) => run(name, args));
   const report = buildReleaseCheckReport(commands);
   process.stdout.write(`\n${JSON.stringify(report, null, 2)}\n`);
-  process.exitCode = report.status === 'failed' ? 1 : 0;
+  process.exitCode = releaseExitCode(report);
 };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

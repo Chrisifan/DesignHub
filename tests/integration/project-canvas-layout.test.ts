@@ -37,8 +37,14 @@ it('keeps the canvas dock and both analysis panels on the frosted glass surface'
 });
 
 it('defines shared analysis presence anchors and reduced-motion behavior', () => {
-  expect(styles).toMatch(/\.project-canvas-composer\s*\{[\s\S]*?bottom:\s*var\(--project-canvas-dock-bottom\)[\s\S]*?width:\s*min\(620px,\s*calc\(100% - 48px\)\)[\s\S]*?grid-template-columns:\s*72px\s*minmax\(0,\s*1fr\)[\s\S]*?align-items:\s*center[\s\S]*?min-height:\s*96px/u);
-  expect(styles).toMatch(/\.project-canvas-composer\s*\{[\s\S]*?z-index:\s*3[\s\S]*?overflow:\s*visible/u);
+  const stack = styles.match(/\.project-canvas-composer-stack\s*\{([^}]*)\}/u)?.[1] ?? '';
+  expect(stack).toMatch(/bottom:\s*var\(--project-canvas-dock-bottom\)/u);
+  expect(stack).toMatch(/width:\s*min\(620px,\s*calc\(100% - 48px\)\)/u);
+  expect(stack).toMatch(/z-index:\s*3/u);
+  expect(stack).toMatch(/overflow:\s*visible/u);
+  expect(styles).toMatch(/\.project-canvas-composer\s*\{[^}]*grid-template-columns:\s*72px\s*minmax\(0,\s*1fr\)[^}]*align-items:\s*center[^}]*min-height:\s*96px[^}]*overflow:\s*visible/u);
+  const workspace = readFileSync('src/app/studio/project-workspace.css', 'utf8');
+  expect(workspace).toMatch(/\.project-chat-pane \.project-canvas-composer-stack\s*\{[^}]*position:\s*relative;[^}]*bottom:\s*auto;[^}]*width:\s*min\(100%,\s*708px\)/u);
   expect(styles).toMatch(/\.project-canvas-composer \.conversation-dock\s*\{[\s\S]*?grid-column:\s*2[\s\S]*?grid-row:\s*1[\s\S]*?align-self:\s*center[\s\S]*?padding:\s*12px 14px 9px 12px/u);
   expect(styles).toMatch(/\.project-canvas-analysis-presence\s*\{[\s\S]*?width:\s*96px[\s\S]*?height:\s*96px[\s\S]*?grid-column:\s*1[\s\S]*?grid-row:\s*1[\s\S]*?justify-self:\s*center[\s\S]*?align-self:\s*center/u);
   expect(styles).toMatch(/\.project-canvas-analysis-presence__visual\s*\{[\s\S]*?width:\s*96px[\s\S]*?height:\s*96px[\s\S]*?place-self:\s*center/u);

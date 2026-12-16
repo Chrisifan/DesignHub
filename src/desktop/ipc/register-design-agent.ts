@@ -2,7 +2,7 @@ import { diagnosticError, type AgentDiagnostic, type TraceContext } from '../../
 import type { BrowserWindow } from 'electron';
 import type { ProjectLibraryHandle } from '../../features/project-library/open-project-library';
 import type { AgentRunRuntime } from '../../features/agent/run-runtime';
-import { isAgentIdentifier, isAgentParams } from '../../features/agent/run-model';
+import { isAgentIdentifier, isAgentParams, isAgentCanvasContext, type AgentCanvasContext } from '../../features/agent/run-model';
 import { isDrawingImageCount } from '../../features/agent/drawing-count';
 import { isProjectGenerationRatio } from '../../features/projects/size';
 import type { AgentExportDirectory, AgentMemoryControl, AgentMessageInput, AgentRunControl, AgentSettings } from '../../platform/agent-contracts';
@@ -21,6 +21,7 @@ export const registerDesignAgentHandlers = (options: {
   projectExists: (library: ProjectLibraryHandle, id: string) => Promise<boolean>;
   resolveService: (library: ProjectLibraryHandle) => Promise<Service>;
   validateAssets?: (library: ProjectLibraryHandle, scope: ProjectMemoryScope, assetIds: string[]) => Promise<boolean>;
+  validateCanvas?: (library: ProjectLibraryHandle, scope: ProjectMemoryScope, canvas: AgentCanvasContext) => Promise<boolean>;
   loadSettings: () => Promise<AgentSettings>;
   saveSettings: (settings: AgentSettings) => Promise<boolean>;
   chooseExport: (library: ProjectLibraryHandle, projectId: string) => Promise<AgentExportDirectory | null>;
@@ -72,8 +73,9 @@ export const registerDesignAgentHandlers = (options: {
       const ctx = await context(event, input, true);
       if (raw.traceId !== undefined && !isAgentIdentifier(raw.traceId)) return reject('TRACE_ID_INVALID');
       if (!ctx) return reject(!trusted(event) ? 'UNTRUSTED_SENDER' : options.getLibrary()?.library.openMode !== 'writable' ? 'WORKSPACE_READ_ONLY' : 'PROJECT_SCOPE_INVALID');
-      if (typeof ctx.value.message !== 'string' || !ctx.value.message.trim() || ctx.value.message.length > 12000 || Object.keys(ctx.value).some((key) => !['libraryId', 'projectId', 'message', 'assetIds', 'runId', 'preferences', 'traceId'].includes(key)) || ctx.value.runId !== undefined && !isAgentIdentifier(ctx.value.runId)) return reject('MESSAGE_INVALID');
+      if (typeof ctx.value.message !== 'string' || !ctx.value.message.trim() || ctx.value.message.length > 12000 || Object.keys(ctx.value).some((key) => !['libraryId', 'projectId', 'message', 'assetIds', 'runId', 'preferences', 'traceId', 'canvas'].includes(key)) || ctx.value.runId !== undefined && !isAgentIdentifier(ctx.value.runId)) return reject('MESSAGE_INVALID');
       if (ctx.value.assetIds !== undefined && (!Array.isArray(ctx.value.assetIds) || ctx.value.assetIds.length > 8 || !ctx.value.assetIds.every(isAgentIdentifier) || new Set(ctx.value.assetIds).size !== ctx.value.assetIds.length)) return reject('MESSAGE_INVALID');
+      if (ctx.value.canvas !== undefined && !isAgentCanvasContext(ctx.value.canvas)) return reject('MESSAGE_INVALID');
       const preferences = ctx.value.preferences;
       if (preferences !== undefined && (!preferences || typeof preferences !== 'object' || Array.isArray(preferences) || Object.keys(preferences).some((key) => !['imageCount', 'generationRatio', 'automaticProjectName'].includes(key)) || 'imageCount' in preferences && !isDrawingImageCount(preferences.imageCount) || 'generationRatio' in preferences && !isProjectGenerationRatio(preferences.generationRatio) || 'automaticProjectName' in preferences && (typeof preferences.automaticProjectName !== 'string' || !preferences.automaticProjectName.trim() || preferences.automaticProjectName.length > 80 || /[\u0000-\u001f\u007f]/u.test(preferences.automaticProjectName)))) return reject('MESSAGE_INVALID');
       const value = structuredClone(ctx.value) as unknown as AgentMessageInput;
@@ -86,6 +88,7 @@ export const registerDesignAgentHandlers = (options: {
           try { if (!options.validateAssets || !await options.validateAssets(ctx.library, ctx.scope, value.assetIds)) return reject('ASSETS_INVALID'); }
           catch { return reject('ASSETS_INVALID'); }
         }
+        if (value.canvas && (!options.validateCanvas || !await options.validateCanvas(ctx.library, ctx.scope, value.canvas))) return reject('ASSETS_INVALID');
         const service = await options.resolveService(ctx.library);
         const verified = await context(event, value, true);
         if (!verified || verified.library !== ctx.library) return reject('WORKSPACE_CHANGED');
@@ -93,9 +96,10 @@ export const registerDesignAgentHandlers = (options: {
         if (value.runId && (!run || run.libraryId !== ctx.scope.libraryId || run.projectId !== ctx.scope.projectId || run.state === 'stopped')) return reject('RUN_NOT_RESUMABLE');
         await emit('ipc.message.dispatched', { ...(run ? { runId: run.id } : {}) });
         const dispatch = async () => {
+          if (run && value.canvas) return service.runtime.sendMessage(run.id, value.message, value.assetIds, value.preferences, value.traceId, value.canvas);
           if (run && value.traceId) return service.runtime.sendMessage(run.id, value.message, value.assetIds, value.preferences, value.traceId);
           if (run) return value.preferences ? service.runtime.sendMessage(run.id, value.message, value.assetIds, value.preferences) : service.runtime.sendMessage(run.id, value.message, value.assetIds);
-          return service.runtime.submit({ ...ctx.scope, goal: value.message, ...(value.traceId ? { messageId: value.traceId } : {}), ...(value.assetIds ? { contextAssetIds: value.assetIds } : {}), ...(value.preferences ? { preferences: value.preferences } : {}) });
+          return service.runtime.submit({ ...ctx.scope, goal: value.message, ...(value.canvas ? { canvas: value.canvas } : {}), ...(value.traceId ? { messageId: value.traceId } : {}), ...(value.assetIds ? { contextAssetIds: value.assetIds } : {}), ...(value.preferences ? { preferences: value.preferences } : {}) });
         };
         const result = options.withDiagnosticContext ? await options.withDiagnosticContext(trace, dispatch) : await dispatch();
         await emit('ipc.message.accepted', { runId: result.id, messageId: result.messages?.at(-1)?.id });
