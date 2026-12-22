@@ -77,8 +77,11 @@ try {
   $method = $methods | Where-Object { $_.GetParameters().Count -ge 2 -and $_.GetParameters()[0].ParameterType -eq [string] -and $_.GetParameters()[1].ParameterType -eq [string] } | Select-Object -First 1
   if ($null -eq $method) { throw 'UNSUPPORTED_SQUIRREL_RELEASE_METHOD' }
   $arguments = [object[]]::new($method.GetParameters().Count)
-  $arguments[0] = $releasePath
-  $arguments[1] = $work
+  # Paths returned by PowerShell cmdlets can retain PSObject wrappers in an
+  # object array. Reflection needs actual System.String values, as above when
+  # binding the constructor, rather than PowerShell's adapted path objects.
+  $arguments[0] = [string]$releasePath
+  $arguments[1] = [string]$work
   for ($index = 2; $index -lt $arguments.Length; $index++) {
     $parameter = $method.GetParameters()[$index]
     if (-not $parameter.IsOptional) { throw 'UNSUPPORTED_SQUIRREL_RELEASE_PARAMETER' }
