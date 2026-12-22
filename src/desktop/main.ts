@@ -41,7 +41,8 @@ import { registerTaskHandlers } from './ipc/register-task-handlers';
 import { loadTaskState } from './storage/task-store';
 import { inspectTaskHealth } from '../features/tasks/health';
 import { type AgentTaskService } from '../features/agent/task-service';
-import { generatedImageBytes } from './generated-image-bytes';
+import { generatedImageBytes, type GeneratedImageDownloadDiagnostic } from './generated-image-bytes';
+import { diagnosticError } from '../features/agent/diagnostics';
 import { appendImageResponseLog } from './image-generation-log';
 import { appendProviderRequestLog } from './provider-request-log';
 import { bindAgentTaskService } from './ipc/agent';
@@ -181,11 +182,23 @@ const logProviderRequest = (record: import('../features/providers/adapter').Prov
   record,
   { append: appendFile, makeDirectory: mkdir },
 );
-const loadGeneratedImageBytes = (image: import('../features/providers/adapter').GeneratedImage, signal?: AbortSignal) => generatedImageBytes(
-  image,
-  (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
-  signal,
-);
+const loadGeneratedImageBytes = async (image: import('../features/providers/adapter').GeneratedImage, signal?: AbortSignal) => {
+  const started = Date.now();
+  try {
+    return await generatedImageBytes(image, (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init), signal);
+  } catch (error) {
+    const failure = diagnosticError(error);
+    if (!signal?.aborted && failure.code.startsWith('GENERATED_IMAGE_')) {
+      const diagnostic = (error as Error & { diagnostic?: GeneratedImageDownloadDiagnostic }).diagnostic;
+      void logAgentDiagnostic({
+        ...currentTraceContext(), timestamp: new Date().toISOString(), event: 'image.download.failed',
+        durationMs: Date.now() - started, error: failure, downloadPhase: diagnostic?.phase,
+        receivedBytes: diagnostic?.receivedBytes, contentLength: diagnostic?.contentLength,
+      }).catch(() => undefined);
+    }
+    throw error;
+  }
+};
 
 let libraryClosing: Promise<void> = Promise.resolve();
 const closeActiveProjectLibrary = (): Promise<void> => {
@@ -515,8 +528,12 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
     },
     validateCanvas: async (workspace, scope, canvas) => {
       const project = await createProjectStore(workspace).getProjectMetadata(scope.projectId);
-      const ids = new Set(project?.designs?.map(design => design.id));
-      return Boolean(project && [...canvas.selectedDesignIds, ...Object.keys(canvas.positions ?? {})].every(id => ids.has(id)));
+      const designs = new Map(project?.designs?.map(design => [design.id, design]));
+      if (!project || ![...canvas.selectedDesignIds, ...Object.keys(canvas.positions ?? {})].every(id => designs.has(id))) return false;
+      if (!canvas.selection) return true;
+      const design = designs.get(canvas.selection.designId);
+      return Boolean(design && canvas.selection.regions.every(region =>
+        region.x + region.width <= design.width && region.y + region.height <= design.height));
     },
     onDiagnostic: logAgentDiagnostic, withDiagnosticContext: withTraceContext,
     resolveService: getDesignAgentService, loadSettings: agentSettings.load, saveSettings: agentSettings.save,

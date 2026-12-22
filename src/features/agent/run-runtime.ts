@@ -1,10 +1,11 @@
 import { evaluateDelivery, recordProgress } from './agent-plan';
 import { parseRequest } from './request-spec';
+import { agentCostPauseReason, reservedAgentCost } from './execution-budget';
 import { plannerRetryDelay, waitForProviderRetry } from './execution-policy';
 import { agentImageInput, agentMissingDeliverySlots, maxDeliveryItems, bindAgentDeliverySlot, producesAgentImage, resolvePlannedAgentDelivery, reviseAgentDelivery } from './run-delivery';
 import { agentEffectiveStep, agentRecoveredStepIds, agentUnresolvedSteps } from './run-recovery';
 import { diagnosticError, type AgentDiagnostic, type TraceContext } from './diagnostics';
-import { agentRequestSteps, agentRequestUsage, agentBudgetKeys, defaultAgentBudgetLimits, isAcceptanceReport, isAgentArtifact, isAgentIdentifier, isAgentParams, isAgentRun, isAgentRunPreferences, isAgentCanvasContext, type AgentCanvasContext, type AcceptanceReport, type AgentBudgetCost, type AgentBudgetLimits, type AgentDelivery, type AgentRun, type AgentRunProgress, type AgentRunSubmitInput, type AgentRunPreferences, type AgentRunTool, type AgentStep, type AgentStepInput, type ApprovalRequest, type AgentContextCompaction, type AgentContextSummary, type AgentContextUsage } from './run-model';
+import { agentRequestSteps, agentRequestUsage, agentBudgetKeys, defaultAgentBudgetLimits, isAcceptanceReport, isAgentArtifact, isAgentIdentifier, isAgentParams, isAgentRun, isAgentRunPreferences, isAgentCanvasContext, isAgentExecutionLimits, type AgentExecutionLimits, type AgentCanvasContext, type AcceptanceReport, type AgentBudgetCost, type AgentBudgetLimits, type AgentDelivery, type AgentRun, type AgentRunProgress, type AgentRunSubmitInput, type AgentRunPreferences, type AgentRunTool, type AgentStep, type AgentStepInput, type ApprovalRequest, type AgentContextCompaction, type AgentContextSummary, type AgentContextUsage } from './run-model';
 import { abortable } from '../tasks/cancellation';
 
 export type AgentPlannerResult =
@@ -15,7 +16,7 @@ export type AgentPlannerResult =
   | AgentStepInput[]
   | { steps: AgentStepInput[]; projectName?: string };
 export type AgentPlannerContextUpdate = { contextSummary?: AgentContextSummary; contextUsage?: AgentContextUsage; contextCompactions?: AgentContextCompaction[] };
-export type AgentRunRuntimeOptions = { initializeDelivery?: (run: AgentRun, firstTool?: string) => AgentDelivery | undefined; onDiagnostic?: (event: AgentDiagnostic) => void | Promise<void>; withDiagnosticContext?: <T>(context: TraceContext, operation: () => Promise<T>) => Promise<T>; readOnly?: boolean; initialRuns?: readonly AgentRun[]; persist: (run: AgentRun) => Promise<void>; onChanged?: (run: AgentRun) => void; onProjectName?: (run: AgentRun, name: string) => Promise<boolean>; tools: readonly AgentRunTool[]; planner?: (run: AgentRun, signal: AbortSignal, publishProgress: (progress: string | Omit<AgentRunProgress, 'messageId'>) => Promise<void>, updateContext: (patch: AgentPlannerContextUpdate) => Promise<boolean>, reserveReasoningCall: () => Promise<boolean>, plannerCallId: string) => Promise<AgentPlannerResult>; canRecoverPaidStep?: (step: AgentStep, run: AgentRun) => boolean; summarizeAcceptance?: (run: AgentRun) => AcceptanceReport; verifyExport?: (run: AgentRun, exportId: string, signal: AbortSignal) => Promise<boolean>; getStepStopReason?: (run: AgentRun, step: AgentStepInput) => string | undefined };
+export type AgentRunRuntimeOptions = { loadExecutionLimits?: () => Promise<AgentExecutionLimits | undefined>; initializeDelivery?: (run: AgentRun, firstTool?: string) => AgentDelivery | undefined; onDiagnostic?: (event: AgentDiagnostic) => void | Promise<void>; withDiagnosticContext?: <T>(context: TraceContext, operation: () => Promise<T>) => Promise<T>; readOnly?: boolean; initialRuns?: readonly AgentRun[]; persist: (run: AgentRun) => Promise<void>; onChanged?: (run: AgentRun) => void; onProjectName?: (run: AgentRun, name: string) => Promise<boolean>; tools: readonly AgentRunTool[]; planner?: (run: AgentRun, signal: AbortSignal, publishProgress: (progress: string | Omit<AgentRunProgress, 'messageId'>) => Promise<void>, updateContext: (patch: AgentPlannerContextUpdate) => Promise<boolean>, reserveReasoningCall: () => Promise<boolean>, plannerCallId: string) => Promise<AgentPlannerResult>; canRecoverPaidStep?: (step: AgentStep, run: AgentRun) => boolean; summarizeAcceptance?: (run: AgentRun) => AcceptanceReport; verifyExport?: (run: AgentRun, exportId: string, signal: AbortSignal) => Promise<boolean>; getStepStopReason?: (run: AgentRun, step: AgentStepInput) => string | undefined };
 export type AgentRunRuntime = { get: (id: string) => AgentRun | undefined; list: (projectId?: string) => AgentRun[]; submit: (input: AgentRunSubmitInput) => Promise<AgentRun>; sendMessage: (id: string, text: string, assetIds?: string[], preferences?: AgentRunPreferences, messageId?: string, canvas?: AgentCanvasContext) => Promise<AgentRun>; pause: (id: string) => Promise<AgentRun>; resume: (id: string) => Promise<AgentRun>; stop: (id: string) => Promise<AgentRun>; updateGoal: (id: string, goal: string) => Promise<AgentRun>; acceptStep: (id: string, stepId: string) => Promise<AgentRun>; provideInput: (id: string, stepId: string, paramsPatch: Record<string, unknown>) => Promise<AgentRun>; adjustBudget: (id: string, limits: Partial<AgentBudgetLimits>) => Promise<AgentRun>; approve: (id: string, approvalId: string, approved?: boolean) => Promise<AgentRun>; flush: () => Promise<void>; shutdown: () => Promise<void>; hasActiveWork: () => boolean };
 const clone = <T>(value: T): T => structuredClone(value);
 const sameAttachments = (left?: string[], right?: string[]) =>
@@ -25,6 +26,7 @@ const activeStates = new Set(['running', 'paused', 'waiting-input', 'waiting-app
 const fingerprint = (run: AgentRun, step: Pick<AgentStep, 'id' | 'tool' | 'params'>) => JSON.stringify({ revision: run.revision, id: step.id, tool: step.tool, params: step.params });
 const errorCode = (error: unknown) => diagnosticError(error).code;
 const loopGuardErrors = new Set(['AGENT_CORRECTION_LINEAGE_INVALID', 'AGENT_TOOL_PARAMS_INVALID', 'AGENT_DUPLICATE_READ']);
+const executionPauses = new Set(['AGENT_RUN_TIME_EXCEEDED', 'AGENT_COST_RATE_REQUIRED', 'AGENT_COST_LIMIT_EXCEEDED']);
 const plannerInterruptions = new Set(['PROVIDER_HTTP_ERROR', 'PROVIDER_STAGE_TIMEOUT', 'PROVIDER_RATE_LIMITED', 'AGENT_CONTEXT_COMPACTION_TIMEOUT']);
 const validateLimits = (limits: Partial<AgentBudgetLimits>) => {
   if (!limits || typeof limits !== 'object' || Array.isArray(limits) || Object.entries(limits).some(([key, count]) => !agentBudgetKeys.includes(key as keyof AgentBudgetLimits) || !Number.isSafeInteger(count) || Number(count) < 0 || Number(count) > 1_000_000)) throw new Error('AGENT_BUDGET_INVALID');
@@ -195,6 +197,11 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
   };
   const reserve = (run: AgentRun, step: Pick<AgentStep, 'id' | 'tool' | 'params'>, cost: AgentBudgetCost, correctionOf?: string): boolean => {
     validateLimits(cost);
+    const costPause = agentCostPauseReason(run, cost);
+    if (costPause) {
+      run.state = 'paused'; run.pauseReason = costPause; run.progress = undefined;
+      return false;
+    }
     const requestedLimits: Partial<AgentBudgetLimits> = {};
     if (correctionOf && !isAgentIdentifier(correctionOf)) throw new Error('AGENT_CORRECTION_TARGET_INVALID');
     if (correctionOf && (run.corrections?.[correctionOf] ?? 0) >= run.budget.limits.correctionsPerImage) requestedLimits.correctionsPerImage = (run.corrections?.[correctionOf] ?? 0) + 1;
@@ -205,7 +212,9 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
       requestedLimits.imageCalls = Math.max(requestedLimits.imageCalls, requestUsage.imageCalls + pendingImages);
     }
     if (Object.keys(requestedLimits).length) { requestApproval(run, 'budget', step, 'AGENT_BUDGET_EXCEEDED', requestedLimits); return false; }
+    const reserved = run.executionLimits?.maxCostMicros !== undefined ? reservedAgentCost(run, cost) : undefined;
     for (const [key, count] of Object.entries(cost) as Array<[keyof AgentBudgetCost, number]>) run.budget.used[key] += count;
+    if (reserved !== undefined && reserved <= run.executionLimits!.maxCostMicros!) run.budget.costReservation = { micros: reserved, usage: clone(run.budget.used) };
     if (correctionOf) {
       run.corrections ??= {};
       const previousMaximum = Math.max(0, ...Object.values(run.corrections));
@@ -226,13 +235,16 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
     for (const approval of run.approvals) if (approval.state === 'pending' || approval.state === 'approved') { approval.state = 'expired'; approval.resolvedAt = now(); }
     run.revision++;
     run.budget.requestStart = clone(run.budget.used);
+    delete run.budget.costReservation;
     run.corrections = {};
     run.consecutivePlanFailures = 0;
-    run.delivery = reviseAgentDelivery(run) ?? options.initializeDelivery?.(clone(run));
+    const revision = reviseAgentDelivery(run);
+    if (revision !== 'ambiguous') run.delivery = revision ?? options.initializeDelivery?.(clone(run));
     run.pendingGuidance = false;
     run.progress = undefined;
     run.planningComplete = !options.planner;
-    run.pauseReason = undefined;
+    run.pauseReason = revision === 'ambiguous' ? 'AGENT_REVISION_TARGET_AMBIGUOUS' : undefined;
+    if (revision === 'ambiguous') run.state = 'waiting-input';
     run.acceptance = { status: 'unverified', checks: [] };
   };
   const interruptCompactions = (run: AgentRun) => {
@@ -286,6 +298,25 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
 
   const execute = async (id: string, controller: AbortController): Promise<void> => {
     const run = required(id);
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const loadLimits = async () => {
+      if (deadline !== undefined) clearTimeout(deadline);
+      if (options.loadExecutionLimits) {
+        const limits = await abortable(controller.signal, options.loadExecutionLimits);
+        if (limits !== undefined && !isAgentExecutionLimits(limits)) throw new Error('AGENT_EXECUTION_LIMITS_INVALID');
+        run.executionLimits = limits ? clone(limits) : undefined;
+      }
+      const seconds = run.executionLimits?.maxDurationSeconds;
+      if (seconds === undefined || run.state !== 'running' || controller.signal.aborted) return;
+      const expire = () => {
+        if (run.state !== 'running' || controller.signal.aborted) return;
+        run.state = 'paused'; run.pauseReason = 'AGENT_RUN_TIME_EXCEEDED'; run.progress = undefined;
+        controller.abort(new Error('AGENT_RUN_TIME_EXCEEDED'));
+      };
+      const remaining = Date.parse(run.messages?.at(-1)?.createdAt ?? run.createdAt) + seconds * 1000 - Date.now();
+      if (remaining <= 0) expire();
+      else deadline = setTimeout(expire, remaining);
+    };
     const ensureDelivery = (firstTool?: string) => {
       if (!run.delivery) run.delivery = options.initializeDelivery?.(clone(run), firstTool);
       if (run.delivery?.mode === 'review') {
@@ -355,11 +386,17 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
     try {
       await initialization;
       let plannerTransportRetries = 0;
+      if (!run.pendingGuidance) await loadLimits();
+      if (controller.signal.aborted || run.state !== 'running') { await save(run); return; }
       while (run.state === 'running' && !controller.signal.aborted) {
         // Message persistence and plan invalidation share a queue. No old operation may
         // cross this boundary before every accepted message has been saved.
         await mutate(id, async () => {
-          if (run.pendingGuidance && run.state === 'running' && !controller.signal.aborted) { applyGuidance(run); plannerTransportRetries = 0; await save(run); }
+          if (run.pendingGuidance && run.state === 'running' && !controller.signal.aborted) {
+            applyGuidance(run); plannerTransportRetries = 0;
+            if (run.state === 'running') await loadLimits();
+            await save(run);
+          }
         });
         if (run.state !== 'running' || controller.signal.aborted) break;
         for (const step of run.steps) if (step.state === 'pending' && step.dependsOn.some((dependency) => {
@@ -431,7 +468,8 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
                 if (result.delivery) {
                   if (result.delivery.messageId !== run.messages?.at(-1)?.id || !producesAgentImage(result.step.tool)) throw new Error('AGENT_DELIVERY_INVALID');
                   const next = resolvePlannedAgentDelivery(run, result.delivery);
-                  const dispatched = agentRequestSteps(run).some((step) => producesAgentImage(step.tool) && step.attempt > 0);
+                  const dispatched = Boolean(run.delivery?.revisionTargetId || run.delivery?.slots.some(slot => slot.retainedArtifactId)) ||
+                    agentRequestSteps(run).some((step) => producesAgentImage(step.tool) && step.attempt > 0);
                   if (dispatched && JSON.stringify(canonical({ expectedImageCount: next.expectedImageCount, slots: next.slots })) !== JSON.stringify(canonical({ expectedImageCount: run.delivery?.expectedImageCount, slots: run.delivery?.slots }))) throw new Error('AGENT_DELIVERY_INVALID');
                   if (!dispatched) run.delivery = next;
                 }
@@ -442,7 +480,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
             } catch (error) {
               await emit(run, planningController.signal.aborted ? 'planner.cancelled' : 'planner.failed', { durationMs: Date.now() - planningStartedAt, error: diagnosticError(error) }, planningContext);
               if (planningController.signal.aborted && run.pendingGuidance && !controller.signal.aborted) continue;
-              if (required(id).state === 'waiting-approval' && !controller.signal.aborted) { await save(run); break; }
+              if (required(id).state !== 'running') { await save(run); break; }
               const retryDelay = plannerRetryDelay(error, plannerTransportRetries);
               if (retryDelay !== undefined && !controller.signal.aborted && !planningController.signal.aborted) {
                 plannerTransportRetries++;
@@ -555,12 +593,13 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
           requestApproval(run, 'tool', step, 'PROVIDER_RESULT_UNKNOWN'); await save(run); break;
         }
         const usageBeforeDispatch = clone(run.budget.used);
+        const reservationBeforeDispatch = run.budget.costReservation;
         const correctionsBeforeDispatch = clone(run.corrections);
         if (!reserve(run, step, { ...cost, toolExecutions: Math.max(1, cost.toolExecutions ?? 1) }, tool.managesCorrectionBudget ? undefined : step.correctionOf)) { await save(run); break; }
-        step.state = 'running'; step.attempt++; step.callId = `call-${crypto.randomUUID()}`; step.paid = tool.paid === true || (cost.imageCalls ?? 0) > 0; step.startedAt = now(); step.errorCode = undefined;
+        step.state = 'running'; step.imageResultStage = undefined; step.attempt++; step.callId = `call-${crypto.randomUUID()}`; step.paid = tool.paid === true || (cost.imageCalls ?? 0) > 0; step.startedAt = now(); step.errorCode = undefined;
         try { await save(run); }
-        catch (error) { run.budget.used = usageBeforeDispatch; run.corrections = correctionsBeforeDispatch; step.state = 'pending'; step.attempt--; step.callId = undefined; step.startedAt = undefined; throw error; }
-        if (controller.signal.aborted || run.state !== 'running' || run.pendingGuidance) { run.budget.used = usageBeforeDispatch; run.corrections = correctionsBeforeDispatch; step.state = 'pending'; step.attempt--; step.callId = undefined; step.startedAt = undefined; await save(run); if (run.pendingGuidance && !controller.signal.aborted && run.state === 'running') continue; break; }
+        catch (error) { run.budget.used = usageBeforeDispatch; run.budget.costReservation = reservationBeforeDispatch; run.corrections = correctionsBeforeDispatch; step.state = 'pending'; step.attempt--; step.callId = undefined; step.startedAt = undefined; throw error; }
+        if (controller.signal.aborted || run.state !== 'running' || run.pendingGuidance) { run.budget.used = usageBeforeDispatch; run.budget.costReservation = reservationBeforeDispatch; run.corrections = correctionsBeforeDispatch; step.state = 'pending'; step.attempt--; step.callId = undefined; step.startedAt = undefined; await save(run); if (run.pendingGuidance && !controller.signal.aborted && run.state === 'running') continue; break; }
         const toolContext = traceContext(run, step);
         await emit(run, 'tool.started', { tool: step.tool, attempt: step.attempt }, toolContext);
         try {
@@ -572,19 +611,22 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
             controller.signal.throwIfAborted();
             if (run.state !== 'running' || step.state !== 'running') throw new Error('AGENT_STEP_NOT_RUNNING');
             const used = clone(run.budget.used); const corrections = clone(run.corrections);
+            const previousReservation = run.budget.costReservation;
             if (!reserve(run, step, nestedCost, correctionOf)) {
               step.state = 'pending';
-              step.errorCode = 'AGENT_BUDGET_EXCEEDED';
+              step.errorCode = run.pauseReason ?? 'AGENT_BUDGET_EXCEEDED';
               await save(run);
-              throw Object.assign(new Error('AGENT_BUDGET_EXCEEDED'), { safeToRetry: true });
+              throw Object.assign(new Error(step.errorCode), { safeToRetry: true });
             }
-            try { await save(run); } catch (error) { run.budget.used = used; run.corrections = corrections; throw Object.assign(new Error('AGENT_RESERVATION_PERSIST_FAILED'), { cause: error, safeToRetry: true }); }
+            try { await save(run); } catch (error) { run.budget.used = used; run.budget.costReservation = previousReservation; run.corrections = corrections; throw Object.assign(new Error('AGENT_RESERVATION_PERSIST_FAILED'), { cause: error, safeToRetry: true }); }
           }, updateStep: async (patch) => {
             controller.signal.throwIfAborted();
             if (run.state !== 'running' || step.state !== 'running') throw new Error('AGENT_STEP_NOT_RUNNING');
             if (patch.taskIds && (!Array.isArray(patch.taskIds) || !patch.taskIds.every(isAgentIdentifier) || new Set(patch.taskIds).size !== patch.taskIds.length)) throw new Error('AGENT_TASK_IDS_INVALID');
             if (patch.taskIds && step.taskIds?.length && JSON.stringify(step.taskIds) !== JSON.stringify(patch.taskIds)) throw new Error('AGENT_TASK_LINK_IMMUTABLE');
             if (patch.summary !== undefined && (typeof patch.summary !== 'string' || patch.summary.length > 12_000)) throw new Error('AGENT_STEP_PATCH_INVALID');
+            if (patch.imageResultStage !== undefined && !['retrieving', 'saving'].includes(patch.imageResultStage)) throw new Error('AGENT_STEP_PATCH_INVALID');
+            if (patch.imageResultStage) step.imageResultStage = patch.imageResultStage;
             if (patch.taskIds) step.taskIds = [...patch.taskIds];
             if (patch.summary !== undefined) step.summary = patch.summary;
             await save(run);
@@ -603,7 +645,9 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
           step.state = result.waitingInput ? 'waiting-input' : 'completed'; step.finishedAt = now();
           await emit(run, result.waitingInput ? 'tool.waiting-input' : 'tool.completed', { tool: step.tool, attempt: step.attempt, durationMs: Date.now() - Date.parse(step.startedAt!), reason: result.waitingInput, taskIds: step.taskIds }, toolContext);
           if (result.waitingInput) run.pauseReason = result.waitingInput.slice(0, 1000);
-          if (result.actualCost !== undefined) run.budget.actualCost = result.actualCost === null || run.budget.actualCost === null ? null : run.budget.actualCost + result.actualCost;
+          if (step.paid && typeof result.actualCost === 'number' && Number.isFinite(result.actualCost) && result.actualCost >= 0) {
+            step.providerReportedCost = result.actualCost;
+          }
           if (result.estimatedCost !== undefined) run.budget.estimatedCost = result.estimatedCost === null || run.budget.estimatedCost === null ? null : run.budget.estimatedCost + result.estimatedCost;
         } catch (error) {
           await emit(run, controller.signal.aborted ? 'tool.cancelled' : 'tool.failed', { tool: step.tool, attempt: step.attempt, durationMs: Date.now() - Date.parse(step.startedAt!), error: diagnosticError(error) }, toolContext);
@@ -611,7 +655,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
           const safeToRetry = error && typeof error === 'object' && 'safeToRetry' in error && error.safeToRetry === true;
           const pauseRun = error && typeof error === 'object' && 'pauseRun' in error && error.pauseRun === true;
           const definitiveProviderRefusal = step.errorCode === 'PROVIDER_CONTENT_POLICY_VIOLATION';
-          step.state = required(id).state === 'waiting-approval' && safeToRetry ? 'pending' : definitiveProviderRefusal ? 'failed' : step.paid && !safeToRetry ? 'unknown' : controller.signal.aborted ? 'pending' : 'failed';
+          step.state = (required(id).state === 'waiting-approval' || executionPauses.has(step.errorCode)) && safeToRetry ? 'pending' : definitiveProviderRefusal ? 'failed' : step.paid && !safeToRetry ? 'unknown' : controller.signal.aborted ? 'pending' : 'failed';
           if (definitiveProviderRefusal) { run.state = 'paused'; run.pauseReason = step.errorCode; }
           else if (pauseRun) {
             run.state = 'paused'; run.pauseReason = step.errorCode;
@@ -630,7 +674,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
       for (const step of run.steps) if (step.state === 'running') { step.state = step.paid ? 'unknown' : 'pending'; step.errorCode = step.paid ? 'PROVIDER_RESULT_UNKNOWN' : errorCode(error); }
       if (!controller.signal.aborted) { run.state = 'paused'; run.pauseReason = errorCode(error); }
       await save(run).catch(() => undefined);
-    }
+    } finally { if (deadline !== undefined) clearTimeout(deadline); }
   };
   const schedule = (id: string) => {
     if (closed || executions.has(id) || required(id).state !== 'running') return;
@@ -639,7 +683,9 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
       if (controllers.get(id) === controller) controllers.delete(id);
       executions.delete(id);
       // A message can arrive while the previous execution is saving its final state.
-      if (required(id).pendingGuidance && required(id).state === 'running') schedule(id);
+      const run = required(id);
+      if (run.pendingGuidance && run.state === 'paused' && run.pauseReason === 'AGENT_RUN_TIME_EXCEEDED') run.state = 'running';
+      if (run.pendingGuidance && run.state === 'running') schedule(id);
     });
     executions.set(id, promise);
   };
@@ -689,7 +735,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
       // A bare continuation must retain the original message, delivery slots and child task IDs.
       if (!assetIds?.length && /^(?:继续|continue)$/iu.test(text.trim())) {
         const run = required(id);
-        if (run.state === 'paused' && (plannerInterruptions.has(run.pauseReason ?? '') || savedOutputToResume(run))) return runtime.resume(id);
+        if (run.state === 'paused' && (plannerInterruptions.has(run.pauseReason ?? '') || executionPauses.has(run.pauseReason ?? '') || savedOutputToResume(run))) return runtime.resume(id);
       }
       await mutateActive(id, async () => {
         const run = required(id);
@@ -739,13 +785,14 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
         if (!['paused', 'waiting-input', 'waiting-approval', 'partial', 'failed'].includes(run.state)) throw new Error('AGENT_RUN_NOT_RESUMABLE');
         const previous = clone(run);
         if (run.pendingGuidance) applyGuidance(run);
+        if (run.pauseReason === 'AGENT_REVISION_TARGET_AMBIGUOUS') { await saveControl(run, previous); return; }
         if (run.approvals.some((entry) => entry.state === 'pending')) return;
         for (const step of run.steps) if (step.state === 'unknown' && !declinedHistoricalRetry(run, step) && options.canRecoverPaidStep?.(clone(step), clone(run))) { step.state = 'pending'; step.errorCode = undefined; }
         if (!run.delivery) run.delivery = options.initializeDelivery?.(clone(run));
         const recovered = agentRecoveredStepIds(run);
         const savedOutput = savedOutputToResume(run);
         for (const step of run.steps) {
-          if (savedOutput ? step !== savedOutput : plannerInterruptions.has(run.pauseReason ?? '')) continue;
+          if (savedOutput ? step !== savedOutput : plannerInterruptions.has(run.pauseReason ?? '') || executionPauses.has(run.pauseReason ?? '')) continue;
           // Rejected proposals never passed validation and may have lost their dependency metadata.
           if (recovered.has(step.id) || step.state === 'failed' && step.attempt === 0) continue;
           if (['waiting-input', 'failed', 'blocked'].includes(step.state)) { step.state = 'pending'; step.errorCode = undefined; }

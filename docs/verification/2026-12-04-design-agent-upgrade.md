@@ -42,6 +42,18 @@ Use the [30-case fixture](../../tests/fixtures/design-agent-evaluation.json). Ru
 
 The current release gate also includes eight [extension cases](../../tests/fixtures/design-agent-evaluation-extensions.json), with two repeats each. Prepare an empty evidence directory with `node scripts/agent-evaluation-prepare.mjs NEW_DIRECTORY`. This writes fixture assets, fault descriptions and observation templates. For release, record the 76 observations with their evidence and only use controlled fixtures for the cases that call for fault injection. Report the release result with `node scripts/agent-evaluation-report.mjs --release NEW_DIRECTORY/observations.json`. Set `DESIGNHUB_AGENT_EVALUATION` to the observation file when running the release check.
 
+To collect the seven recovery cases twice, use a fresh directory and run the controlled fixture test. These 14 observations are recorded under the controlled configuration. The remaining 62 observations require live providers.
+
+```sh
+evaluation_dir=$(mktemp -d)
+DESIGNHUB_CONTROLLED_EVALUATION_DIR="$evaluation_dir" pnpm exec vitest run src/desktop/services/design-agent-service.test.ts -t 'records both repeats'
+node scripts/agent-evaluation-report.mjs --release "$evaluation_dir/observations.json"
+```
+
+The three-size launch-poster integration test separately verifies a download interruption, reload of the persisted task state, a transient OCR failure, three readable PNG files and a later portrait-only edit. The test uses local provider fixtures. It does not contribute to the live quality score.
+
+Conversation settings can apply a deadline from the current message and a cost cap based on configured per-operation price ceilings. Missing ceilings stop paid work before dispatch. The reserved amount and any individual provider-reported amount have separate meanings. A combined invoice amount remains unavailable when provider billing data is incomplete.
+
 Prepare synthetic fixture assets locally. The fixture prompts and source snippets below were written for this evaluation, with no bundled third-party assets. Use licensed fonts already available on the evaluation machine.
 
 - Create a square postage illustration, an orange foreground object, an ivory cup on a plain background, and a paper texture with a same-size PNG mask. Use a simple drawing tool or original geometric shapes. Keep baseline assets and masks in the test project; copy them into each repeat.

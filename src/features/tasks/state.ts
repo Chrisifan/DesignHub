@@ -70,7 +70,11 @@ export const canResumeGeneratedOutput = (errorCode?: string): boolean => ![
   'RESULT_ASPECT_RATIO_INVALID', 'RESULT_DIMENSIONS_INVALID', 'INVALID_PROVIDER_IMAGE',
   'WATERMARK_REMOVAL_INCOMPLETE', 'TRANSPARENCY_REQUIRED', 'IMAGE_RESULT_EMPTY',
 ].includes(errorCode ?? '');
-export type TaskDiagnostic = { host?: string; causeName?: string; causeCode?: string; expectedWidth?: number; expectedHeight?: number; actualWidth?: number; actualHeight?: number; providerWidth?: number; providerHeight?: number };
+export type TaskDiagnostic = {
+  host?: string; causeName?: string; causeCode?: string;
+  expectedWidth?: number; expectedHeight?: number; actualWidth?: number; actualHeight?: number; providerWidth?: number; providerHeight?: number;
+  phase?: 'headers' | 'body'; receivedBytes?: number; contentLength?: number;
+};
 
 export type DesignGenerationSlot = {
   id: DesignGenerationSlotId;

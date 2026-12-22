@@ -1,6 +1,7 @@
 import { agentRequestSteps, agentRequestUsage, type AgentRun, type AgentDeliveryReport, type AgentPlan, type AgentPlanItem, type AgentStep } from './run-model';
 import { agentDeliveryOutputs, agentImageInput } from './run-delivery';
 import { parseRequest } from './request-spec';
+import { reservedAgentCost } from './execution-budget';
 
 export const slotFor = (run: AgentRun, step?: AgentStep, assetId?: string) => {
   const assets = agentDeliveryOutputs(run);
@@ -19,7 +20,8 @@ export const buildPlan = (run: AgentRun): AgentPlan | undefined => {
     const output = outputs.get(slot.id);
     const asset = output?.assetId ?? (delivery.mode === 'export' ? slot.sourceAssetId : undefined);
     const last = [...steps].reverse().find(s=>s.deliverySlotId === slot.id);
-    const dependsOn = delivery.series && index ? [delivery.slots[0]!.id] : [];
+    const dependsOn = delivery.series && !delivery.revisionTargetId && index ? [delivery.slots[0]!.id] : [];
+    if (slot.deferred) return { id: slot.id, dependsOn, state: 'deferred', exportIds: [] };
     const producer = output?.sourceStepId ? run.steps.find(step => step.id === output.sourceStepId) : undefined;
     const outputIndex = producer?.tool === 'inspect-image' ? -1 : run.steps.findIndex(step => step.id === output?.sourceStepId);
     const review = [...steps].reverse().find(s=>s.tool === 'inspect-image' && s.state === 'completed' && s.params.purpose !== 'reference'
@@ -37,7 +39,7 @@ export const buildPlan = (run: AgentRun): AgentPlan | undefined => {
       used.add(saved.id);
       return [run.artifacts.find(a=>a.sourceStepId===saved.id && a.kind==='export')!.exportId!];
     });
-    const needsReview = !slot.retainedArtifactId && (slot.visual || slot.requiredText?.length) && !accepted;
+    const needsReview = !slot.retainedArtifactId && (slot.visual || slot.requiredText?.length || output?.acceptance?.status === 'failed') && !accepted;
     const state = last?.state === 'running' ? 'running'
       : !asset && delivery.mode !== 'export' ? last?.state === 'failed' || last?.state === 'unknown' || last?.state === 'blocked' ? 'blocked' : 'pending'
       : needsReview && !exportIds.length ? 'review'
@@ -54,7 +56,7 @@ export const evaluateDelivery = (run: AgentRun): AgentDeliveryReport => {
     missing:items.filter(i=>['blocked','pending','running'].includes(i.state)).map(i=>i.id),
     unchecked:items.filter(i=>i.state==='review').map(i=>i.id),
     unexported:items.filter(i=>i.state==='export').map(i=>i.id),
-    complete:!plan || plan.completed === run.delivery!.expectedImageCount,
+    complete:!plan || plan.completed + items.filter(item => item.state === 'deferred').length === run.delivery!.expectedImageCount,
   };
 };
 
@@ -63,8 +65,10 @@ export const recordProgress = (run: AgentRun) => {
   if (!message || run.pendingGuidance) return;
   run.plan = buildPlan(run);
   const { imageCalls, reasoningCalls, searches, extracts } = agentRequestUsage(run.budget);
+  const reservedCostMicros = run.executionLimits?.maxCostMicros !== undefined ? reservedAgentCost(run) : undefined;
   run.execution = { messageId:message.id, startedAt:message.createdAt, elapsedMs:Math.max(0,Date.now()-Date.parse(message.createdAt)),
     attempts:agentRequestSteps(run).reduce((n,s)=>n+s.attempt,0),
     interventions:run.approvals.filter(a=>a.createdAt>=message.createdAt).length,
-    imageCalls, reasoningCalls, searches, extracts, cost:run.budget.actualCost };
+    imageCalls, reasoningCalls, searches, extracts, cost:run.budget.actualCost,
+    ...(reservedCostMicros === undefined ? {} : { reservedCostMicros }) };
 };

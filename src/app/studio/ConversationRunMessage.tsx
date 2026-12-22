@@ -24,10 +24,13 @@ const states: Record<string, [string, string]> = { running: ['运行中', 'Runni
 const reasons: Record<string, [string, string]> = {
   AGENT_REPEATED_PLAN_FAILURE: ['连续三次无法形成有效操作，已暂停。请调整要求或检查模型的工具调用兼容性。', 'Three consecutive plans were invalid. Processing is paused; revise the request or check tool-call compatibility.'],
   AGENT_DUPLICATE_OPERATION: ['同一图片上的重复操作已停止，已有结果保留。请指出不同的修改目标。', 'A repeated operation on the same image was stopped. Existing results are retained; specify a different change.'],
-  AGENT_DELIVERY_INCOMPLETE: ['还有交付项未完成。可查看清单后补充要求。', 'Some deliverables are incomplete. Review the checklist and add guidance.'],
+  AGENT_DELIVERY_INCOMPLETE: ['本轮还有未完成的交付项。可以补充要求后继续。', 'Some deliverables are incomplete. Add guidance to continue.'],
   AGENT_EXPORT_RECEIPT_MISMATCH: ['无法验证导出文件，可能已移动、删除或修改。', 'An exported file could not be verified. It may have moved, changed, or been removed.'],
   AGENT_CANVAS_TARGET_AMBIGUOUS: ['请在画布上选中一张要处理的设计，再继续。', 'Select one design on the canvas to continue.'],
+  AGENT_REVISION_TARGET_AMBIGUOUS: ['请用尺寸或序号指明一张已生成的图片。其他交付项仍会保留。', 'Specify a generated image by size or number. Other deliverables are retained.'],
   AGENT_CANVAS_TARGET_MISMATCH: ['当前操作对应的图片与画布选择不一致。', 'The operation does not match the canvas selection.'],
+  AGENT_CANVAS_REGION_REQUIRED: ['请先在要编辑的图片上框选区域。', 'Mark the area on the image before editing.'],
+  AGENT_CANVAS_REGION_INVALID: ['选区超出原图范围，请重新框选。', 'The selection extends beyond the source image. Select the area again.'],
   AGENT_IMAGE_FORBIDDEN: ['本次要求禁止生成或修改图片。', 'This request disallows generating or editing images.'],
   AGENT_DELIVERY_CLARIFICATION: ['请将单批图片数量设为 1 至 8 张，或说明如何分批。', 'Choose 1 to 8 images for this batch, or specify separate batches.'],
   SEARCH_IMAGE_INVALID: ['来源没有返回可解码的图片，请换一个图片链接或提供参考图。', 'The source did not return a decodable image. Use another image URL or provide a reference.'],
@@ -123,7 +126,10 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
   const recovered = agentRecoveredStepIds(run);
   const missingSlots = agentMissingDeliverySlots(run);
   const hasImageOutput = run.artifacts.some((artifact) => artifact.kind === 'image' && run.steps.some((step) => step.id === artifact.sourceStepId && step.tool !== 'inspect-image'));
-  const hasInspectedImage = run.artifacts.some((artifact) => artifact.kind === 'image' && run.steps.some((step) => step.id === artifact.sourceStepId && step.tool === 'inspect-image'));
+  const inspections = run.steps.filter(step => step.tool === 'inspect-image' && step.params.purpose !== 'reference' &&
+    !step.acceptance?.checks.some(check => check.method === 'reference-observation'));
+  const finishedInspection = inspections.some(step => step.state === 'completed');
+  const failedInspection = inspections.some(step => step.state === 'failed');
   const hasEvidence = run.artifacts.some((artifact) => artifact.kind === 'evidence');
   const steps = run.steps.filter((step) => step.tool !== 'discuss' && step.state !== 'pending');
   const runningStep = steps.find((step) => step.state === 'running');
@@ -142,13 +148,25 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
   const hasCompletedAction = steps.some((step) => step.state === 'completed');
   const activeCompaction = [...(run.contextCompactions ?? [])].reverse().find((entry) => entry.status === 'running');
   const waitingApproval = !historical && run.state === 'waiting-approval' && pending.length > 0;
-  const processLabel = waitingApproval ? t(locale, '等待确认后继续', 'Waiting for approval to continue') : !processLive ? t(locale, '处理过程', 'Process') : activeCompaction ? t(locale, '正在整理历史上下文', 'Compacting conversation history') : replyingStep ? t(locale, '正在整理回复', 'Preparing a response') : thinking && currentProgress?.kind === 'reply' ? t(locale, '正在整理回复', 'Preparing a response') : thinking ? hasCompletedAction ? t(locale, '正在规划下一个步骤', 'Planning the next step') : t(locale, '正在规划处理步骤', 'Planning the steps') : runningStep?.tool === 'inspect-image' && runningStep.params.purpose === 'reference' ? t(locale, '正在理解参考图', 'Understanding reference images') : runningStep?.tool === 'inspect-image' ? t(locale, '正在检查生成结果', 'Checking generated result') : ['generate-image', 'edit-image', 'inpaint', 'replace-background'].includes(runningStep?.tool ?? '') ? t(locale, '正在作图', 'Drawing') : t(locale, '正在处理', 'Processing');
+  const resultStage = runningStep?.imageResultStage === 'retrieving' ? t(locale, '正在取回结果图片', 'Retrieving result image')
+    : runningStep?.imageResultStage === 'saving' ? t(locale, '正在保存到画布', 'Saving to canvas') : undefined;
+  const processLabel = waitingApproval ? t(locale, '等待确认后继续', 'Waiting for approval to continue') : !processLive ? t(locale, '处理过程', 'Process') : activeCompaction ? t(locale, '正在整理历史上下文', 'Compacting conversation history') : replyingStep ? t(locale, '正在整理回复', 'Preparing a response') : thinking && currentProgress?.kind === 'reply' ? t(locale, '正在整理回复', 'Preparing a response') : thinking ? hasCompletedAction ? t(locale, '正在规划下一个步骤', 'Planning the next step') : t(locale, '正在规划处理步骤', 'Planning the steps') : runningStep?.tool === 'inspect-image' && runningStep.params.purpose === 'reference' ? t(locale, '正在理解参考图', 'Understanding reference images') : runningStep?.tool === 'inspect-image' ? t(locale, '正在检查生成结果', 'Checking generated result') : resultStage ?? (['generate-image', 'edit-image', 'inpaint', 'replace-background'].includes(runningStep?.tool ?? '') ? t(locale, '正在作图', 'Drawing') : t(locale, '正在处理', 'Processing'));
   const needsInput = !historical && run.state === 'waiting-input';
   const plan = run.plan?.messageId === run.messages?.at(-1)?.id ? run.plan : undefined;
+  const hasDeliveryProgress = plan && (plan.items.length > 1 || run.delivery?.slots.some(slot => slot.formats)) &&
+    (plan.items.some(item => item.state !== 'pending') || needsInput || run.state === 'partial');
+  const qualitySummary = (finishedInspection || failedInspection) && (run.state === 'completed' ||
+    run.state === 'partial' && run.pauseReason === 'AGENT_DELIVERY_INCOMPLETE')
+    ? !finishedInspection ? t(locale, '质量检查未能完成', 'Quality checks could not finish')
+      : run.acceptance.status === 'passed' ? t(locale, '质量检查通过', 'Quality checks passed')
+      : run.acceptance.status === 'unverified' ? t(locale, '已检查，部分要求仍无法确认', 'Reviewed; some requirements could not be verified')
+        : t(locale, '质量检查发现待修正项', 'Quality checks found issues')
+    : undefined;
   const planStatus = {
     pending: t(locale, '待处理', 'Pending'), running: t(locale, '处理中', 'Running'),
     blocked: t(locale, '受阻', 'Blocked'), review: t(locale, '待检查', 'Needs review'),
     export: t(locale, '待导出', 'Needs export'), completed: t(locale, '已完成', 'Complete'),
+    deferred: t(locale, '留待继续', 'Deferred'),
   };
   return <article className="conversation-run__run" aria-label={run.goal}>
     {(thinking || processSteps.length > 0 || Boolean(run.contextCompactions?.length) || !historical && run.state === 'running' || waitingApproval) && <details className={`agent-turn-process conversation-run__process${waitingApproval ? ' conversation-run__process--approval' : ''}`} open={processOpen ?? (live || needsInput || waitingApproval)}>
@@ -168,32 +186,40 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
         return <li key={step.id} data-step-state={step.state}>
           <div className="conversation-run__step-line"><Icon name={step.state === 'completed' ? 'check' : ['failed', 'unknown', 'blocked'].includes(step.state) ? 'circle-alert' : 'clock'} size={12} />
           <span className={step.state === 'running' ? 'agent-progress-text' : undefined}>{agentRunStepLabel(locale, step)}</span><small>{recovered.has(step.id) ? t(locale, '已恢复', 'Recovered') : textFor(locale, step.state)}</small></div>
+          {step.providerReportedCost !== undefined && <small>{t(locale, `供应商费用报值 ${step.providerReportedCost}`, `Provider-reported cost ${step.providerReportedCost}`)}</small>}
           {step.errorCode && (step.state !== 'failed' || /^(?:SEARCH_|PROVIDER_SEARCH_)/u.test(step.errorCode)) && <small>{textFor(locale, step.errorCode)}</small>}
           {needsMask && <MaskInput key={run.revision} run={run} step={step} locale={locale} disabled={disabled || otherActive} control={control} />}
         </li>;
       })}
       {showPlannerProgress && thinkingText && <li className="conversation-run__thinking"><span className="agent-progress-text">{thinkingText}</span></li>}
+      {run.execution?.reservedCostMicros !== undefined && run.executionLimits?.maxCostMicros !== undefined && <li><small>{
+        t(locale, '费用预留', 'Reserved cost')} {new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', maximumFractionDigits: 6 }).format(run.execution.reservedCostMicros / 1_000_000)} / {
+        new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', maximumFractionDigits: 6 }).format(run.executionLimits.maxCostMicros / 1_000_000)}
+      </small></li>}
     </ol></details>}
-    {plan && plan.items.length > 0 && <details className="conversation-run__process">
-      <summary><span>{t(locale, '交付清单', 'Deliverables')} {plan.completed}/{plan.items.length}</span><Icon name="chevron-down" size={13} /></summary>
-      <ol className="conversation-run__steps">{plan.items.map((item, index) => {
+    {hasDeliveryProgress && <details className="conversation-run__delivery">
+      <summary><span>{t(locale, '交付进度', 'Deliverables')}</span><small>{plan.completed}/{plan.items.length}</small><Icon name="chevron-down" size={13} /></summary>
+      <ol>{plan.items.map((item, index) => {
         const slot = run.delivery?.slots.find(entry => entry.id === item.id);
         const label = slot?.size ? `${slot.size.width} × ${slot.size.height}` : slot?.ratio;
         return <li key={item.id}>
-          <div className="conversation-run__step-line"><span>{label ?? t(locale, `图片 ${index + 1}`, `Image ${index + 1}`)}</span><small>{planStatus[item.state]}</small></div>
+          <Icon name={item.state === 'completed' ? 'check' : item.state === 'blocked' ? 'circle-alert' : 'clock'} size={13} />
+          <span>{label ?? t(locale, `图片 ${index + 1}`, `Image ${index + 1}`)}</span><small>{item.state === 'completed' && item.exportIds.length ? t(locale, '已导出', 'Exported') : planStatus[item.state]}</small>
           {item.errorCode && <small>{textFor(locale, item.errorCode)}</small>}
         </li>;
       })}</ol>
-      {run.execution && <p className="conversation-run__muted">{t(locale, `图像调用 ${run.execution.imageCalls} 次 · 推理 ${run.execution.reasoningCalls} 次`, `${run.execution.imageCalls} image calls · ${run.execution.reasoningCalls} reasoning calls`)}</p>}
     </details>}
     {!historical && run.pendingGuidance && <p className="conversation-run__muted" role="status">{t(locale, '已收到补充要求，当前操作完成后采用新方向。', 'Guidance received. It will apply after the current operation.')}</p>}
     {(needsInput || run.state === 'partial') && run.pauseReason && !pending.some((approval) => approval.reason === run.pauseReason) && <p>{textFor(locale, run.pauseReason)}</p>}
     {needsInput && missingSlots.length > 0 && <p>{t(locale, `尚缺 ${missingSlots.length} 张图片，已有结果保留。`, `${missingSlots.length} requested images are still missing. Existing results are retained.`)}</p>}
-    {run.state === 'completed' && !hasImageOutput && hasInspectedImage && <p className="conversation-run__muted">{run.acceptance.status === 'passed' ? t(locale, '检查已完成，质量检查通过。', 'Inspection complete; quality checks passed.') : run.acceptance.status === 'unverified' ? t(locale, '检查已完成，质量结论尚未验证。', 'Inspection complete; the quality conclusion remains unverified.') : t(locale, '检查已完成，发现待修正项。', 'Inspection complete; some issues need correction.')}</p>}
-    {run.state === 'completed' && hasImageOutput && <p className="conversation-run__muted">{run.acceptance.status === 'passed' ? t(locale, '图片已交付，质量检查通过。', 'Images delivered; quality checks passed.') : run.acceptance.status === 'unverified' ? t(locale, '图片已交付，质量未验证。', 'Images delivered; quality is unverified.') : t(locale, '图片已交付，部分质量要求尚未通过。', 'Images delivered; some quality requirements have not passed.')}</p>}
+    {run.state === 'completed' && plan?.items.some(item => item.state === 'deferred') &&
+      <p className="conversation-run__muted">{t(locale, '其余待生成项已保留。发送“继续”可接着处理。', 'Remaining images are deferred. Send “continue” to finish them.')}</p>}
+    {qualitySummary && <p className="conversation-run__quality" data-passed={run.acceptance.status === 'passed'}>
+      <Icon name={run.acceptance.status === 'passed' ? 'check' : 'circle-alert'} size={13} />{qualitySummary}
+    </p>}
     {replyText && <AnalysisMessageBody key="reply" text={replyText} />}
     {!historical && replies.length === 0 && ['partial', 'failed', 'paused', 'stopped'].includes(run.state) && <p>{agentRunInterruptionCopy(locale, run)}</p>}
-    {replies.length === 0 && (run.state === 'completed' || historical && steps.length > 0 && steps.every((step) => step.state === 'completed')) && <p>{agentRunCompletionCopy(locale, run)}</p>}
+    {replies.length === 0 && (!qualitySummary || hasImageOutput || artifacts.length > 0) && (run.state === 'completed' || historical && steps.length > 0 && steps.every((step) => step.state === 'completed')) && <p>{agentRunCompletionCopy(locale, run)}</p>}
     {artifacts.length > 0 && <ul className="conversation-run__artifacts">{artifacts.map((artifact) => <li key={artifact.id}><ExportFileLink libraryId={run.libraryId} projectId={run.projectId} path={artifact.title} locale={locale} /></li>)}</ul>}
     {hasEvidence && <EvidenceList run={run} locale={locale} />}
   </article>;

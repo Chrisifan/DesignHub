@@ -1,7 +1,7 @@
 import { imageTools } from '../image-tools/target';
 import { agentRequestSteps, type AgentArtifact, type AgentDelivery, type AgentRun, type AgentStep } from './run-model';
 import { agentStepImages } from './run-recovery';
-import { parseRequest } from './request-spec';
+import { parseRequest, requestsImageEdit } from './request-spec';
 
 export const producesAgentImage = (tool: string): boolean => tool === 'generate-image' || tool === 'edit-image' || (imageTools as readonly string[]).includes(tool);
 
@@ -14,7 +14,7 @@ export const resolveAgentDelivery = (run: AgentRun, firstTool?: string): AgentDe
   const text = message.text;
   const spec = parseRequest(run);
   if (spec.forbidsImages && !spec.exporting) return undefined;
-  const reviewAndFix = spec.intent === 'review' && /修正|修复|调整|修改|correct|fix|repair/iu.test(text);
+  const reviewAndFix = spec.intent === 'review' && requestsImageEdit(text);
   if (spec.intent === 'review' && !spec.exporting && !reviewAndFix) return undefined;
   const requested = spec.exporting || reviewAndFix || ['create','edit'].includes(spec.intent)
     && (spec.count !== undefined || /海报|图片|图像|照片|插画|背景|号机|封面|\b(?:image|poster|picture|photo|background|illustration)s?\b/iu.test(text) || Boolean(message.assetIds?.length));
@@ -75,17 +75,35 @@ export const agentMissingDeliverySlots = (run: AgentRun): string[] => {
   if (!run.delivery || run.delivery.messageId !== run.messages?.at(-1)?.id) return [];
   if (run.delivery.mode === 'export') return [];
   const outputs = agentDeliveryOutputs(run);
-  return run.delivery.slots.filter((slot) => !outputs.has(slot.id)).map((slot) => slot.id);
+  return run.delivery.slots.filter((slot) => !slot.deferred && !outputs.has(slot.id)).map((slot) => slot.id);
 };
 
-export const reviseAgentDelivery = (run: AgentRun): AgentDelivery | undefined => {
+export const reviseAgentDelivery = (run: AgentRun): AgentDelivery | 'ambiguous' | undefined => {
   const previous = run.delivery;
   const message = run.messages?.at(-1);
-  if (!previous || !message || previous.messageId === message.id) return undefined;
-  const spec = parseRequest(run);
-  if (spec.intent !== 'edit' || !/(?:只|仅|单独|\bonly\b|\bjust\b)/iu.test(message.text)) return undefined;
-  const orientation = /竖版|竖图|\bportrait\b/iu.test(message.text) ? 'portrait'
-    : /横版|横图|\blandscape\b/iu.test(message.text) ? 'landscape' : undefined;
+  if (!previous || previous.slots.length < 2 || !message || previous.messageId === message.id) return undefined;
+  const priorMessage = run.messages?.at(-2);
+  const selectorOnly = /^(?:[1-9]\d?\s*[:：比]\s*[1-9]\d?|第[0-9一二两三四五六七八九十]+[张幅版])[。.!！]?$/u.test(message.text.trim());
+  const text = selectorOnly && priorMessage && priorMessage.id !== previous.messageId
+    ? priorMessage.text + ' ' + message.text : message.text;
+  const spec = parseRequest({ ...run, messages: [{ ...message, text }] });
+  if ((/^(?:继续|continue)[。.!！]?$/iu.test(text.trim()) ||
+    /^(?:继续(?:完成|生成|制作)?剩余|(?:continue|finish) (?:with )?the remaining)/iu.test(text.trim())) &&
+    previous.slots.some(slot => slot.deferred)) {
+    const outputs = previousDeliveryOutputs(run, previous);
+    return {
+      ...previous, messageId: message.id, mode: 'create', revisionTargetId: undefined, completionAttempts: undefined,
+      slots: previous.slots.map(slot => ({
+        ...slot, deferred: undefined,
+        retainedArtifactId: outputs.get(slot.id)?.id, sourceAssetId: undefined,
+        formats: !outputs.has(slot.id) && spec.exporting ? spec.formats : undefined,
+      })),
+    };
+  }
+  if (!['edit', 'review'].includes(spec.intent) || !/(?:只|仅|单独|\bonly\b|\bjust\b)/iu.test(text)) return undefined;
+  const orientation = /竖版|竖图|\bportrait\b/iu.test(text) ? 'portrait'
+    : /横版|横图|\blandscape\b/iu.test(text) ? 'landscape' : undefined;
+  if (!spec.target && !spec.ratios.length && !orientation) return undefined;
   const candidates = previous.slots.filter((slot, index) => {
     if (spec.target !== undefined) return index === spec.target - 1;
     if (spec.ratios.length) return slot.ratio === spec.ratios[0];
@@ -95,25 +113,32 @@ export const reviseAgentDelivery = (run: AgentRun): AgentDelivery | undefined =>
     if (!width || !height) return false;
     return orientation === 'portrait' ? width < height : orientation === 'landscape' && width > height;
   });
-  if (candidates.length !== 1) return undefined;
-  const messages = run.messages!.slice(0, run.messages!.findIndex(entry => entry.id === previous.messageId) + 1);
-  if (!messages.length) return undefined;
-  const outputs = agentDeliveryOutputs({ ...run, messages });
+  if (candidates.length !== 1) return 'ambiguous';
+  const outputs = previousDeliveryOutputs(run, previous);
   const target = candidates[0]!;
   const source = outputs.get(target.id);
-  if (!source?.assetId || outputs.size !== previous.slots.length) return undefined;
+  if (!source?.assetId) return 'ambiguous';
   return {
-    ...previous, mode: 'edit', messageId: message.id, completionAttempts: undefined,
+    ...previous, mode: 'edit', revisionTargetId: target.id, messageId: message.id, completionAttempts: undefined,
     slots: previous.slots.map(slot => {
-      if (slot.id !== target.id) return { ...slot, retainedArtifactId: outputs.get(slot.id)!.id, formats: undefined };
+      if (slot.id !== target.id) {
+        const sibling = outputs.get(slot.id);
+        return { ...slot, retainedArtifactId: sibling?.id, deferred: !sibling, formats: undefined };
+      }
       return {
-        ...slot, retainedArtifactId: undefined, sourceAssetId: source.assetId,
-        brief: [message.text, 'Original requirements: ' + slot.brief].join('\n').slice(0, 2000),
+        ...slot, deferred: undefined, retainedArtifactId: undefined, sourceAssetId: source.assetId,
+        brief: [text, 'Original requirements: ' + slot.brief].join('\n').slice(0, 2000),
         requiredText: spec.requiredText.length ? spec.requiredText : slot.requiredText,
         formats: spec.exporting ? spec.formats : undefined,
       };
     }),
   };
+};
+
+const previousDeliveryOutputs = (run: AgentRun, delivery: AgentDelivery) => {
+  const messages = run.messages!;
+  const index = messages.findIndex(entry => entry.id === delivery.messageId);
+  return index < 0 ? new Map<string, AgentArtifact>() : agentDeliveryOutputs({ ...run, messages: messages.slice(0, index + 1) });
 };
 
 /** Corrections and subsequent edits replace their input's slot; inspections never add outputs. */
@@ -128,13 +153,17 @@ export const bindAgentDeliverySlot = (run: AgentRun, step: AgentStep): void => {
   const inherited = ownProducer?.deliverySlotId ?? (input ? [...outputs].find(([, artifact]) => artifact.assetId === input)?.[0]
     ?? delivery.slots.find((slot) => slot.sourceAssetId === input)?.id : undefined);
   if (step.deliverySlotId && !delivery.slots.some((slot) => slot.id === step.deliverySlotId)) throw new Error('AGENT_DELIVERY_SLOT_INVALID');
-  const missing = delivery.slots.find((slot) => !outputs.has(slot.id))?.id;
+  const missing = delivery.slots.find((slot) => !slot.deferred && !outputs.has(slot.id))?.id;
   const branching = inherited && producer && outputs.has(inherited) && outputs.get(inherited)?.sourceStepId !== agentStepImages(run, producer.id)[0]?.sourceStepId && !step.correctionOf;
   const slotId = step.deliverySlotId ?? (branching && missing ? missing : inherited) ?? missing;
-  if (delivery.slots.find(slot => slot.id === slotId)?.retainedArtifactId) throw new Error('AGENT_DELIVERY_SLOT_INVALID');
+  const selectedSlot = delivery.slots.find(slot => slot.id === slotId);
+  if (selectedSlot?.retainedArtifactId || selectedSlot?.deferred ||
+    delivery.revisionTargetId && (slotId !== delivery.revisionTargetId || step.tool === 'generate-image')) {
+    throw new Error('AGENT_DELIVERY_SLOT_INVALID');
+  }
   if (!slotId || outputs.has(slotId) && step.tool === 'generate-image') throw new Error('AGENT_DELIVERY_SLOT_OCCUPIED');
   const primary = delivery.slots[0];
-  if (delivery.series && primary && slotId !== primary.id && !outputs.has(primary.id) &&
+  if (delivery.series && !delivery.revisionTargetId && primary && slotId !== primary.id && !outputs.has(primary.id) &&
     !agentRequestSteps(run).some(entry => entry.deliverySlotId === primary.id && entry.state === 'failed')) {
     throw new Error('AGENT_DELIVERY_DEPENDENCY_PENDING');
   }

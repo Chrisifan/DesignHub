@@ -717,7 +717,14 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
       setConversationSubmitting(true);
       try {
         const positions = Object.fromEntries(Object.entries(layout?.nodes ?? {}).filter(([id]) => designs.some(design => design.id === id)).slice(0, 128));
-        const canvas = { selectedDesignIds: selectedDesigns.slice(0, 64).map(design => design.id), positions };
+        const selected = selectedDesigns.length === 1 ? selectedDesigns[0] : undefined;
+        const selection = activeTool && selected && toolRegions.length > 0
+          ? { designId: selected.id, regions: toolRegions.slice(0, 64).map(region => ({
+            x: Math.floor(region.x), y: Math.floor(region.y),
+            width: Math.ceil(region.x + region.width) - Math.floor(region.x),
+            height: Math.ceil(region.y + region.height) - Math.floor(region.y),
+          })) } : undefined;
+        const canvas = { selectedDesignIds: selectedDesigns.slice(0, 64).map(design => design.id), positions, ...(selection ? { selection } : {}) };
         const sent = await designConversation.send(text, submittedAttachments, submittedReferences, { imageCount: defaultImageCount, generationRatio: project.generationRatio ?? 'original' }, canvas);
         if (projectScopeRef.current !== submittedScope) return false;
         if (sent) { setMessage((current) => current === draft ? answerOverride ? draft : '' : current); setAttachments((current) => current === submittedAttachments ? [] : current); setReferencedAssetIds((current) => current === submittedReferences ? [] : current); void refresh(); }

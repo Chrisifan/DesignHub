@@ -9,6 +9,12 @@ const number = (word: string) => {
   return digits.indexOf(left!);
 };
 const unquote = (text: string) => text.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu, '');
+const replacementPattern = /替换|更换|换成|\b(?:replace|swap)\b/iu;
+export const requestsImageEdit = (request: string) => {
+  const text = unquote(request);
+  return replacementPattern.test(text) ||
+    /修改|编辑|调整|修正|修复|纠正|换.*背景|移除.*背景|重做|改成|改为|(?:只|仅|单独)改|回到|恢复到|\b(?:edit|fix|correct|repair|resize|remove|upscale|change)\b/iu.test(text);
+};
 const countOutputs = (text: string) => {
   const quantities = [...text.matchAll(/([0-9]{1,3}|[一二两三四五六七八九十]+)\s*(?:张|幅|份(?:独立)?文件)/gu)].filter(match => {
     const prefix = text.slice(0,match.index);
@@ -37,7 +43,7 @@ export const parseRequest = (run: Pick<AgentRun,'messages'|'goal'>): AgentReques
   const ordinal = /第([0-9]{1,3}|[一二两三四五六七八九十]+)\s*(?:张|幅|版)/u.exec(text);
   const forbidsImages = /(?:不要|无需|不用|(?<!分)别|禁止)(?:再)?(?:生成|生图|画|制作|修改|编辑)|只(?:需|要)?(?:分析|讨论|检查|给我.*意见)|\b(?:do not|don't|never)\s+(?:generate|draw|create|edit|modify|change|alter)|\b(?:analysis|review|discussion) only\b|\bjust discuss\b/iu.test(text);
   const create = /生成|生图|绘制|画(?:一|张|[二三四五六七八九十0-9])|制作|重绘|设计|做(?:一|张|[二三四五六七八九十0-9])|\b(?:generate|draw|create|make|design)\b/iu.test(text);
-  const edit = /修改|编辑|调整|修正|修复|纠正|更换|换成|换.*背景|移除.*背景|重做|改成|改为|回到|恢复到|\b(?:edit|fix|correct|repair|resize|replace|remove|upscale|change)\b/iu.test(text);
+  const edit = requestsImageEdit(text);
   const review = /检查|核对|验收|\b(?:check|review|inspect)\b/iu.test(text);
   const exporting = agentExportRequested(run);
   const formats = exporting ? [...new Set((text.match(/png|jpe?g|webp|pdf|psd/giu) ?? []).map(s=>s.toLowerCase().replace(/^jpg$/u,'jpeg')))] : [];
@@ -46,6 +52,8 @@ export const parseRequest = (run: Pick<AgentRun,'messages'|'goal'>): AgentReques
   const target = ordinal ? number(ordinal[1]!) : undefined;
   const count = countOutputs(text) ?? (separate ? multiple : target ? 1 : undefined);
   const intent = forbidsImages ? 'discuss' : review && edit ? 'review' : edit ? 'edit' : create ? 'create' : exporting ? 'export' : review ? 'review' : 'discuss';
+  const referenceReplacement = replacementPattern.test(text) && (run.messages?.at(-1)?.assetIds?.length ?? 0) > 1;
   return { intent, forbidsImages, target, count, ratios: separate ? ratios : ratios.slice(-1), sizes: separate ? sizes : sizes.slice(-1),
-    series, exporting, formats, requiredText, constraints, visual: exporting || series || /保留(?:产品|主体|人物)|主体不变|局部|preserve (?:the )?(?:subject|product)/iu.test(text) };
+    series, exporting, formats, requiredText, constraints, visual: exporting || series || referenceReplacement || review && (create || edit) ||
+      /保留(?:产品|主体|人物)|主体不变|局部|preserve (?:the )?(?:subject|product)/iu.test(text) };
 };

@@ -54,9 +54,11 @@ const isProviderFailure = (value: unknown): value is TaskProviderFailure => isRe
   && (value.providerCode === undefined || isSafeProviderCode(value.providerCode))
   && (value.retryAfterSeconds === undefined || (Number.isInteger(value.retryAfterSeconds) && Number(value.retryAfterSeconds) >= 0 && Number(value.retryAfterSeconds) <= 86_400));
 const isTaskDiagnostic = (value: unknown): boolean => isRecord(value)
-  && Object.keys(value).every((key) => ['host', 'causeName', 'causeCode', 'expectedWidth', 'expectedHeight', 'actualWidth', 'actualHeight', 'providerWidth', 'providerHeight'].includes(key))
+  && Object.keys(value).every((key) => ['host', 'causeName', 'causeCode', 'expectedWidth', 'expectedHeight', 'actualWidth', 'actualHeight', 'providerWidth', 'providerHeight', 'phase', 'receivedBytes', 'contentLength'].includes(key))
   && ['expectedWidth', 'expectedHeight', 'actualWidth', 'actualHeight', 'providerWidth', 'providerHeight'].every((key) => value[key] === undefined || Number.isSafeInteger(value[key]) && Number(value[key]) > 0 && Number(value[key]) <= 100_000)
-  && (value.host === undefined || (typeof value.host === 'string' && value.host.length <= 253 && /^[a-z0-9.-]+$/iu.test(value.host)))
+  && (value.phase === undefined || value.phase === 'headers' || value.phase === 'body')
+  && ['receivedBytes', 'contentLength'].every(key => value[key] === undefined || Number.isSafeInteger(value[key]) && Number(value[key]) >= 0)
+  && (value.host === undefined || (typeof value.host === 'string' && value.host.length <= 253 && /^(?:[a-z0-9.-]+|\[[a-f0-9:]+\])$/iu.test(value.host)))
   && (value.causeName === undefined || (typeof value.causeName === 'string' && /^[A-Z0-9_-]{1,64}$/u.test(value.causeName)))
   && (value.causeCode === undefined || (typeof value.causeCode === 'string' && /^[A-Z0-9_-]{1,64}$/u.test(value.causeCode)));
 const isTaskCandidate = (value: unknown): value is TaskCandidate => isRecord(value)

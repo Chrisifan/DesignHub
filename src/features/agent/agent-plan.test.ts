@@ -45,7 +45,7 @@ it('does not dispatch a paid tool when generation is expressly forbidden', async
   expect(runtime.get(run.id)?.budget.used.imageCalls).toBe(0);
 });
 
-it('retains sibling outputs across restore and edits only the requested series item', async () => {
+it.each([true, false])('keeps finished and deferred siblings across restore while editing one item (initially complete: %s)', async (initialComplete) => {
   const issued: string[] = [];
   const saved = new Map<string, AgentRun>();
   const makeTool = (name: string): AgentRunTool => ({
@@ -60,6 +60,9 @@ it('retains sibling outputs across restore and edits only the requested series i
     tools: [makeTool('generate-image'), makeTool('edit-image')],
     persist: async (run: AgentRun) => { expect(isAgentRun(run)).toBe(true); saved.set(run.id, structuredClone(run)); },
     planner: async (run: AgentRun) => {
+      if (run.messages?.at(-1)?.text === '继续' && !agentDeliveryOutputs(run).has('image-3')) return {
+        type: 'tool' as const, step: { id: 'finish-social', tool: 'generate-image', deliverySlotId: 'image-3', params: { prompt: 'Social version' } },
+      };
       const revision = run.delivery?.slots.find(slot => slot.sourceAssetId && !slot.retainedArtifactId);
       if (revision && !agentDeliveryOutputs(run).has(revision.id)) return { type: 'tool' as const, step: {
         id: 'change-portrait', tool: 'edit-image', params: { sourceAssetId: revision.sourceAssetId, prompt: 'Change background' },
@@ -68,10 +71,11 @@ it('retains sibling outputs across restore and edits only the requested series i
     },
   };
   const runtime = createAgentRunRuntime(options);
+  const initialActions = initialComplete ? ['landscape', 'portrait', 'social'] : ['landscape', 'portrait'];
   const initial = await runtime.submit({...input, goal: '制作横版 16:9、竖版 9:16 和小红书 3:4 海报', steps:
-    ['landscape','portrait','social'].map(id => ({ id, tool: 'generate-image', params: { prompt: id } })) });
+    initialActions.map(id => ({ id, tool: 'generate-image', params: { prompt: id } })) });
   await runtime.flush();
-  expect(runtime.get(initial.id)?.state).toBe('completed');
+  expect(runtime.get(initial.id)?.state).toBe(initialComplete ? 'completed' : 'partial');
   await runtime.shutdown();
   const restored = createAgentRunRuntime({ ...options, initialRuns: [...saved.values()] });
   await restored.sendMessage(initial.id, '只修改 9:16 竖版背景', undefined, undefined, 'revision');
@@ -80,8 +84,41 @@ it('retains sibling outputs across restore and edits only the requested series i
   await restored.flush();
   const current = restored.get(initial.id)!;
   expect(current.state).toBe('completed');
-  expect([...agentDeliveryOutputs(current).values()].map(artifact => artifact.id).sort()).toEqual(['art-change-portrait', 'art-landscape', 'art-social']);
-  expect(issued).toEqual(['landscape','portrait','social','change-portrait']);
+  const retained = initialComplete ? ['art-landscape', 'art-social'] : ['art-landscape'];
+  expect([...agentDeliveryOutputs(current).values()].map(artifact => artifact.id).sort()).toEqual(['art-change-portrait', ...retained]);
+  expect(issued).toEqual([...initialActions, 'change-portrait']);
+  expect(current.plan?.items[2]?.state).toBe(initialComplete ? 'completed' : 'deferred');
   expect(current.execution?.imageCalls).toBe(0);
+  if (!initialComplete) {
+    await restored.sendMessage(initial.id, '继续');
+    await restored.flush();
+    const finished = restored.get(initial.id)!;
+    expect(finished.plan?.completed).toBe(3);
+    expect(issued).toEqual([...initialActions, 'change-portrait', 'finish-social']);
+    expect(finished.plan?.items.slice(0, 2).map(item => item.artifactId)).toEqual(current.plan?.items.slice(0, 2).map(item => item.artifactId));
+  }
   await restored.shutdown();
+});
+
+it('asks for a precise series target before dispatching and uses the next size-only answer to resume', async () => {
+  const issue = ({ run, step }: Parameters<AgentRunTool['execute']>[0]) => ({
+    artifacts: [{ id: 'art-' + step.id, projectId: run.projectId, kind: 'image' as const, assetId: 'asset-' + step.id, title: step.id }],
+  });
+  const runtime = createAgentRunRuntime({
+    initializeDelivery: resolveAgentDelivery, persist: async () => undefined,
+    tools: ['generate-image', 'edit-image'].map(name => ({ name, validate: () => true, execute: async context => issue(context) })),
+    planner: async run => run.delivery?.revisionTargetId && !run.steps.some(step => step.id === 'scoped')
+      ? { type: 'tool', step: { id: 'scoped', tool: 'edit-image', params: { sourceAssetId: 'asset-portrait' } } } : { type: 'complete' },
+  });
+  const started = await runtime.submit({ ...input, goal: '分别制作竖版 9:16 和 3:4 海报', steps:
+    ['portrait', 'social'].map(id => ({ id, tool: 'generate-image', params: {} })) });
+  await runtime.flush();
+  await runtime.sendMessage(started.id, '只修改竖版背景'); await runtime.flush();
+  expect(runtime.get(started.id)).toMatchObject({ state: 'waiting-input', pauseReason: 'AGENT_REVISION_TARGET_AMBIGUOUS' });
+  expect(runtime.get(started.id)?.steps).toHaveLength(2);
+  await runtime.sendMessage(started.id, '9:16'); await runtime.flush();
+  const revised = runtime.get(started.id)!;
+  expect(revised.state).toBe('completed');
+  expect(revised.delivery?.slots[0]?.brief).toContain('只修改竖版背景');
+  expect([...agentDeliveryOutputs(revised).values()].map(artifact => artifact.id).sort()).toEqual(['art-scoped', 'art-social']);
 });

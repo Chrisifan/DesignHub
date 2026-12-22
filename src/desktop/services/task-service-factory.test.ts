@@ -27,6 +27,18 @@ describe('image task result dimensions', () => {
     expect(await sharp(Buffer.from(images[0]!.base64!, 'base64')).metadata()).toMatchObject({ width: 1611, height: 603 });
   });
 
+  it.each(['expand', 'replace-background'] as const)('retains the bytes from the first download when %s already matches the target', async (tool) => {
+    const bytes = await sharp({ create: { width: 40, height: 60, channels: 3, background: 'navy' } }).jpeg().toBuffer();
+    const loadImage = vi.fn(async () => ({ bytes, mimeType: 'image/jpeg' }));
+    const result = await taskServiceFactory.normalizeProviderImageResults(
+      { tool, toolParams: { width: 40, height: 60 }, projectDesign: { width: 40, height: 60 } },
+      [{ url: 'https://example.test/signed-result' }],
+      loadImage,
+    );
+    expect(loadImage).toHaveBeenCalledOnce();
+    expect(result).toEqual([{ base64: bytes.toString('base64'), mimeType: 'image/jpeg' }]);
+  });
+
   it('records both target and returned dimensions for a clearly wrong result', async () => {
     const bytes = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#336699' } }).png().toBuffer();
     await expect(taskServiceFactory.normalizeProviderImageResults({ targetSize: { width: 1611, height: 603 } }, [{ base64: bytes.toString('base64') }], async () => ({ bytes, mimeType: 'image/png' }))).rejects.toMatchObject({ message: 'RESULT_ASPECT_RATIO_INVALID', diagnostic: { expectedWidth: 1611, expectedHeight: 603, actualWidth: 1024, actualHeight: 1024 } });

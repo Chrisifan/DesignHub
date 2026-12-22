@@ -84,3 +84,68 @@ it('aborts while reading an image response body', async () => {
   controller.abort();
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
 });
+
+it('keeps downloading a large image beyond the idle window while data is arriving', async () => {
+  vi.useFakeTimers();
+  try {
+    const chunk = new Uint8Array(1024 * 1024).fill(41);
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        setTimeout(() => controller.enqueue(chunk), 60);
+        setTimeout(() => controller.enqueue(chunk), 120);
+        setTimeout(() => controller.enqueue(chunk), 180);
+        setTimeout(() => controller.close(), 240);
+      },
+    });
+    const fetcher = vi.fn(async () => new Response(body, {
+      headers: { 'content-type': 'image/png', 'content-length': String(3 * chunk.byteLength) },
+    }));
+    const read = generatedImageBytes({ url: 'https://images.example/large.png' }, fetcher, undefined, 100);
+    const output = expect(read).resolves.toMatchObject({ mimeType: 'image/png', bytes: { byteLength: 3 * chunk.byteLength } });
+    await vi.advanceTimersByTimeAsync(250);
+    await output;
+    expect(fetcher).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+
+it('times out a stalled response body and reports transfer progress without the URL token', async () => {
+  vi.useFakeTimers();
+  try {
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => { controller.enqueue(new Uint8Array([1, 2, 3])); },
+      cancel,
+    });
+    const fetcher = vi.fn(async () => new Response(body, {
+      headers: { 'content-type': 'image/png', 'content-length': '12' },
+    }));
+    const result = generatedImageBytes({ url: 'https://images.example/large.png?token=private' }, fetcher, undefined, 100);
+    const rejected = expect(result).rejects.toMatchObject({
+      message: 'GENERATED_IMAGE_DOWNLOAD_TIMEOUT',
+      diagnostic: { host: 'images.example', phase: 'body', receivedBytes: 3, contentLength: 12 },
+    });
+    await vi.advanceTimersByTimeAsync(101);
+    await rejected;
+    expect(cancel).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+
+it('bounds a transfer that keeps receiving chunks without finishing', async () => {
+  vi.useFakeTimers();
+  try {
+    let timer: ReturnType<typeof setInterval>;
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => { timer = setInterval(() => controller.enqueue(new Uint8Array([1])), 60); },
+      cancel: () => clearInterval(timer),
+    });
+    const result = generatedImageBytes({ url: 'https://images.example/slow.png' }, async () => new Response(body, {
+      headers: { 'content-type': 'image/png' },
+    }), undefined, 100);
+    const rejected = expect(result).rejects.toMatchObject({
+      message: 'GENERATED_IMAGE_DOWNLOAD_TIMEOUT', diagnostic: { phase: 'body', receivedBytes: 8 },
+    });
+    await vi.advanceTimersByTimeAsync(501);
+    await rejected;
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});

@@ -66,3 +66,24 @@ it('verifies Squirrel RELEASES against package bytes before preparing Windows up
   await writeFile(join(input, packageName), 'tampered');
   await expect(prepareUpdateArtifacts({ input, output: join(root, 'bad'), platform: 'win32', arch: 'x64', version: '0.2.0', baseUrl: 'https://example.com/', verifySignatures: async () => undefined })).rejects.toThrow('PACKAGE_HASH_MISMATCH');
 });
+
+it('publishes a Windows update-only release without requiring or copying Setup', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'formelier-update-only-'));
+  const input = join(root, 'input'); const output = join(root, 'output');
+  await mkdir(input);
+  const bytes = Buffer.from('update-only nupkg');
+  const name = 'formelier-0.2.0-full.nupkg';
+  await writeFile(join(input, name), bytes);
+  await writeFile(join(input, 'RELEASES'), `${createHash('sha1').update(bytes).digest('hex')} ${name} ${bytes.length}`);
+  const verifySignatures = vi.fn(async () => undefined);
+  const release = await prepareUpdateArtifacts({ input, output, platform: 'win32', arch: 'x64', version: '0.2.0', channel: 'test', baseUrl: 'http://118.25.196.78/designhub/', updateOnly: true, verifySignatures });
+  expect((await readdir(release)).sort()).toEqual(['RELEASES', 'SHA256SUMS', name].sort());
+  expect(await readFile(join(release, name))).toEqual(bytes);
+  expect(await readFile(join(release, 'SHA256SUMS'), 'utf8')).not.toContain('Setup');
+  expect(JSON.parse(await readFile(join(output, 'win32/x64/latest.json'), 'utf8')).version).toBe('0.2.0');
+  expect(verifySignatures).toHaveBeenCalledWith(expect.objectContaining({ setupPath: undefined, channel: 'test' }));
+});
+
+it('does not let update-only mode bypass stable release signing requirements', async () => {
+  await expect(prepareUpdateArtifacts({ input: '.', output: '.', platform: 'win32', arch: 'x64', version: '0.2.0', channel: 'stable', baseUrl: 'https://example.com/', updateOnly: true })).rejects.toThrow('UPDATE_ONLY_REQUIRES_WINDOWS_TEST_CHANNEL');
+});

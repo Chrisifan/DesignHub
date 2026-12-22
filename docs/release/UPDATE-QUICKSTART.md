@@ -58,29 +58,23 @@ pnpm updates:signing
 
 当前测试通道允许 `http://118.25.196.78/designhub/`。完整的服务端部署、Windows 操作和排查步骤见 [HTTP 升级实验](HTTP-UPGRADE-EXPERIMENT.md)。此前已发出的 DesignHubTest 包仍使用旧地址和身份，需要手动安装一次新的 Formelier；不能靠更改服务器目录直接切换。HTTP 和未签名包仅用于测试，正式分发继续使用 HTTPS 和签名。
 
-## GitHub Actions 生成 Windows 测试安装包
+## GitHub Actions 生成 Windows 更新包
 
-将代码和 `.github/workflows/windows-test-build.yml` 提交并推送到 GitHub。推送 `codex/windows-installer-*` 分支会同时构建 0.1.8 和 0.1.9。手动入口只构建指定版本，且需要该文件存在于默认分支。在仓库 **Actions → Windows installer → Run workflow** 中填写：
+提交并推送到 `codex/windows-installer-*` 分支后，**Windows update package** 工作流构建当前默认版本 0.1.15。手动入口可指定 `version` 和 `update_base_url`；默认根地址为 `http://118.25.196.78/designhub/`，仅用于现有内部验证模式。
 
-- `version`：第一次 `0.1.0`，第二次 `0.1.1`。
-- `update_base_url`：本机验证保留 `http://127.0.0.1:18765/`；当前默认使用 `http://118.25.196.78/designhub/` 实验服务器；也可填写直接返回文件的 HTTPS 根地址。两次构建必须一致。
-
-无需 GitHub Secrets、签名证书或 `release` Environment。该工作流生成名为 Formelier 的内部验证包，不能替代正式签名发布。
-
-构建完成后，在该次运行的 **Artifacts** 下载 `Formelier-windows-x64-<版本>` 并解压，目录内包含：
+在 Artifacts 下载 `Formelier-update-windows-x64-<版本>`，结构为：
 
 ```text
 formelier.ico
 win32/x64/latest.json
-win32/x64/releases/<版本>/Formelier-<版本> Setup.exe
 win32/x64/releases/<版本>/formelier-<版本>-full.nupkg
 win32/x64/releases/<版本>/RELEASES
 win32/x64/releases/<版本>/SHA256SUMS
 ```
 
-先用 `0.1.0` 的 Setup 安装；再下载 `0.1.1` 的 Artifact，将里面的 `win32/` 和 `formelier.ico` 合并到 Windows 仓库的 `out/updates/` 下。在同一 Windows 电脑运行 `pnpm updates:setup`（测试通道、相同地址、x64），再运行 `pnpm updates:serve`。保持服务开启，回到已安装的 `0.1.0` 检查并安装更新。仅下载 GitHub Artifact 不会自动提供更新服务；loopback 地址指向运行应用的 Windows 电脑，不是 GitHub runner 或你的 Mac。
+该工作流只生成已安装客户端所需的更新文件，不生成首次安装的 Setup。把文件部署到旧版客户端实际配置的根地址，先校验并上传不可变版本目录及图标，最后原子替换 `latest.json`。验证自动升级时运行已安装的旧版 Formelier，由应用下载和安装更新；如果需要首次安装，使用之前保存的 Setup，或明确构建一个安装包。
 
-若选择服务器地址，则先上传版本目录，再更新清单，不需要本机运行服务。Artifact 只是下载文件，工作流不会发布 GitHub Release 或上传自有服务器。正式签名三平台发布继续使用 `release-check`。
+此工作流不上传自有服务器，也不替代正式签名三平台发布。正式发布继续使用 `release-check`。本机更新助手仍可显式构建首装包，见前述说明。
 
 ## 构建模式与应用身份
 
@@ -114,3 +108,9 @@ win32/x64/releases/<版本>/SHA256SUMS
 - **“pnpm 找不到”**：先安装 pnpm 并重新打开终端。Windows 请通过 `pnpm updates` 或附带 CMD 启动器运行。
 
 实际验收包含旧版安装、新版发现/下载/替换、数据保留和活跃任务保护。脚本测试或文件生成成功不等于已经完成原生安装验收。
+
+## 仅生成 Windows 更新包
+
+Windows CI 现在默认构建 0.1.15 更新包，Artifact 名称为 `Formelier-update-windows-x64-<版本>`。工作流先打包应用运行时，再调用仓库现有 Squirrel 的 `ReleasePackage.CreateReleasePackage` API 生成完整 `.nupkg` 和 `RELEASES`，不调用生成 Setup 的 `--releasify` 路径。更新包内部仍包含应用 EXE 和 Squirrel 更新器，它们是升级所需运行文件，并不是额外的首次安装包。
+
+`DESIGNHUB_UPDATE_ONLY=true` 让发布整理脚本不要求或复制 Setup；此模式目前只支持现有 Windows 内部验证通道，不改变正式签名发布流程。上传目录仍为 `win32/x64/latest.json`、`win32/x64/releases/<版本>/` 和根目录 `formelier.ico`。先上传不可变版本文件并校验 `SHA256SUMS`，最后替换 `latest.json`。这些文件用于已安装的 Formelier，首次安装仍需此前的 Setup。

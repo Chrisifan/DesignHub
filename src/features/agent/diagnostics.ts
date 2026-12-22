@@ -31,6 +31,9 @@ export type AgentDiagnostic = TraceContext & {
   usageSource?: 'provider' | 'estimated';
   compactionStatus?: 'running' | 'completed' | 'failed';
   taskIds?: string[];
+  downloadPhase?: 'headers' | 'body';
+  receivedBytes?: number;
+  contentLength?: number;
   error?: DiagnosticError;
 };
 const safeCode = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,199}$/u.test(value);

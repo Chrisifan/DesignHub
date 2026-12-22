@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ConversationRunMessage } from './ConversationRunMessage';
 import { defaultAgentBudgetLimits, type AgentRun } from '../../features/agent/run-model';
+import { buildPlan } from '../../features/agent/agent-plan';
 const original = window.designhub;
 afterEach(() => { window.designhub = original; vi.useRealTimers(); });
 const run: AgentRun = { version: 1, id: 'run', libraryId: 'library', projectId: 'project', goal: 'Draw poster', state: 'waiting-approval', planningComplete: false, revision: 0, steps: [], artifacts: [], acceptance: { status: 'unverified', checks: [] }, approvals: [{ id: 'approval', kind: 'budget', stepId: 'planner', fingerprint: 'f', reason: 'AGENT_BUDGET_EXCEEDED', requestedLimits: { imageCalls: 9 }, state: 'pending', createdAt: '2026-12-05T00:00:00Z' }], budget: { used: { toolExecutions: 0, imageCalls: 0, reasoningCalls: 0, correctionsPerImage: 0, searches: 0, extracts: 0 }, limits: { ...defaultAgentBudgetLimits }, actualCost: null, estimatedCost: null }, createdAt: '2026-12-05T00:00:00Z', updatedAt: '2026-12-05T00:00:00Z' };
@@ -213,11 +214,45 @@ it('shows the concrete source failure even when the step failed and later work i
 });
 
 
-it('shows execution completion separately from unverified image quality', () => {
+it('shows a saved single image without a redundant delivery checklist or quality verdict', () => {
   const task: AgentRun = { ...run, state: 'completed', approvals: [], acceptance: { status: 'unverified', checks: [] }, steps: [{ id: 'image', tool: 'generate-image', messageId: undefined, params: {}, dependsOn: [], state: 'completed', attempt: 1 }], artifacts: [{ id: 'image-artifact', sourceStepId: 'image', projectId: 'project', kind: 'image', assetId: 'asset', title: 'Poster' }] };
+  task.messages = [{ id: 'message', role: 'user', text: 'Generate a poster', createdAt: run.createdAt }];
+  task.delivery = { messageId: 'message', expectedImageCount: 1, slots: [{ id: 'image-1', brief: 'Poster' }] };
+  task.steps[0]!.deliverySlotId = 'image-1';
+  task.plan = buildPlan(task);
   render(<ConversationRunMessage run={task} locale="zh-CN" readOnly={false} notify={vi.fn()} />);
-  expect(screen.getByText('图片已交付，质量未验证。')).toBeInTheDocument();
-  expect(document.body.textContent).not.toContain('仅完成了部分');
+  expect(screen.getByText('已生成图片，可在画布查看结果。')).toBeVisible();
+  expect(screen.queryByText(/交付进度|未验证|质量检查通过/)).not.toBeInTheDocument();
+});
+
+it('introduces the multi-image checklist when work begins and shows when a result is being retrieved', () => {
+  const task: AgentRun = { ...run, state: 'running', approvals: [], steps: [], messages: [
+    { id: 'message', role: 'user', text: 'Generate two images', createdAt: run.createdAt },
+  ], delivery: { messageId: 'message', expectedImageCount: 2, slots: [{ id: 'image-1', brief: 'Wide', ratio: '16:9' }, { id: 'image-2', brief: 'Portrait', ratio: '9:16' }] } };
+  task.plan = buildPlan(task);
+  const view = render(<ConversationRunMessage run={task} locale="zh-CN" readOnly={false} notify={vi.fn()} />);
+  expect(screen.queryByText('交付进度')).not.toBeInTheDocument();
+  const started: AgentRun = { ...task, steps: [
+    { id: 'draw', tool: 'generate-image', params: {}, dependsOn: [], messageId: 'message', state: 'running',
+      attempt: 1, deliverySlotId: 'image-1', imageResultStage: 'retrieving' },
+  ] };
+  started.plan = buildPlan(started);
+  view.rerender(<ConversationRunMessage run={started} locale="zh-CN" readOnly={false} notify={vi.fn()} />);
+  const summary = screen.getByText('交付进度').closest('summary');
+  expect(summary).toHaveTextContent('0/2');
+  expect(summary?.parentElement).not.toHaveAttribute('open');
+  expect(screen.getByText('正在取回结果图片')).toBeVisible();
+});
+
+it('shows when a completed inspection could not verify the quality of the saved image', () => {
+  const task: AgentRun = { ...run, state: 'completed', approvals: [], steps: [
+    { id: 'edit', tool: 'edit-image', params: {}, dependsOn: [], state: 'completed', attempt: 1 },
+    { id: 'review', tool: 'inspect-image', params: { purpose: 'output', sourceStepId: 'edit' }, dependsOn: ['edit'], state: 'completed', attempt: 1, acceptance: { status: 'unverified', checks: [] } },
+  ], artifacts: [
+    { id: 'output', projectId: 'project', kind: 'image', sourceStepId: 'edit', assetId: 'asset', title: 'Edited image' },
+  ] };
+  render(<ConversationRunMessage run={task} locale="zh-CN" readOnly={false} notify={vi.fn()} />);
+  expect(screen.getByText('已检查，部分要求仍无法确认')).toBeVisible();
 });
 
 it('shows missing output quantity and recovered failures without hiding their history', () => {

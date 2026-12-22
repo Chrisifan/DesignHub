@@ -1,6 +1,50 @@
 import { expect, test } from 'playwright/test';
 import { defaultAgentBudgetLimits, type AgentRun } from '../../src/features/agent/run-model';
+import { buildPlan } from '../../src/features/agent/agent-plan';
 import { gotoTestWorkspace } from './test-workspace';
+
+test('shows a compact delivery disclosure only after a multi-image request starts', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 720 });
+  await gotoTestWorkspace(page);
+  const time = '2026-12-06T00:00:00Z';
+  const run: AgentRun = {
+    version: 1, id: 'delivery-run', libraryId: 'library-e2e', projectId: 'project-e2e',
+    goal: '分别制作横版 16:9 和竖版 9:16 海报', messages: [{ id: 'message', role: 'user', text: '分别制作横版 16:9 和竖版 9:16 海报', createdAt: time }],
+    state: 'running', steps: [], artifacts: [], approvals: [], planningComplete: false, revision: 0, acceptance: { status: 'unverified', checks: [] },
+    budget: { limits: { ...defaultAgentBudgetLimits }, used: { toolExecutions: 0, reasoningCalls: 1, imageCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null },
+    createdAt: time, updatedAt: time,
+    delivery: { messageId: 'message', expectedImageCount: 2, slots: [
+      { id: 'wide', brief: '横版海报', ratio: '16:9' }, { id: 'portrait', brief: '竖版海报', ratio: '9:16' },
+    ] },
+  };
+  const publish = async () => {
+    run.plan = buildPlan(run);
+    await page.evaluate(next => {
+      window.designhub!.sendAgentMessage = async () => next;
+      window.designhub!.listAgentRuns = async () => [next];
+    }, run);
+  };
+  await publish();
+  await page.getByRole('button', { name: '打开项目 春间市集', exact: true }).click();
+  const log = page.getByRole('log', { name: '对话记录' });
+  await expect(log.getByText(run.goal, { exact: true })).toBeVisible();
+  await expect(log.getByText('交付进度')).toHaveCount(0);
+  run.updatedAt = '2026-12-06T00:00:01Z';
+  run.steps = [{ id: 'draw', messageId: 'message', tool: 'generate-image', params: {}, dependsOn: [],
+    state: 'running', attempt: 1, deliverySlotId: 'wide', imageResultStage: 'retrieving' }];
+  await publish();
+  await expect(log.getByText('正在取回结果图片')).toBeVisible();
+  const delivery = log.locator('.conversation-run__delivery');
+  const summary = delivery.locator('summary');
+  await expect(summary).toHaveText(/交付进度\s*0\/2/u);
+  await expect(summary).toHaveCSS('list-style-type', 'none');
+  await expect(delivery.getByText('16:9', { exact: true })).toBeHidden();
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await expect(delivery.getByText('16:9', { exact: true })).toBeVisible();
+  await expect(delivery.getByText('9:16', { exact: true })).toBeVisible();
+  expect(await delivery.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+});
 
 test('streams thinking and tool activity in the conversation, then folds the completed process', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });

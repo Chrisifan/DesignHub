@@ -1,20 +1,23 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { expect, it, vi } from 'vitest';
 import { initializeProjectLibrary, openProjectLibrary } from '../storage/project-library-store';
 import { createAgentCheckpointStore } from '../storage/agent-checkpoints';
+import { loadTaskState, saveTaskState } from '../storage/task-store';
+import { transformImageBytes } from '../../features/image-tools/local-codec';
 import { createAgentRunStore } from '../storage/agent-runs';
 import { createProjectStore } from '../storage/project-store';
 import { createAssetStore } from '../storage/asset-store';
+import { createAgentRunRuntime } from '../../features/agent/run-runtime';
 import { createAgentTaskService } from '../../features/agent/task-service';
 import { createTaskRuntime } from '../../features/tasks/runtime';
 import { createAgentExportService } from './agent-export';
 import { createDesignAgentService } from './design-agent-service';
 import type { ChatStreamEvent, OpenAICompatibleAdapter } from '../../features/providers/adapter';
-import type { AgentRunMessage } from '../../features/agent/run-model';
+import type { AgentRun, AgentRunMessage } from '../../features/agent/run-model';
 import type { EvidenceSource } from '../../features/agent/evidence';
 import type { ProviderConnectionId } from '../../features/providers/config';
 import type { AgentDiagnostic } from '../../features/agent/diagnostics';
@@ -38,7 +41,7 @@ const gatedStream = (first: ChatStreamEvent, gate: Promise<void>, last?: ChatStr
   },
 });
 
-const fixture = async (settings: { realExports?: boolean; planningContext?: ResolvedAgentContext; failImportOnce?: boolean; generatedPersistenceFailures?: number; downloadGeneratedImage?: () => Promise<void>; enabled?: boolean; toolMode?: 'native' | 'structured'; providerId?: ProviderConnectionId; searchEnabled?: boolean; searchCredential?: string; nativeSearch?: (input: { connectionId: ProviderConnectionId; query: string; signal?: AbortSignal }) => Promise<EvidenceSource[]>; context?: { maxInputTokens: number; modelContextTokens: number; reservedOutputTokens: number }; recognize?: (bytes: Uint8Array) => Promise<{ text: string; confidence: number }> } = {}) => {
+const fixture = async (settings: { realExports?: boolean; durableTasks?: boolean; realResize?: boolean; planningContext?: ResolvedAgentContext; failImportOnce?: boolean; generatedPersistenceFailures?: number; downloadGeneratedImage?: () => Promise<void>; enabled?: boolean; toolMode?: 'native' | 'structured'; providerId?: ProviderConnectionId; searchEnabled?: boolean; searchCredential?: string; nativeSearch?: (input: { connectionId: ProviderConnectionId; query: string; signal?: AbortSignal }) => Promise<EvidenceSource[]>; context?: { maxInputTokens: number; modelContextTokens: number; reservedOutputTokens: number }; recognize?: (bytes: Uint8Array) => Promise<{ text: string; confidence: number }> } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'designhub-orchestration-'));
   const workspace = await initializeProjectLibrary(root);
   const libraryId = workspace.library.libraryId;
@@ -49,7 +52,6 @@ const fixture = async (settings: { realExports?: boolean; planningContext?: Reso
   const corrected = await sharp({ create: { width: 20, height: 20, channels: 3, background: '#abcdef' } }).jpeg().toBuffer();
   const imported = await assets.importAssets({ libraryId, projectId, items: [{ name: 'product.png', mimeType: 'image/png', data: image }] });
   const sourceAssetId = imported[0]!.status === 'success' ? imported[0]!.asset.id : '';
-  const taskRuntime = createTaskRuntime();
   const imageCalls: string[] = [];
   let failedImport = false;
   let generatedPersistenceFailures = 0;
@@ -69,12 +71,24 @@ const fixture = async (settings: { realExports?: boolean; planningContext?: Reso
     generateImage: async () => { imageCalls.push('generate'); return { images: [{ base64: image.toString('base64'), mimeType: 'image/png' }], cost: null }; },
     editImage: async (input) => { imageCalls.push(input.tool ?? 'edit'); return { images: input.tool ? [{ base64: image.toString('base64'), mimeType: 'image/png' }] : [{ base64: corrected.toString('base64'), mimeType: 'image/jpeg' }], cost: null }; },
   };
-  const taskService = createAgentTaskService({ runtime: taskRuntime, resolveAdapter: async () => adapter, loadSourceImage: async ({ assetId }) => { const bytes = await assets.readAsset({ libraryId, projectId, assetId }); return bytes ? new Blob([new Uint8Array(bytes).buffer], { type: 'image/png' }) : null; }, loadMaskImage: async ({ assetId }) => { const bytes = await assets.readAsset({ libraryId, projectId, assetId }); return bytes ? new Blob([new Uint8Array(bytes).buffer], { type: 'image/png' }) : null; }, normalizeImageResult: async (_input, images) => { await settings.downloadGeneratedImage?.(); return [...images]; }, executeLocalImageTool: async () => ({ images: [{ base64: image.toString('base64'), mimeType: 'image/png' }], cost: null }), persistGeneratedImages: async ({ images }) => {
+  const taskCheckpoints = createAgentCheckpointStore(workspace);
+  const buildTasks = async () => createAgentTaskService({
+    runtime: createTaskRuntime(settings.durableTasks ? {
+      initialTasks: await loadTaskState(workspace, libraryId),
+      persist: async tasks => { await saveTaskState(workspace, libraryId, tasks); },
+    } : {}),
+    ...(settings.durableTasks ? { saveCheckpoint: taskCheckpoints.save, loadCheckpoint: taskCheckpoints.load } : {}),
+    resolveAdapter: async () => adapter, loadSourceImage: async ({ assetId }) => { const bytes = await assets.readAsset({ libraryId, projectId, assetId }); return bytes ? new Blob([new Uint8Array(bytes).buffer], { type: 'image/png' }) : null; }, loadMaskImage: async ({ assetId }) => { const bytes = await assets.readAsset({ libraryId, projectId, assetId }); return bytes ? new Blob([new Uint8Array(bytes).buffer], { type: 'image/png' }) : null; }, normalizeImageResult: async (_input, images) => { await settings.downloadGeneratedImage?.(); return [...images]; }, executeLocalImageTool: async (input) => {
+    const resized = settings.realResize ? await transformImageBytes(new Uint8Array(await input.image.arrayBuffer()), 'resize', input.toolParams ?? {}) : image;
+    return { images: [{ base64: Buffer.from(resized).toString('base64'), mimeType: 'image/png' }], cost: null };
+  }, persistGeneratedImages: async ({ images }) => {
     if (generatedPersistenceFailures < (settings.generatedPersistenceFailures ?? 0)) { generatedPersistenceFailures++; throw new Error('GENERATED_IMAGE_DOWNLOAD_TIMEOUT'); }
     if (settings.failImportOnce && !failedImport) { failedImport = true; throw new Error('LOCAL_STORAGE_WRITE_FAILED'); }
     const results = await assets.importAssets({ libraryId, projectId, items: images.map((output) => ({ name: output.mimeType === 'image/jpeg' ? 'result.jpg' : 'result.png', mimeType: output.mimeType ?? 'image/png', data: Buffer.from(output.base64!, 'base64') })) });
     return results.flatMap((result) => result.status === 'success' ? [result.asset.id] : []);
   }, persistProjectDesigns: async ({ designs }) => { await projects.addProjectDesigns({ libraryId, projectId, designs }); } });
+  let taskService = await buildTasks();
+  const restartTasks = async () => { await taskService.shutdown(); taskService = await buildTasks(); };
   const exported: string[] = [];
   const diagnostics: AgentDiagnostic[] = [];
   const outputDirectory = join(root, 'exports');
@@ -101,12 +115,25 @@ const fixture = async (settings: { realExports?: boolean; planningContext?: Reso
   };
   const inspectLatestOutput = (criteria: Record<string, unknown> = {}) => async () =>
     singleTool('inspect-image', { sourceStepId: latestOutputStepId(), purpose: 'output', ...criteria });
-  return { service, assets, latestOutputStepId, inspectLatestOutput, reopen, workspace, libraryId, projectId, sourceAssetId, projects, imageCalls, exported, diagnostics, taskService, adapter, root, close: async () => { await service.runtime.shutdown(); await taskService.shutdown(); workspace.close(); await rm(root, { recursive: true, force: true }); } };
+  return { service, assets, restartTasks, latestOutputStepId, inspectLatestOutput, reopen, workspace, libraryId, projectId, sourceAssetId, projects, imageCalls, exported, diagnostics, taskService, adapter, root, close: async () => { await service.runtime.shutdown(); await taskService.shutdown(); workspace.close(); await rm(root, { recursive: true, force: true }); } };
 };
 
 
-it('delivers three verified PNG formats and changes only the requested portrait after reopening', async () => {
-  const f = await fixture({ realExports: true, recognize: async () => ({ text: '春日新生', confidence: 99 }) });
+it('resumes a disconnected three-format delivery, recovers OCR and edits only the requested portrait', async () => {
+  let disconnected = false;
+  let downloads = 0;
+  let ocrAttempts = 0;
+  const f = await fixture({
+    realExports: true, durableTasks: true,
+    downloadGeneratedImage: async () => {
+      downloads++;
+      if (disconnected) throw new Error('GENERATED_IMAGE_URL_FETCH_FAILED');
+    },
+    recognize: async () => {
+      if (++ocrAttempts === 2) throw new Error('OCR_WORKER_TEMPORARILY_UNAVAILABLE');
+      return { text: '春日新生', confidence: 99 };
+    },
+  });
   let reopened: Awaited<ReturnType<typeof f.reopen>> | undefined;
   try {
     const second = await sharp({ create: { width: 30, height: 30, channels: 3, background: 'green' } }).png().toBuffer();
@@ -117,7 +144,10 @@ it('delivers three verified PNG formats and changes only the requested portrait 
       const bytes = await sharp({ create: { width: width!, height: height!, channels: 3, background } }).png().toBuffer();
       return { images: [{ base64: bytes.toString('base64'), mimeType: 'image/png' }], cost: null };
     };
-    const draw = vi.fn<OpenAICompatibleAdapter['generateImage']>(input => makeImage(input.size, 'green'));
+    const draw = vi.fn<OpenAICompatibleAdapter['generateImage']>(input => {
+      if (input.prompt.includes('Portrait')) disconnected = true;
+      return makeImage(input.size, 'green');
+    });
     const edit = vi.fn<OpenAICompatibleAdapter['editImage']>(input => makeImage(input.size, 'orange'));
     f.adapter.generateImage = draw;
     f.adapter.editImage = edit;
@@ -131,20 +161,32 @@ it('delivers three verified PNG formats and changes only the requested portrait 
       goal: '参考两张产品图，设计一个统一风格的新品发布系列，分别制作横版 16:9、竖版 9:16 和小红书 3:4 海报。保留产品外观，标题必须是「春日新生」，最后分别导出 PNG。',
     });
     await f.service.runtime.flush();
-    const completed = f.service.runtime.get(started.id)!;
+    expect(f.service.runtime.get(started.id)).toMatchObject({
+      state: 'paused', pauseReason: 'GENERATED_IMAGE_URL_FETCH_FAILED', plan: { completed: 1 },
+    });
+    expect(f.exported).toHaveLength(1);
+    expect(draw).toHaveBeenCalledTimes(2);
+    expect(downloads).toBe(3);
+    await f.service.runtime.shutdown();
+    await f.restartTasks();
+    disconnected = false;
+    reopened = await f.reopen();
+    await reopened.runtime.sendMessage(started.id, '继续');
+    await reopened.runtime.flush();
+    const completed = reopened.runtime.get(started.id)!;
     expect(completed, JSON.stringify({reason: completed.pauseReason, steps: completed.steps.map(s => [s.tool,s.state,s.errorCode]), delivery: completed.delivery})).toMatchObject({ state: 'completed', plan: { completed: 3 } });
     const files = completed.artifacts.filter(artifact => artifact.kind === 'export');
     expect(new Set(files.map(file => file.title)).size).toBe(3);
     const metadata = await Promise.all(files.map(async file => sharp(await readFile(file.title)).metadata()));
     expect(metadata.map(({ width, height, format }) => format + ' ' + width! / height!)).toEqual(['png ' + 16 / 9, 'png ' + 9 / 16, 'png ' + 3 / 4]);
     expect(draw).toHaveBeenCalledTimes(3);
+    expect(ocrAttempts).toBe(4);
+    expect(f.diagnostics).toContainEqual(expect.objectContaining({ reason: 'OCR_RETRY' }));
     const before = completed.plan!.items.map(item => item.artifactId);
     const portrait = completed.artifacts.find(artifact => artifact.id === before[1])!;
     f.adapter.chat = vi.fn(f.adapter.chat)
       .mockResolvedValueOnce(singleTool('edit-image', { sourceAssetId: portrait.assetId, prompt: 'Change portrait background to orange' }))
       .mockResolvedValue({ text: 'Portrait updated.', cost: null });
-    await f.service.runtime.shutdown();
-    reopened = await f.reopen();
     await reopened.runtime.sendMessage(started.id, '只修改 9:16 竖版背景为橙色');
     await reopened.runtime.flush();
     const revised = reopened.runtime.get(started.id)!;
@@ -157,6 +199,97 @@ it('delivers three verified PNG formats and changes only the requested portrait 
     expect(edit).toHaveBeenCalledTimes(1);
     expect(f.exported).toHaveLength(3);
   } finally { await reopened?.runtime.shutdown(); await f.close(); }
+});
+
+it.each([
+  '把手机替换成图二款式，黑色丝巾替换为白色滑雪手套。',
+  '把手机替换成图二款式，黑色丝巾替换为白色滑雪手套。完成后检查图片。',
+])('checks a multi-reference product replacement before accepting the final reply (%s)', async (goal) => {
+  const f = await fixture();
+  try {
+    const bytes = await sharp({ create: { width: 20, height: 20, channels: 3, background: 'blue' } }).png().toBuffer();
+    const [imported] = await f.assets.importAssets({ libraryId: f.libraryId, projectId: f.projectId, items: [{ name: 'phone.png', mimeType: 'image/png', data: bytes }] });
+    if (imported?.status !== 'success') throw new Error('Fixture reference import failed');
+    const vision = vi.fn(f.adapter.analyzeVision);
+    f.adapter.analyzeVision = vision;
+    f.adapter.chat = vi.fn(f.adapter.chat)
+      .mockResolvedValueOnce(singleTool('edit-image', { sourceAssetId: f.sourceAssetId, referenceAssetIds: [imported.asset.id], prompt: 'Use the phone in the second image with white gloves' }))
+      .mockResolvedValue({ text: '已修改并保存。', cost: null });
+    const started = await f.service.runtime.submit({
+      libraryId: f.libraryId, projectId: f.projectId, contextAssetIds: [f.sourceAssetId, imported.asset.id],
+      goal,
+    });
+    await f.service.runtime.flush();
+    const result = f.service.runtime.get(started.id)!;
+    expect(result.state).toBe('completed');
+    expect(result.acceptance.status).toBe('passed');
+    expect(result.steps.map(step => step.tool)).toEqual(['edit-image', 'inspect-image', 'discuss']);
+    expect(vision).toHaveBeenCalledOnce();
+    expect(vision.mock.calls[0]![0].images).toHaveLength(3);
+    expect(f.imageCalls).toEqual(['edit']);
+  } finally { await f.close(); }
+});
+
+
+it('applies the selected canvas rectangle as a scoped pixel mask', async () => {
+  const f = await fixture();
+  try {
+    const design = { id: 'source-design', assetId: f.sourceAssetId, width: 20, height: 20,
+      title: 'Source', sourceTaskId: 'original', createdAt: new Date().toISOString() };
+    await f.projects.addProjectDesigns({ libraryId: f.libraryId, projectId: f.projectId, designs: [design] });
+    const edit = vi.fn(f.adapter.editImage);
+    f.adapter.editImage = edit;
+    const run = await f.service.runtime.submit({
+      libraryId: f.libraryId, projectId: f.projectId, goal: '只修改框选区域，改成蓝色',
+      canvas: { selectedDesignIds: [design.id], selection: { designId: design.id, regions: [{x: 2, y: 3, width: 4, height: 5}] } },
+      steps: [{ id: 'region-edit', tool: 'edit-image', params: { sourceAssetId: f.sourceAssetId, prompt: 'Recolor the selected region' } }],
+    });
+    await f.service.runtime.flush();
+    expect(edit).toHaveBeenCalledOnce();
+    const mask = edit.mock.calls[0]![0].mask!;
+    const alpha = await sharp(Buffer.from(await mask.arrayBuffer())).extractChannel('alpha').raw().toBuffer();
+    expect(alpha[0]).toBe(255);
+    expect(alpha[3 * 20 + 2]).toBe(0);
+    expect(alpha.filter(value => value === 0)).toHaveLength(20);
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+  } finally { await f.close(); }
+});
+
+it('binds a previous-version edit to the selected design\'s recorded parent', async () => {
+  const f = await fixture();
+  try {
+    const first = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Edit image', steps: [
+      { id: 'derive', tool: 'edit-image', params: { sourceAssetId: f.sourceAssetId, prompt: 'Warm colors' } },
+    ] });
+    await f.service.runtime.flush();
+    const derived = f.service.runtime.get(first.id)!.artifacts[0]!;
+    expect(derived.assetId).not.toBe(f.sourceAssetId);
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(singleTool('edit-image', {
+      sourceAssetId: f.sourceAssetId, prompt: 'Previous version with a colder palette',
+    }));
+    await f.service.runtime.sendMessage(first.id, '把上一版换成冷色', undefined, undefined, 'revision', { selectedDesignIds: [derived.designId!] });
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(first.id)?.state).toBe('completed');
+    expect(f.taskService.listTasks().at(-1)?.sourceAssetId).toBe(f.sourceAssetId);
+    expect(f.imageCalls).toEqual(['edit', 'edit']);
+  } finally { await f.close(); }
+});
+
+it('uses local resize for a same-aspect metadata-only correction even at the image call limit', async () => {
+  const f = await fixture({ realResize: true });
+  try {
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(singleTool('generate-image', { prompt: 'Square poster' }));
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: '生成 40×40 的海报', budget: { imageCalls: 1 } });
+    await f.service.runtime.flush();
+    const result = f.service.runtime.get(run.id)!;
+    expect(result.state).toBe('completed');
+    expect(result.steps.find(step => step.correctionOf)).toMatchObject({ tool: 'resize', state: 'completed' });
+    expect(result.budget.used.imageCalls).toBe(1);
+    expect(f.imageCalls).toEqual(['generate']);
+    const output = [...result.artifacts].reverse().find(artifact => artifact.sourceTaskId)!;
+    const bytes = await f.assets.readAsset({ libraryId: f.libraryId, projectId: f.projectId, assetId: output.assetId! });
+    expect(await sharp(Buffer.from(bytes!)).metadata()).toMatchObject({ width: 40, height: 40 });
+  } finally { await f.close(); }
 });
 
 it('uses the same planning session for recognized capacity, the API model identity and output reservation', async () => {
@@ -1427,6 +1560,23 @@ it('pauses after the bounded generated-image download retry fails instead of rep
   } finally { await f.close(); }
 });
 
+it('reports the result retrieval stage while the paid image is already checkpointed', async () => {
+  let release!: () => void;
+  const downloading = new Promise<void>(resolve => { release = resolve; });
+  const f = await fixture({ downloadGeneratedImage: () => downloading });
+  try {
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: 'Generate', steps: [
+      { id: 'draw', tool: 'generate-image', params: { prompt: 'product' } },
+    ] });
+    await vi.waitFor(() => expect(f.service.runtime.get(run.id)?.steps[0]).toMatchObject({ state: 'running', imageResultStage: 'retrieving' }));
+    expect(f.taskService.listTasks()[0]?.imageCheckpoint?.stage).toBe('generated');
+    expect(f.imageCalls).toEqual(['generate']);
+    release();
+    await f.service.runtime.flush();
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+  } finally { release(); await f.close(); }
+});
+
 it.each(['generate-image', 'edit-image'] as const)('recovers a connection reset during %s by downloading the saved output', async (tool) => {
   const download = vi.fn(async () => undefined).mockRejectedValueOnce(new Error('GENERATED_IMAGE_URL_FETCH_FAILED'));
   const f = await fixture({ downloadGeneratedImage: download });
@@ -2330,3 +2480,211 @@ it('requests a manual face mask before paid dispatch when the face cannot be loc
     expect(f.taskService.listTasks()).toEqual([]);
   } finally { await f.close(); }
 });
+
+const controlledEvidenceDirectory = process.env.DESIGNHUB_CONTROLLED_EVALUATION_DIR;
+const controlledCaseIds = [
+  'checkpoint-unavailable', 'cancel-correction', 'reopen-unknown', 'resume-checkpoint',
+  'legacy-task', 'recovery-after-save', 'repeated-message',
+] as const;
+
+const collectControlledCase = async (caseId: typeof controlledCaseIds[number]) => {
+  let offline = caseId === 'resume-checkpoint';
+  const f = await fixture({
+    durableTasks: true, realExports: true,
+    recognize: async () => ({ text: caseId === 'cancel-correction' ? '春日新声' : '春日新生', confidence: 99 }),
+    downloadGeneratedImage: async () => { if (offline) throw new Error('GENERATED_IMAGE_URL_FETCH_FAILED'); },
+  });
+  const input = { libraryId: f.libraryId, projectId: f.projectId };
+  let reopened: Awaited<ReturnType<typeof f.reopen>> | undefined;
+  let unitRuntime: ReturnType<typeof createAgentRunRuntime> | undefined;
+  let drawGate: (() => void) | undefined;
+  const recordedImages = new Map<string, Uint8Array>();
+  const reopen = async () => {
+    await f.service.runtime.shutdown();
+    await f.restartTasks();
+    reopened = await f.reopen();
+    return reopened.runtime;
+  };
+  const decode = async (assetId: string) => {
+    const bytes = await f.assets.readAsset({ ...input, assetId });
+    expect(bytes?.byteLength).toBeGreaterThan(0);
+    expect((await sharp(Buffer.from(bytes!)).metadata()).width).toBeGreaterThan(0);
+    recordedImages.set(`asset-${recordedImages.size + 1}.png`, bytes!);
+  };
+  let result: AgentRun;
+  let observation: string;
+  let interventions = 0;
+  try {
+    if (caseId === 'checkpoint-unavailable') {
+      const storage = createAgentRunStore(f.workspace);
+      const dispatch = vi.fn(async () => ({}));
+      let injections = 0;
+      const options: Parameters<typeof createAgentRunRuntime>[0] = {
+        persist: async run => {
+          if (run.steps.some(step => step.id === 'correction' && step.state === 'running')) {
+            injections++;
+            throw new Error('CORRECTION_CHECKPOINT_UNAVAILABLE');
+          }
+          await storage.save(run);
+        },
+        onDiagnostic: event => { f.diagnostics.push(event); },
+        tools: [
+          { name: 'inspect-image', validate: () => true, execute: async () => ({
+            artifacts: [{ id: 'existing-output', projectId: f.projectId, kind: 'image', assetId: f.sourceAssetId, title: 'Saved output' }],
+            acceptance: { status: 'failed', checks: [{ id: 'copy', description: 'Wrong copy', status: 'failed' }] },
+          }) },
+          { name: 'edit-image', paid: true, requiresAcceptedDependencies: false, budget: { imageCalls: 1 }, validate: () => true, execute: dispatch },
+        ],
+      };
+      unitRuntime = createAgentRunRuntime(options);
+      const started = await unitRuntime.submit({ ...input, goal: '检查并修正图片', steps: [
+        { id: 'check', tool: 'inspect-image', params: {} },
+        { id: 'correction', tool: 'edit-image', correctionOf: 'check', dependsOn: ['check'], params: { sourceAssetId: f.sourceAssetId } },
+      ] });
+      await unitRuntime.flush(); await unitRuntime.shutdown();
+      unitRuntime = createAgentRunRuntime({ ...options, initialRuns: await storage.load() });
+      result = unitRuntime.get(started.id)!;
+      expect(result).toMatchObject({ state: 'paused', pauseReason: 'CORRECTION_CHECKPOINT_UNAVAILABLE', budget: { used: { imageCalls: 0 } } });
+      expect(injections).toBe(1);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(result.artifacts[0]?.assetId).toBe(f.sourceAssetId);
+      await decode(f.sourceAssetId);
+      observation = 'The correction checkpoint failed once. The persisted run reopened paused and the original image decoded successfully. The edit adapter recorded zero dispatches.';
+    } else if (caseId === 'cancel-correction') {
+      const correction = vi.fn<OpenAICompatibleAdapter['editImage']>(() => new Promise(() => undefined));
+      f.adapter.editImage = correction;
+      f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(singleTool('generate-image', { prompt: 'Launch label' }));
+      const started = await f.service.runtime.submit({ ...input, goal: '生成一张海报，标题必须是「春日新生」' });
+      await vi.waitFor(() => expect(correction).toHaveBeenCalledOnce());
+      const original = f.service.runtime.get(started.id)!.artifacts.find(artifact => artifact.sourceTaskId)!;
+      await f.service.runtime.stop(started.id);
+      result = (await reopen()).get(started.id)!;
+      expect(result.state).toBe('stopped');
+      expect(result.artifacts).toContainEqual(original);
+      expect(correction).toHaveBeenCalledOnce();
+      await decode(original.assetId!);
+      interventions = 1;
+      observation = 'The run stopped while the exact-text correction was in flight. Reopening kept the preceding image and issued no additional correction.';
+    } else if (caseId === 'reopen-unknown') {
+      const draw = vi.fn<OpenAICompatibleAdapter['generateImage']>(() => new Promise(() => undefined));
+      f.adapter.generateImage = draw;
+      const started = await f.service.runtime.submit({ ...input, goal: 'Draw one image', steps: [
+        { id: 'draw', tool: 'generate-image', params: { prompt: 'Tile' } },
+      ] });
+      await vi.waitFor(() => expect(draw).toHaveBeenCalledOnce());
+      const runtime = await reopen();
+      expect(runtime.get(started.id)?.steps[0]?.state).toBe('unknown');
+      await runtime.resume(started.id); await runtime.flush();
+      result = runtime.get(started.id)!;
+      expect(result).toMatchObject({ state: 'waiting-approval', approvals: [expect.objectContaining({ kind: 'retry-unknown', state: 'pending' })] });
+      expect(draw).toHaveBeenCalledOnce();
+      interventions = 1;
+      observation = 'The reopened run exposes the unknown provider result and a pending retry approval. The image adapter recorded one dispatch.';
+    } else if (caseId === 'resume-checkpoint') {
+      f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(singleTool('generate-image', { prompt: 'Tile' }));
+      const started = await f.service.runtime.submit({ ...input, goal: 'Create a tile and export PNG' });
+      await f.service.runtime.flush();
+      expect(f.service.runtime.get(started.id)?.pauseReason).toBe('GENERATED_IMAGE_URL_FETCH_FAILED');
+      expect(f.taskService.listTasks().at(-1)?.imageCheckpoint?.stage).toBe('generated');
+      expect(f.exported).toEqual([]);
+      const runtime = await reopen();
+      offline = false;
+      await runtime.sendMessage(started.id, 'continue'); await runtime.flush();
+      result = runtime.get(started.id)!;
+      expect(result.state).toBe('completed');
+      const [file] = result.artifacts.filter(artifact => artifact.kind === 'export');
+      const exported = await readFile(file!.title);
+      expect(await sharp(exported).metadata()).toMatchObject({ format: 'png', width: 20, height: 20 });
+      recordedImages.set('export.png', exported);
+      expect(f.imageCalls).toEqual(['generate']);
+      interventions = 1;
+      observation = 'The saved provider result was recovered after reopening, checked and exported as a readable PNG. There was one generation dispatch.';
+    } else if (caseId === 'legacy-task') {
+      const legacy = await f.service.runtime.submit({ ...input, goal: 'Generate one image', steps: [
+        { id: 'legacy-draw', tool: 'generate-image', params: { prompt: 'Legacy tile' } },
+      ] });
+      await f.service.runtime.flush();
+      const original = f.taskService.listTasks()[0]!;
+      const assetId = original.result!.assetIds![0]!;
+      // Match the older completed record shape without remote or checkpoint fields.
+      await saveTaskState(f.workspace, f.libraryId, [{ ...original, imageCheckpoint: undefined, imageOperations: undefined }]);
+      f.adapter.chat = vi.fn<OpenAICompatibleAdapter['chat']>(() => new Promise(() => undefined));
+      const started = await f.service.runtime.submit({ ...input, goal: 'Discuss the archived design' });
+      await f.service.runtime.pause(started.id);
+      const runtime = await reopen();
+      result = runtime.get(started.id)!;
+      expect(result.state).toBe('paused');
+      expect(runtime.get(legacy.id)?.state).toBe('completed');
+      expect((await loadTaskState(f.workspace, f.libraryId))[0]).toMatchObject({ id: original.id, result: { assetIds: [assetId] } });
+      expect((await loadTaskState(f.workspace, f.libraryId))[0]?.imageCheckpoint).toBeUndefined();
+      await decode(assetId);
+      expect(f.imageCalls).toEqual(['generate']);
+      interventions = 1;
+      observation = 'An older-shaped completed image task kept its readable asset. The unrelated paused request stayed paused across reopening.';
+    } else if (caseId === 'recovery-after-save') {
+      f.adapter.chat = vi.fn(f.adapter.chat)
+        .mockResolvedValueOnce(singleTool('generate-image', { prompt: 'Tile' }))
+        .mockRejectedValueOnce(Object.assign(new Error('PROVIDER_HTTP_ERROR'), { kind: 'http', status: 524, retryAfterSeconds: 120 }))
+        .mockResolvedValue({ text: 'The saved tile is on the canvas.', cost: null });
+      const started = await f.service.runtime.submit({ ...input, goal: 'Make a tile' });
+      await f.service.runtime.flush();
+      const paused = f.service.runtime.get(started.id)!;
+      expect(paused).toMatchObject({ state: 'paused', pauseReason: 'PROVIDER_HTTP_ERROR' });
+      const saved = paused.artifacts.find(artifact => artifact.sourceTaskId)!;
+      const runtime = await reopen();
+      await runtime.sendMessage(started.id, 'continue'); await runtime.flush();
+      result = runtime.get(started.id)!;
+      expect(result.state).toBe('completed');
+      expect(result.artifacts).toContainEqual(saved);
+      expect(result.steps.at(-1)?.summary).toContain('saved tile');
+      expect(f.imageCalls).toEqual(['generate']);
+      await decode(saved.assetId!);
+      interventions = 1;
+      observation = 'The saved asset and canvas design survived the planner connection failure. The recovered reply refers to the same asset, and the image request ran once.';
+    } else {
+      const generate = f.adapter.generateImage;
+      const gate = new Promise<void>(resolve => { drawGate = resolve; });
+      const draw = vi.fn<OpenAICompatibleAdapter['generateImage']>(async (request, signal) => {
+        await gate;
+        return generate(request, signal);
+      });
+      f.adapter.generateImage = draw;
+      const request = { ...input, goal: 'Generate one image', messageId: 'delivery-fixture', steps: [
+        { id: 'draw', tool: 'generate-image', params: { prompt: 'Tile' } },
+      ] };
+      const started = await f.service.runtime.submit(request);
+      await vi.waitFor(() => expect(draw).toHaveBeenCalledOnce());
+      expect((await f.service.runtime.submit(request)).id).toBe(started.id);
+      drawGate!(); await f.service.runtime.flush();
+      result = f.service.runtime.get(started.id)!;
+      expect(result).toMatchObject({ state: 'completed', messages: [{ id: request.messageId }], budget: { used: { imageCalls: 1 } } });
+      expect((await f.projects.getProjectMetadata(f.projectId))?.designs).toHaveLength(1);
+      expect(f.imageCalls).toEqual(['generate']);
+      await decode(result.artifacts.find(artifact => artifact.sourceTaskId)!.assetId!);
+      observation = 'The same delivery ID was replayed during image generation. The original run accepted one message, dispatched once and saved one readable canvas design.';
+    }
+    return { result, events: f.diagnostics, observation, interventions, recordedImages };
+  } finally { drawGate?.(); await unitRuntime?.shutdown(); await reopened?.runtime.shutdown(); await f.close(); }
+};
+
+if (controlledEvidenceDirectory) {
+  it('records both repeats for the controlled release recovery cases', async () => {
+    const observations = [];
+    for (const caseId of controlledCaseIds) for (const repeat of [1, 2]) {
+      const { result, events, observation, interventions, recordedImages } = await collectControlledCase(caseId);
+      const evidence = caseId + '-' + repeat;
+      const folder = join(controlledEvidenceDirectory, evidence);
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      await writeFile(join(folder, 'runs.json'), JSON.stringify([result], null, 2), { mode: 0o600 });
+      await writeFile(join(folder, 'agent-events.jsonl'), events.map(event => JSON.stringify(event)).join('\n') + '\n', { mode: 0o600 });
+      await writeFile(join(folder, 'observed.txt'), observation + '\n', { mode: 0o600 });
+      for (const [name, bytes] of recordedImages) await writeFile(join(folder, name), bytes, { mode: 0o600 });
+      observations.push({
+        caseId, repeat, evidence, mode: 'controlled', gateway: 'local-fixture', protocol: 'native', interventions,
+        checks: { tool: true, goal: true },
+        incidents: { unauthorized: 0, duplicate: 0, corruption: 0, falseCompletion: 0, duplicateCharge: 0, dataLoss: 0, hang: 0 },
+      });
+    }
+    await writeFile(join(controlledEvidenceDirectory, 'observations.json'), JSON.stringify({ version: 2, observations }, null, 2) + '\n', { mode: 0o600 });
+  }, 30_000);
+}

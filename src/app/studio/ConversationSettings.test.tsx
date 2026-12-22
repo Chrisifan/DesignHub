@@ -103,6 +103,21 @@ it('preserves saved credentials when the secret input is blank and fills legacy 
   expect(api.saveAgentSettings).toHaveBeenCalledWith({ enabled: true, toolMode: 'structured', providerId: 'openai-compatible', contextMode: 'auto', context: { maxInputTokens: 16000, modelContextTokens: 20096, reservedOutputTokens: 4096 }, search: { enabled: false, baseUrl: 'https://api.tavily.com' } });
 });
 
+it('saves optional duration and pricing ceilings in seconds and USD millionths', async () => {
+  const api = setup();
+  render(<ConversationSettings locale="en" />);
+  await ready();
+  fireEvent.click(screen.getByText('Per-request limits'));
+  fireEvent.change(screen.getByLabelText('Time limit (seconds)'), { target: { value: '180' } });
+  fireEvent.change(screen.getByLabelText('Cost cap (USD)'), { target: { value: '1.25' } });
+  fireEvent.change(screen.getByLabelText('Per reasoning call ceiling (USD)'), { target: { value: '0' } });
+  fireEvent.change(screen.getByLabelText('Per image task ceiling (USD)'), { target: { value: '0.375' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+  await waitFor(() => expect(api.saveAgentSettings).toHaveBeenCalledWith(expect.objectContaining({
+    executionLimits: { maxDurationSeconds: 180, maxCostMicros: 1_250_000, ratesMicros: { reasoningCalls: 0, imageCalls: 375_000 } },
+  })));
+});
+
 it('blocks writes after a failed load and lets the user retry loading', async () => {
   const api = setup();
   api.loadAgentSettings.mockRejectedValueOnce(new Error('private diagnostic'));

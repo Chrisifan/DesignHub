@@ -10,6 +10,56 @@ const fixture = (tools: AgentRunTool[], extra: Partial<Parameters<typeof createA
 };
 const resize: AgentRunTool = { name: 'resize', validate: () => true, execute: async ({ run, step }) => ({ artifacts: [{ id: `artifact-${step.id}`, projectId: run.projectId, kind: 'image', assetId: 'asset', title: 'resized' }], acceptance: { status: 'passed', checks: [] } }) };
 
+it('aborts in-flight planning at the request deadline and preserves the original message across resume', async () => {
+  vi.useFakeTimers();
+  try {
+    let seconds = 1;
+    let activeSignal: AbortSignal | undefined;
+    const planner = vi.fn<NonNullable<Parameters<typeof createAgentRunRuntime>[0]['planner']>>()
+      .mockImplementationOnce(async (_run, signal) => {
+        activeSignal = signal;
+        return new Promise(() => undefined);
+      }).mockResolvedValue({ type: 'complete' });
+    const f = fixture([], { planner, loadExecutionLimits: async () => ({ maxDurationSeconds: seconds }) });
+    const run = await f.runtime.submit(input);
+    await vi.advanceTimersByTimeAsync(1000);
+    await f.runtime.flush();
+    expect(activeSignal?.aborted).toBe(true);
+    expect(f.runtime.get(run.id)).toMatchObject({ state: 'paused', pauseReason: 'AGENT_RUN_TIME_EXCEEDED', steps: [] });
+    seconds = 5;
+    await f.runtime.sendMessage(run.id, '继续');
+    await f.runtime.flush();
+    expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', messages: [{ id: run.messages![0]!.id }] });
+  } finally { vi.useRealTimers(); }
+});
+
+it('requires a call ceiling before dispatch and preserves prior reservations when rates are changed', async () => {
+  let limits: import('./run-model').AgentExecutionLimits = { maxCostMicros: 900_000 };
+  const paid = vi.fn(async () => ({ actualCost: 0.21, acceptance: { status: 'passed' as const, checks: [] } }));
+  const f = fixture([{ name: 'generate-image', validate: () => true, paid: true, budget: { imageCalls: 1 }, execute: paid }], {
+    loadExecutionLimits: async () => limits,
+  });
+  const run = await f.runtime.submit({ ...input, steps: ['first', 'second'].map(id => ({ id, tool: 'generate-image', params: {} })) });
+  await f.runtime.flush();
+  expect(paid).not.toHaveBeenCalled();
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'paused', pauseReason: 'AGENT_COST_RATE_REQUIRED' });
+  limits = { maxCostMicros: 900_000, ratesMicros: { imageCalls: 700_000 } };
+  await f.runtime.resume(run.id); await f.runtime.flush();
+  expect(paid).toHaveBeenCalledOnce();
+  expect(f.runtime.get(run.id)).toMatchObject({
+    state: 'paused', pauseReason: 'AGENT_COST_LIMIT_EXCEEDED', steps: [{ providerReportedCost: 0.21 }, { state: 'pending' }],
+    execution: { reservedCostMicros: 700_000, cost: null }, budget: { used: { imageCalls: 1 } },
+  });
+  limits = { maxCostMicros: 900_000, ratesMicros: { imageCalls: 250_000 } };
+  await f.runtime.resume(run.id); await f.runtime.flush();
+  expect(paid).toHaveBeenCalledOnce();
+  limits = { ...limits, maxCostMicros: 950_000 };
+  await f.runtime.sendMessage(run.id, 'continue'); await f.runtime.flush();
+  expect(paid).toHaveBeenCalledTimes(2);
+  expect(f.runtime.get(run.id)).toMatchObject({ state: 'completed', execution: { reservedCostMicros: 950_000 }, budget: { used: { imageCalls: 2 } } });
+  expect(isAgentRun(f.saved.at(-1))).toBe(true);
+});
+
 it('stops a planned operation needing new input before reserving an image call', async () => {
   const f = fixture([{ ...resize, paid: true, budget: { imageCalls: 1 } }], {
     planner: async (run) => run.steps.length ? [] : [{ id: 'repeat', tool: 'resize', params: {} }],

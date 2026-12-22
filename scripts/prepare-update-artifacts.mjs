@@ -7,8 +7,9 @@ import { verifyUpdateSignatures } from './verify-update-signatures.mjs';
 const digest = (bytes, algorithm) => createHash(algorithm).update(bytes).digest('hex');
 const walk = async (root) => (await Promise.all((await readdir(root, { withFileTypes: true })).map(async (entry) => entry.isDirectory() ? walk(join(root, entry.name)) : entry.isFile() ? [join(root, entry.name)] : []))).flat();
 
-export const prepareUpdateArtifacts = async ({ input, output, platform, arch, version, baseUrl, notes = '', channel = 'stable', macIdentity, verifySignatures = verifyUpdateSignatures }) => {
+export const prepareUpdateArtifacts = async ({ input, output, platform, arch, version, baseUrl, notes = '', channel = 'stable', updateOnly = false, macIdentity, verifySignatures = verifyUpdateSignatures }) => {
   if (!['test', 'stable'].includes(channel)) throw new Error('INVALID_UPDATE_CHANNEL');
+  if (updateOnly && (platform !== 'win32' || channel !== 'test')) throw new Error('UPDATE_ONLY_REQUIRES_WINDOWS_TEST_CHANNEL');
   const base = new URL(baseUrl);
   const testHttp = channel === 'test' && base.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]', '118.25.196.78'].includes(base.hostname);
   if ((base.protocol !== 'https:' && !testHttp) || base.username || base.password || base.search || base.hash) throw new Error('HTTPS_UPDATE_BASE_REQUIRED');
@@ -28,7 +29,7 @@ export const prepareUpdateArtifacts = async ({ input, output, platform, arch, ve
     ? one((path) => basename(path) === `${appName}-darwin-${arch}-${version}.zip`)
     : one((path) => basename(path) === `${packageName}-${version}-full.nupkg`);
   if (!/^[A-Za-z0-9_.-]+$/u.test(basename(packagePath))) throw new Error('INVALID_PACKAGE_NAME');
-  const setupPath = platform === 'win32' ? one((path) => basename(path) === `${appName}-${version} Setup.exe`) : undefined;
+  const setupPath = platform === 'win32' && !updateOnly ? one((path) => basename(path) === `${appName}-${version} Setup.exe`) : undefined;
   const copied = [packagePath, ...(setupPath ? [setupPath] : [])];
   let feed;
   const publishedAt = new Date().toISOString();
@@ -72,7 +73,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const channel = process.env.DESIGNHUB_UPDATE_CHANNEL || 'stable';
     if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== `v${version}`) throw new Error('RELEASE_TAG_VERSION_MISMATCH');
     const input = platform === 'darwin' ? `out/make/zip/darwin/${arch}` : `out/make/squirrel.windows/${arch}`;
-    const directory = await prepareUpdateArtifacts({ input, output: 'out/updates', platform, arch, version, channel, macIdentity: process.env.DESIGNHUB_MAC_SIGN_IDENTITY, baseUrl: process.env.DESIGNHUB_UPDATE_BASE_URL, notes: process.env.DESIGNHUB_RELEASE_NOTES || '' });
+    const directory = await prepareUpdateArtifacts({ input, output: 'out/updates', platform, arch, version, channel, updateOnly: process.env.DESIGNHUB_UPDATE_ONLY === 'true', macIdentity: process.env.DESIGNHUB_MAC_SIGN_IDENTITY, baseUrl: process.env.DESIGNHUB_UPDATE_BASE_URL, notes: process.env.DESIGNHUB_RELEASE_NOTES || '' });
     process.stdout.write(`Prepared verified update artifacts: ${directory}\n`);
   } catch {
     process.stderr.write('Update artifact preparation failed. Check version, HTTPS origin, packages, signing and native verification configuration.\n');

@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { lstat, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defaultAgentSettings, type AgentSettings } from '../../platform/agent-contracts';
+import { isAgentExecutionLimits } from '../../features/agent/run-model';
 import { providerConnectionIds } from '../../features/providers/config';
 
 export const isAgentSettings = (value: unknown): value is AgentSettings => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const input = value as Record<string, unknown>;
-  if (Object.keys(input).some((key) => !['enabled', 'toolMode', 'providerId', 'search', 'context', 'contextMode'].includes(key)) || input.contextMode !== undefined && !['auto', 'manual'].includes(String(input.contextMode)) || typeof input.enabled !== 'boolean' || !['native', 'structured'].includes(String(input.toolMode)) || input.providerId !== undefined && !providerConnectionIds.includes(input.providerId as typeof providerConnectionIds[number]) || !input.search || typeof input.search !== 'object' || Array.isArray(input.search)) return false;
+  if (Object.keys(input).some((key) => !['enabled', 'toolMode', 'providerId', 'search', 'context', 'contextMode', 'executionLimits'].includes(key)) || input.contextMode !== undefined && !['auto', 'manual'].includes(String(input.contextMode)) || typeof input.enabled !== 'boolean' || !['native', 'structured'].includes(String(input.toolMode)) || input.providerId !== undefined && !providerConnectionIds.includes(input.providerId as typeof providerConnectionIds[number]) || !input.search || typeof input.search !== 'object' || Array.isArray(input.search)) return false;
+  if (input.executionLimits !== undefined && !isAgentExecutionLimits(input.executionLimits)) return false;
   if (input.context !== undefined) {
     if (!input.context || typeof input.context !== 'object' || Array.isArray(input.context)) return false;
     const context = input.context as Record<string, unknown>;

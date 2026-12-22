@@ -4,12 +4,15 @@ import type { DrawingReview } from '../../features/agent/drawing-quality';
 export type ImageAcceptanceCheck = { id: string; status: 'passed' | 'failed' | 'unverified'; description: string; method: 'metadata' | 'ocr' | 'vision' | 'vision-comparison'; evidence?: string };
 export type ImageAcceptance = { status: 'passed' | 'failed' | 'unverified'; checks: ImageAcceptanceCheck[] };
 export type AgentImageRequirements = { width?: number; height?: number; aspectRatio?: { width: number; height: number }; transparency?: boolean; text?: string[] };
+export const isDimensionCheck = (check: { method?: string; id: string }) =>
+  check.method === 'metadata' && ['dimensions', 'aspect-ratio'].includes(check.id);
 export const inspectAgentImage = async (input: {
   bytes: Uint8Array;
   before?: Uint8Array;
   expected?: AgentImageRequirements;
   recognize?: (bytes: Uint8Array) => Promise<{ text: string; confidence: number }>;
   visual?: () => Promise<DrawingReview>;
+  localResize?: boolean;
 }): Promise<ImageAcceptance> => {
   const checks: ImageAcceptanceCheck[] = [];
   const metadata = await sharp(Buffer.from(input.bytes), { animated: false }).metadata();
@@ -50,6 +53,12 @@ export const inspectAgentImage = async (input: {
       description: identical ? 'The correction returned the unchanged source image' : comparison?.summary ?? (verdict === 'improved' ? 'The previously failed image requirements now pass' : 'Improvement over the source image could not be verified'),
       ...(identical ? { evidence: 'IDENTICAL_IMAGE_BYTES' } : {}),
     });
+  }
+  if (input.localResize) {
+    const dimensions = checks.filter(isDimensionCheck);
+    const status = dimensions.length && dimensions.every(check => check.status === 'passed') ? 'passed' : 'failed';
+    checks.push({ id: 'correction-progress', method: 'metadata', status,
+      description: status === 'passed' ? 'Local resize now matches the required dimensions' : 'Local resize did not meet the required dimensions' });
   }
   return { status: checks.some((check) => check.status === 'failed') ? 'failed' : checks.some((check) => check.status === 'unverified') ? 'unverified' : 'passed', checks };
 };

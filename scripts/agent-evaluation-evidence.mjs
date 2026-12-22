@@ -51,8 +51,13 @@ export function measureObservations(directory, entries, cases) {
       runIds.add(run.id);
       scopes.set(run.id, run);
       if (run.state === 'running' && !incidents.hang) throw new Error('Unfinished run for ' + id);
-      if (run.state === 'completed' && run.plan && run.plan.completed < run.plan.items.length) {
-        incidents.falseCompletion = Math.max(1, incidents.falseCompletion);
+      if (run.state === 'completed' && run.plan) {
+        const deferred = new Set(run.delivery?.revisionTargetId
+          ? run.delivery.slots.filter(slot => slot.deferred && slot.id !== run.delivery.revisionTargetId).map(slot => slot.id) : []);
+        if (run.plan.items.some(item => item.state !== 'completed' && !(item.state === 'deferred' && deferred.has(item.id))) ||
+          run.plan.completed !== run.plan.items.filter(item => item.state === 'completed').length) {
+          incidents.falseCompletion = Math.max(1, incidents.falseCompletion);
+        }
       }
     }
     for (const project of projects) projectIds.add(project);

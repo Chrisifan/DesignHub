@@ -1,0 +1,21 @@
+{
+  "target": "Formelier 0.1.15 Windows x64 update only",
+  "typecheck": "passed",
+  "eslint": "passed",
+  "productionBuild": "passed",
+  "nativeChecks": {
+    "passed": 2,
+    "scope": [
+      "Electron storage startup",
+      "production main-bundle QR rendering"
+    ]
+  },
+  "unitIntegration": {
+    "numTotalTests": 2321,
+    "numPassedTests": 2318,
+    "numFailedTests": 0,
+    "numPendingTests": 3
+  },
+  "packaging": "Windows CI packages the runtime and uses the existing Squirrel ReleasePackage API to create a full nupkg without invoking Setup generation. Release preparation excludes Setup in explicit updateOnly mode. This opt-in is limited to the existing Windows test channel; stable signature requirements are unchanged.",
+  "limits": "Actual Windows release-package API execution and installed Squirrel upgrade require native validation. No server deployment or live Feishu authorization is claimed."
+}

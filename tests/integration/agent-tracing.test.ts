@@ -12,7 +12,9 @@ import { registerDesignAgentHandlers } from '../../src/desktop/ipc/register-desi
 
 it('traces a received message through a failed HTTP stream and a fresh successful follow-up', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'designhub-chain-'));
-  const writer = createAgentDiagnosticWriter(directory);
+  const write = createAgentDiagnosticWriter(directory);
+  let lastWrite = Promise.resolve();
+  const writer: typeof write = (event) => { lastWrite = write(event); return lastWrite; };
   let fail = true;
   const runtime = createAgentRunRuntime({ persist: async () => undefined, onDiagnostic: writer, withDiagnosticContext: withTraceContext,
     tools: [{ name: 'discuss', validate: () => true, execute: async () => ({ acceptance: { status: 'passed', checks: [] } }) }],
@@ -67,5 +69,9 @@ it('traces a received message through a failed HTTP stream and a fresh successfu
     const failed = requests.find((record) => record.outcome === 'http_error');
     expect(events).toContainEqual(expect.objectContaining({ event: 'planner.failed', error: expect.objectContaining({ requestId: failed.requestId, status: 524 }) }));
     expect(eventText + providerText).not.toContain('PRIVATE');
-  } finally { await runtime.shutdown(); await rm(directory, { recursive: true, force: true }); }
+  } finally {
+    await runtime.shutdown();
+    await lastWrite.catch(() => undefined);
+    await rm(directory, { recursive: true, force: true });
+  }
 });

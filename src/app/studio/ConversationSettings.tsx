@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { defaultAgentContext, defaultAgentSettings, type AgentSettings } from '../../platform/agent-contracts';
 import { agentContextMode, resolveAgentContext } from '../../features/agent/context-policy';
+import type { AgentPricedOperation } from '../../features/agent/run-model';
 import { publicModelContexts } from '../../features/providers/model-context';
 import type { ProviderConfigMap } from '../../features/providers/config';
 import { getDesktopApi } from '../../platform/runtime';
@@ -17,6 +18,10 @@ const contextFields = [
   ['modelContextTokens', '模型上下文窗口', 'Model context window'],
   ['reservedOutputTokens', '预留输出额度', 'Reserved output tokens'],
 ] as const;
+const costFields: [AgentPricedOperation, string, string][] = [
+  ['reasoningCalls', '单次推理', 'Per reasoning call'], ['imageCalls', '单次图像任务', 'Per image task'],
+  ['searches', '单次搜索', 'Per search'], ['extracts', '单次来源读取', 'Per source read'],
+];
 
 export const ConversationSettings = ({ locale, libraryId, readOnly = false, embedded = false }: Props) => {
   const [settings, setSettings] = useState(initialSettings);
@@ -80,6 +85,25 @@ export const ConversationSettings = ({ locale, libraryId, readOnly = false, embe
   const capacitySource = resolved.capacitySource === 'provider' ? t(locale, '服务商声明', 'Provider-declared limits')
     : resolved.capacitySource === 'catalog' ? t(locale, '官方模型资料表', 'Official model catalog')
     : t(locale, '容量未验证，当前使用保守预算。', 'Capacity unverified; using a conservative budget.');
+  const setExecutionLimit = (field: 'maxDurationSeconds' | 'maxCostMicros' | AgentPricedOperation, value: number) => {
+    const executionLimits = { ...settings.executionLimits };
+    const limit = Number.isFinite(value) ? (field === 'maxDurationSeconds' ? value : Math.round(value * 1_000_000)) : undefined;
+    if (field === 'maxDurationSeconds' || field === 'maxCostMicros') {
+      if (limit === undefined) delete executionLimits[field];
+      else executionLimits[field] = limit;
+    } else {
+      const rates = { ...executionLimits.ratesMicros };
+      if (limit === undefined) delete rates[field];
+      else rates[field] = limit;
+      if (Object.keys(rates).length) executionLimits.ratesMicros = rates;
+      else delete executionLimits.ratesMicros;
+    }
+    const next = { ...settings };
+    if (Object.keys(executionLimits).length) next.executionLimits = executionLimits;
+    else delete next.executionLimits;
+    setSettings(next); setStatus('ready');
+  };
+  const dollarInput = (micros: number | undefined) => micros === undefined ? '' : micros / 1_000_000;
   const save = async () => {
     if (disabled || saving.current) return;
     const token = generation.current;
@@ -130,6 +154,23 @@ export const ConversationSettings = ({ locale, libraryId, readOnly = false, embe
       <details className="settings-field-help"><summary>{t(locale, '查看内置模型资料', 'View built-in model catalog')}</summary>
         <div style={{ maxHeight: 260, overflow: 'auto' }}><table><thead><tr><th>{t(locale, '模型', 'Model')}</th><th>{t(locale, '上下文窗口', 'Context window')}</th><th>{t(locale, '最大输出', 'Maximum output')}</th></tr></thead><tbody>{publicModelContexts.map(model => <tr key={model.id} title={model.sourceUrl}><td>{model.name}</td><td>{model.contextWindow?.toLocaleString() ?? t(locale, '未核验', 'Unverified')}</td><td>{model.maxOutputTokens?.toLocaleString() ?? '—'}</td></tr>)}</tbody></table></div>
         <p>{t(locale, '资料表包含历史型号，用于识别和推荐预算，不代表服务商当前可用；服务商声明的限制优先。', 'The catalog includes historical models and does not guarantee current availability; provider-declared limits take precedence.')}</p>
+      </details>
+      <details className="settings-field-help">
+        <summary>{t(locale, '每轮执行上限', 'Per-request limits')}</summary>
+        <Field label={t(locale, '最长时间（秒）', 'Time limit (seconds)')}>
+          <input aria-label={t(locale, '最长时间（秒）', 'Time limit (seconds)')} type="number" min={1} max={86400} step={1} disabled={disabled}
+            value={settings.executionLimits?.maxDurationSeconds ?? ''} onChange={event => setExecutionLimit('maxDurationSeconds', event.target.valueAsNumber)} />
+        </Field>
+        <Field label={t(locale, '费用上限（美元）', 'Cost cap (USD)')}>
+          <input aria-label={t(locale, '费用上限（美元）', 'Cost cap (USD)')} type="number" min={0} max={1_000_000} step={0.000001} disabled={disabled}
+            value={dollarInput(settings.executionLimits?.maxCostMicros)} onChange={event => setExecutionLimit('maxCostMicros', event.target.valueAsNumber)} />
+        </Field>
+        <p>{t(locale, '时间从发送本轮请求起算。启用费用上限时，请按服务商价目填写每项调用的最高费用。没有费率的调用会暂停，预留金额与账单可能不同。',
+          'Time is measured from the start of the request. When using a cost cap, enter upper bounds from your provider prices. Calls without a rate pause, and reservations may differ from the final bill.')}</p>
+        <div className="provider-model-grid">{costFields.map(([key, zh, en]) => <Field key={key} label={t(locale, `${zh}费用上限（美元）`, `${en} ceiling (USD)`)}>
+          <input aria-label={t(locale, `${zh}费用上限（美元）`, `${en} ceiling (USD)`)} type="number" min={0} max={1_000_000} step={0.000001} disabled={disabled}
+            value={dollarInput(settings.executionLimits?.ratesMicros?.[key])} onChange={event => setExecutionLimit(key, event.target.valueAsNumber)} />
+        </Field>)}</div>
       </details>
       {embedded && <h2 className="settings-group-title settings-group-title--separated">{t(locale, '联网搜索', 'Web search')}</h2>}
       <Field label={t(locale, '启用联网搜索', 'Enable web search')}><input className="settings-switch" aria-label={t(locale, '启用联网搜索', 'Enable web search')} type="checkbox" disabled={disabled} checked={settings.search.enabled} onChange={(event) => { setSettings({ ...settings, search: { ...settings.search, enabled: event.target.checked } }); setStatus('ready'); }} /></Field>

@@ -22,6 +22,8 @@ export const createAgentDiagnosticWriter = (directory: string) => {
     if (input.usageSource && ['provider', 'estimated'].includes(input.usageSource)) record.usageSource = input.usageSource;
     if (input.compactionStatus && ['running', 'completed', 'failed'].includes(input.compactionStatus)) record.compactionStatus = input.compactionStatus;
     if (input.taskIds) record.taskIds = input.taskIds.filter(token).slice(0, 512);
+    if (input.downloadPhase === 'headers' || input.downloadPhase === 'body') record.downloadPhase = input.downloadPhase;
+    for (const key of ['receivedBytes', 'contentLength'] as const) if (Number.isSafeInteger(input[key]) && input[key]! >= 0) record[key] = input[key];
     if (input.error) {
       const error: Record<string, unknown> = {};
       for (const key of ['code', 'kind', 'providerCode', 'requestId'] as const) if (token(input.error[key])) error[key] = input.error[key];

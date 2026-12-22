@@ -109,7 +109,7 @@ export const normalizeProviderImageResults = async (
     if (!metadata.width || !metadata.height) throw new Error('INVALID_PROVIDER_IMAGE');
     if (input.tool === 'expand') {
       const bytes = await normalizeExpandedImageResult(generated.bytes, target.width, target.height);
-      return bytes === generated.bytes ? image : { base64: Buffer.from(bytes).toString('base64'), mimeType: 'image/png' };
+      return { base64: Buffer.from(bytes).toString('base64'), mimeType: bytes === generated.bytes ? generated.mimeType : 'image/png' };
     }
     const frame = input.providerCanvas;
     const providerTarget = frame ?? target;
@@ -123,6 +123,11 @@ export const normalizeProviderImageResults = async (
       expectedWidth: target.width, expectedHeight: target.height, actualWidth: metadata.width, actualHeight: metadata.height,
       ...(frame ? { providerWidth: frame.width, providerHeight: frame.height } : {}),
     } });
+    const mask = input.originalMask ?? input.mask;
+    const composite = (!input.tool || input.tool === 'inpaint' || input.tool === 'remove-watermark') && source && mask;
+    if (!frame && !composite && metadata.width === target.width && metadata.height === target.height) {
+      return { base64: Buffer.from(generated.bytes).toString('base64'), mimeType: generated.mimeType };
+    }
     let bytes: Buffer = Buffer.from(generated.bytes);
     if (frame) {
       // Undo only the known input padding, never infer a crop from an arbitrary provider result.
@@ -134,8 +139,7 @@ export const normalizeProviderImageResults = async (
     if (!frame || frame.contentWidth !== target.width || frame.contentHeight !== target.height) {
       bytes = await sharp(bytes, { animated: false }).resize({ width: target.width, height: target.height, fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
     }
-    const mask = input.originalMask ?? input.mask;
-    if ((!input.tool || input.tool === 'inpaint' || input.tool === 'remove-watermark') && source && mask) {
+    if (composite && source && mask) {
       const original = await sharp(Buffer.from(await source.arrayBuffer())).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
       const edited = await sharp(bytes).ensureAlpha().raw().toBuffer();
       const alpha = await sharp(Buffer.from(await mask.arrayBuffer())).resize(target.width, target.height, { fit: 'fill', kernel: 'nearest' }).ensureAlpha().extractChannel('alpha').raw().toBuffer();
@@ -148,9 +152,7 @@ export const normalizeProviderImageResults = async (
         }
       }
       bytes = await sharp(original.data, { raw: { width: target.width, height: target.height, channels: 4 } }).png().toBuffer();
-    } else if (!frame && metadata.width === target.width && metadata.height === target.height) return input.tool
-      ? image
-      : { base64: Buffer.from(generated.bytes).toString('base64'), mimeType: generated.mimeType };
+    }
     return { base64: bytes.toString('base64'), mimeType: 'image/png' };
   }));
 };
