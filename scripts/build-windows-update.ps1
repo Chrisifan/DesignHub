@@ -45,7 +45,9 @@ try {
     foreach ($entry in Get-ChildItem -LiteralPath $stagedApp) {
       $writer.WriteStartElement('file')
       $writer.WriteAttributeString('src', $(if ($entry.PSIsContainer) { "$($entry.Name)\**" } else { $entry.Name }))
-      $writer.WriteAttributeString('target', $(if ($entry.PSIsContainer) { "lib\net45\$($entry.Name)" } else { 'lib\net45' }))
+      # Exact source files require an explicit target filename. NuGet otherwise
+      # treats lib\net45 as a file part, conflicting with all nested contents.
+      $writer.WriteAttributeString('target', "lib\net45\$($entry.Name)")
       $writer.WriteEndElement()
     }
     $writer.WriteEndElement()
