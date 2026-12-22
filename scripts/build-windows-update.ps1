@@ -62,9 +62,29 @@ try {
   $assembly = [Reflection.Assembly]::LoadFrom((Join-Path $vendor 'Squirrel.exe'))
   $releaseType = $assembly.GetType('Squirrel.ReleasePackage', $true)
   $inputPackage = Join-Path $work "formelier.$version.nupkg"
-  $release = [Activator]::CreateInstance($releaseType, [object[]]@($inputPackage, $false))
+  Write-Host "Bundled Squirrel constructors: $($releaseType.GetConstructors() -join '; ')"
+  $constructor = $releaseType.GetConstructor([type[]]@([string]))
+  if ($null -ne $constructor) {
+    $release = $constructor.Invoke([object[]]@([string]$inputPackage))
+  } else {
+    $constructor = $releaseType.GetConstructor([type[]]@([string], [bool]))
+    if ($null -eq $constructor) { throw 'UNSUPPORTED_SQUIRREL_RELEASE_CONSTRUCTOR' }
+    $release = $constructor.Invoke([object[]]@([string]$inputPackage, $false))
+  }
   $releasePath = Join-Path $output "formelier-$version-full.nupkg"
-  $null = $release.CreateReleasePackage($releasePath, $work, $null, $null)
+  $methods = @($releaseType.GetMethods() | Where-Object { $_.Name -eq 'CreateReleasePackage' })
+  Write-Host "Bundled Squirrel release methods: $($methods -join '; ')"
+  $method = $methods | Where-Object { $_.GetParameters().Count -ge 2 -and $_.GetParameters()[0].ParameterType -eq [string] -and $_.GetParameters()[1].ParameterType -eq [string] } | Select-Object -First 1
+  if ($null -eq $method) { throw 'UNSUPPORTED_SQUIRREL_RELEASE_METHOD' }
+  $arguments = [object[]]::new($method.GetParameters().Count)
+  $arguments[0] = $releasePath
+  $arguments[1] = $work
+  for ($index = 2; $index -lt $arguments.Length; $index++) {
+    $parameter = $method.GetParameters()[$index]
+    if (-not $parameter.IsOptional) { throw 'UNSUPPORTED_SQUIRREL_RELEASE_PARAMETER' }
+    $arguments[$index] = [Type]::Missing
+  }
+  $null = $method.Invoke($release, $arguments)
   if (-not (Test-Path -LiteralPath $releasePath)) { throw 'RELEASE_PACKAGE_MISSING' }
   $hash = (Get-FileHash -LiteralPath $releasePath -Algorithm SHA1).Hash.ToLowerInvariant()
   $size = (Get-Item -LiteralPath $releasePath).Length
