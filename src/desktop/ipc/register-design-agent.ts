@@ -44,6 +44,14 @@ export const registerDesignAgentHandlers = (options: {
   };
   options.ipc.handle(channels.settingsLoad, (event) => trusted(event) ? options.loadSettings() : null);
   options.ipc.handle(channels.settingsSave, (event, input) => trusted(event) && isAgentSettings(input) ? options.saveSettings(input) : false);
+  // The sidebar uses library-scoped runtime status. Conversation reads use the project-scoped handler below.
+  options.ipc.handle(channels.listActivity, async (event, libraryId) => {
+    const library = options.getLibrary();
+    if (!trusted(event) || !library || library.library.libraryId !== libraryId) return null;
+    const { runtime } = await options.resolveService(library);
+    if (options.getLibrary() !== library || !trusted(event)) return null;
+    return runtime.listActivity(library.library.libraryId);
+  });
   options.ipc.handle(channels.list, async (event, input) => {
     let ctx;
     try { ctx = await context(event, input); }

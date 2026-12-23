@@ -34,7 +34,8 @@ it.each(['valid', 'correction', 'wrong-ratio'] as const)('restores an original w
     provider.editImage.mockReset();
     provider.editImage.mockImplementation(async (request: { image: Blob; size?: string; prompt: string }) => {
       expect(request.size).toBe('1536x1024');
-      expect(request.prompt).toContain('Transport canvas instruction');
+      expect(request.prompt).toContain('Return the full supplied 1536x1024 canvas.');
+      expect(request.prompt).toContain('leave the padding intact');
       const bytes = mode === 'wrong-ratio' ? await sharp({ create: { width: 1024, height: 1024, channels: 3, background: 'pink' } }).png().toBuffer() : Buffer.from(await request.image.arrayBuffer());
       return { images: [{ base64: bytes.toString('base64'), mimeType: 'image/png' }], cost: null };
     });

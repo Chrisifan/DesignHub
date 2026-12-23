@@ -64,6 +64,32 @@ const designs = [
   { id: 'c', width: 400, height: 300 },
 ];
 
+it('delivers changed canvas dimensions once during native window resize', () => {
+  let resize!: () => void;
+  const disconnect = vi.fn();
+  vi.stubGlobal('ResizeObserver', new Proxy(vi.fn(), {
+    construct: (_target, [callback]) => {
+      resize = callback;
+      return { observe: vi.fn(), disconnect };
+    },
+  }));
+  try {
+    const onReady = vi.fn();
+    const view = render(<ProjectCanvasStage projectId="project" designs={[]} onSelect={vi.fn()} onReady={onReady} />);
+    const stage = screen.getByTestId('project-canvas-stage');
+    Object.defineProperties(stage, { clientWidth: { value: 1280 }, clientHeight: { value: 800 } });
+    onReady.mockClear();
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+      resize();
+      resize();
+    });
+    expect(onReady).toHaveBeenCalledExactlyOnceWith({ width: 1280, height: 800 });
+    view.unmount();
+    expect(disconnect).toHaveBeenCalledOnce();
+  } finally { vi.unstubAllGlobals(); }
+});
+
 describe('canvas asset lifetime across polling snapshots', () => {
   const originalApi = window.designhub;
   afterEach(() => { window.designhub = originalApi; vi.unstubAllGlobals(); vi.restoreAllMocks(); });

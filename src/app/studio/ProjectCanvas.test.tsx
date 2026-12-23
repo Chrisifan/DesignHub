@@ -24,9 +24,12 @@ type StageMockProps = {
   children?: ReactNode;
 };
 
+const stageRendered = vi.hoisted(() => vi.fn());
 vi.mock('./ProjectCanvasStage', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./ProjectCanvasStage')>()),
-  ProjectCanvasStage: ({ designs, selectedDesignIds = [], pendingDesigns = [], onSelect, onAddToConversation, onCanvasBackground, onImportImages, onImageContextMenu }: StageMockProps) => (
+  ProjectCanvasStage: ({ designs, selectedDesignIds = [], pendingDesigns = [], onSelect, onAddToConversation, onCanvasBackground, onImportImages, onImageContextMenu }: StageMockProps) => {
+    stageRendered();
+    return (
     <div
       aria-label="设计画布内容"
       data-testid="project-canvas-stage"
@@ -49,7 +52,8 @@ vi.mock('./ProjectCanvasStage', async (importOriginal) => ({
         </button>
       ))}
     </div>
-  ),
+    );
+  },
 }));
 
 const openImageMenu = (target?: HTMLElement) => {
@@ -136,6 +140,48 @@ const renderProjectCanvasWithTasks = (
     />,
   );
 };
+
+it('updates the project draft without rendering the canvas and submits the latest text', async () => {
+  const submit = vi.fn(async () => null);
+  renderProjectCanvasWithTasks([], submit);
+  await act(async () => {});
+  stageRendered.mockClear();
+  const textarea = screen.getByRole('textbox', { name: '设计需求' });
+  fireEvent.change(textarea, { target: { value: 'blue' } });
+  fireEvent.change(textarea, { target: { value: 'blue poster' } });
+  expect(textarea).toHaveValue('blue poster');
+  expect(stageRendered).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '发送' })); });
+  expect(submit).toHaveBeenCalledExactlyOnceWith('blue poster', [], { defaultImageCount: 1 });
+  expect(textarea).toHaveValue('blue poster');
+});
+
+it('loads designs and selection together without two project metadata reads', async () => {
+  const design: ProjectDesign = { id: 'poster', title: 'Poster', assetId: 'asset', sourceTaskId: 'task', width: 800, height: 600, createdAt: '' };
+  const canvasLayout: ProjectCanvasLayout = { viewport: { zoom: 1, offsetX: 0, offsetY: 0 }, nodes: { poster: { x: 0, y: 0 } }, selectedDesignIds: ['poster'] };
+  const getProjectMetadata = vi.fn(async () => ({ projectId: 'project', name: 'Project', createdAt: '', updatedAt: '', designs: [design], canvasLayout }));
+  const listProjectDesigns = vi.fn(async () => [design]);
+  const loadProjectCanvasLayout = vi.fn(async () => canvasLayout);
+  window.designhub = { getProjectMetadata, listProjectDesigns, loadProjectCanvasLayout, listTasks: async () => [] };
+  render(<ProjectCanvas locale="en" libraryId="library" project={{ id: 'project', name: 'Project', enName: 'Project', description: '', enDescription: '', designers: [], artwork: 'blank' }} readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitConversation={vi.fn()} />);
+  expect(await screen.findByRole('button', { name: '设计稿 Poster' })).toHaveAttribute('aria-pressed', 'true');
+  expect(getProjectMetadata).toHaveBeenCalledExactlyOnceWith('library', 'project');
+  expect(listProjectDesigns).not.toHaveBeenCalled();
+  expect(loadProjectCanvasLayout).not.toHaveBeenCalled();
+});
+
+it('leaves the canvas idle while polling returns unchanged tool activity', async () => {
+  vi.useFakeTimers();
+  const entry = { id: 'copy', projectId: 'project', designId: 'poster', title: 'Poster', tool: 'copy-image' as const, state: 'completed' as const, createdAt: '', updatedAt: '' };
+  const listToolActivities = vi.fn(async () => [{ ...entry }]);
+  window.designhub = { listToolActivities };
+  render(<ProjectCanvas locale="en" libraryId="library" project={{ id: 'project', name: 'Project', enName: 'Project', description: '', enDescription: '', designers: [], artwork: 'blank' }} readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitConversation={vi.fn()} />);
+  await act(async () => {});
+  stageRendered.mockClear();
+  await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+  expect(listToolActivities).toHaveBeenCalledTimes(2);
+  expect(stageRendered).not.toHaveBeenCalled();
+});
 
 it('loads completed image slots with the fast task poll before removing their canvas placeholders', async () => {
   vi.useFakeTimers();

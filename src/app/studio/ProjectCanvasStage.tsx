@@ -279,20 +279,22 @@ export const ProjectCanvasStage = ({
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    let measured: CanvasSize | undefined;
     const update = (): void => {
       const next = { width: Math.max(320, host.clientWidth), height: Math.max(360, host.clientHeight) };
+      if (measured?.width === next.width && measured.height === next.height) return;
+      measured = next;
       setSize(next);
       onReady?.(next);
     };
     update();
-    window.addEventListener('resize', update);
-    if (typeof ResizeObserver === 'undefined') return () => window.removeEventListener('resize', update);
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', update);
+      return () => window.removeEventListener('resize', update);
+    }
     const observer = new ResizeObserver(update);
     observer.observe(host);
-    return () => {
-      window.removeEventListener('resize', update);
-      observer.disconnect();
-    };
+    return () => observer.disconnect();
   }, [onReady]);
 
   useEffect(() => {

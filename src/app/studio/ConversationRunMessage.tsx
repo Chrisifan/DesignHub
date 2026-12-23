@@ -1,5 +1,6 @@
 import { agentRecoveredStepIds } from '../../features/agent/run-recovery';
 import { agentMissingDeliverySlots } from '../../features/agent/run-delivery';
+import { isFaceOnlyEdit, preservesImageSubject } from '../../features/agent/image-edit-prompt';
 import { useEffect, useRef, useState } from 'react';
 import { type AgentRun, type AgentStep } from '../../features/agent/run-model';
 import type { EvidenceSource } from '../../features/agent/evidence';
@@ -152,6 +153,9 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
     : runningStep?.imageResultStage === 'saving' ? t(locale, '正在保存到画布', 'Saving to canvas') : undefined;
   const processLabel = waitingApproval ? t(locale, '等待确认后继续', 'Waiting for approval to continue') : !processLive ? t(locale, '处理过程', 'Process') : activeCompaction ? t(locale, '正在整理历史上下文', 'Compacting conversation history') : replyingStep ? t(locale, '正在整理回复', 'Preparing a response') : thinking && currentProgress?.kind === 'reply' ? t(locale, '正在整理回复', 'Preparing a response') : thinking ? hasCompletedAction ? t(locale, '正在规划下一个步骤', 'Planning the next step') : t(locale, '正在规划处理步骤', 'Planning the steps') : runningStep?.tool === 'inspect-image' && runningStep.params.purpose === 'reference' ? t(locale, '正在理解参考图', 'Understanding reference images') : runningStep?.tool === 'inspect-image' ? t(locale, '正在检查生成结果', 'Checking generated result') : resultStage ?? (['generate-image', 'edit-image', 'inpaint', 'replace-background'].includes(runningStep?.tool ?? '') ? t(locale, '正在作图', 'Drawing') : t(locale, '正在处理', 'Processing'));
   const needsInput = !historical && run.state === 'waiting-input';
+  const waitingSubjectEdit = needsInput && run.pauseReason === 'AGENT_MASK_REQUIRED' && run.steps.find((step) =>
+    step.state === 'waiting-input' && step.tool === 'edit-image' && !isFaceOnlyEdit(step.params) &&
+    preservesImageSubject((run.messages?.find((message) => message.id === step.messageId) ?? run.messages?.at(-1))?.text ?? run.goal));
   const plan = run.plan?.messageId === run.messages?.at(-1)?.id ? run.plan : undefined;
   const hasDeliveryProgress = plan && (plan.items.length > 1 || run.delivery?.slots.some(slot => slot.formats)) &&
     (plan.items.some(item => item.state !== 'pending') || needsInput || run.state === 'partial');
@@ -182,7 +186,7 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
       </li>)}
       {processSteps.map((step) => {
         if (step.tool === 'discuss') return <li key={step.id} className="conversation-run__thinking"><AnalysisMessageBody text={step.summary!} /></li>;
-        const needsMask = !historical && run.state === 'waiting-input' && step.state === 'waiting-input' && (step.tool === 'inpaint' || step.tool === 'remove-watermark' || step.errorCode === 'AGENT_MASK_REQUIRED' || step.tool === 'edit-image' && run.pauseReason === 'AGENT_MASK_REQUIRED');
+        const needsMask = needsInput && step !== waitingSubjectEdit && step.state === 'waiting-input' && (step.tool === 'inpaint' || step.tool === 'remove-watermark' || step.errorCode === 'AGENT_MASK_REQUIRED' || step.tool === 'edit-image' && run.pauseReason === 'AGENT_MASK_REQUIRED');
         return <li key={step.id} data-step-state={step.state}>
           <div className="conversation-run__step-line"><Icon name={step.state === 'completed' ? 'check' : ['failed', 'unknown', 'blocked'].includes(step.state) ? 'circle-alert' : 'clock'} size={12} />
           <span className={step.state === 'running' ? 'agent-progress-text' : undefined}>{agentRunStepLabel(locale, step)}</span><small>{recovered.has(step.id) ? t(locale, '已恢复', 'Recovered') : textFor(locale, step.state)}</small></div>
@@ -210,8 +214,9 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
       })}</ol>
     </details>}
     {!historical && run.pendingGuidance && <p className="conversation-run__muted" role="status">{t(locale, '已收到补充要求，当前操作完成后采用新方向。', 'Guidance received. It will apply after the current operation.')}</p>}
-    {(needsInput || run.state === 'partial') && run.pauseReason && !pending.some((approval) => approval.reason === run.pauseReason) && <p>{textFor(locale, run.pauseReason)}</p>}
-    {needsInput && missingSlots.length > 0 && <p>{t(locale, `尚缺 ${missingSlots.length} 张图片，已有结果保留。`, `${missingSlots.length} requested images are still missing. Existing results are retained.`)}</p>}
+    {waitingSubjectEdit && <button type="button" disabled={disabled || otherActive} onClick={() => { void control({ action: 'resume' }); }}>{t(locale, '继续编辑', 'Continue editing')}</button>}
+    {!waitingSubjectEdit && (needsInput || run.state === 'partial') && run.pauseReason && !pending.some((approval) => approval.reason === run.pauseReason) && <p>{textFor(locale, run.pauseReason)}</p>}
+    {needsInput && !waitingSubjectEdit && missingSlots.length > 0 && <p>{t(locale, `尚缺 ${missingSlots.length} 张图片，已有结果保留。`, `${missingSlots.length} requested images are still missing. Existing results are retained.`)}</p>}
     {run.state === 'completed' && plan?.items.some(item => item.state === 'deferred') &&
       <p className="conversation-run__muted">{t(locale, '其余待生成项已保留。发送“继续”可接着处理。', 'Remaining images are deferred. Send “continue” to finish them.')}</p>}
     {qualitySummary && <p className="conversation-run__quality" data-passed={run.acceptance.status === 'passed'}>

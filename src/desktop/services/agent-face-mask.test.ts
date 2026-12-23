@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { expect, it } from 'vitest';
 import sharp from 'sharp';
-import { createFaceEditMask, isFaceOnlyEdit } from './agent-face-mask';
+import { isFaceOnlyEdit } from '../../features/agent/image-edit-prompt';
+import { createFaceEditMask } from './agent-face-mask';
 
 const image = () => sharp({ create: { width: 100, height: 100, channels: 3, background: '#abcdef' } }).png().toBuffer();
 const located = { status: 'located', outline: [[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]], protectedPolygons: [[[0.45, 0.2], [0.55, 0.2], [0.55, 0.65], [0.45, 0.65]]] };

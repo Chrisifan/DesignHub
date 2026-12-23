@@ -48,6 +48,18 @@ export type AgentCanvasContext = {
   selection?: { designId: string; regions: Region[] };
 };
 export type AgentRunMessage = { id: string; role: 'user'; text: string; createdAt: string; assetIds?: string[]; canvas?: AgentCanvasContext };
+export type AgentRunActivity = Pick<AgentRun, 'id' | 'libraryId' | 'projectId' | 'state' | 'revision' | 'updatedAt'> & {
+  childTaskIds: string[];
+};
+export const agentRunActivity = (run: AgentRun): AgentRunActivity => ({
+  id: run.id,
+  libraryId: run.libraryId,
+  projectId: run.projectId,
+  state: run.state,
+  revision: run.revision,
+  updatedAt: run.updatedAt,
+  childTaskIds: run.steps.flatMap((step) => step.taskIds ?? []),
+});
 export type AgentRunProgress = { text: string; messageId?: string; kind?: 'thinking' | 'reply'; stepId?: string };
 export type AgentContextSummary = { text: string; coveredThroughMessageId: string; revision: number; createdAt: string };
 export type AgentContextUsage = { inputTokens: number; inputBudget?: number; capacitySource?: 'provider' | 'catalog' | 'manual' | 'fallback'; outputTokens?: number; totalTokens?: number; contextWindow: number; source: 'provider' | 'estimated'; model?: string; requestId?: string; plannerCallId?: string; timestamp: string };

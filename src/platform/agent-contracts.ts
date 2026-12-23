@@ -1,4 +1,4 @@
-import type { AgentRun, AgentBudgetLimits, AgentRunPreferences, AgentCanvasContext, AgentExecutionLimits } from '../features/agent/run-model';
+import type { AgentRun, AgentRunActivity, AgentBudgetLimits, AgentRunPreferences, AgentCanvasContext, AgentExecutionLimits } from '../features/agent/run-model';
 import type { ProviderConnectionId } from '../features/providers/config';
 import type { ProjectMemoryEntry, ProjectMemoryScope } from '../features/agent/project-memory';
 import type { EvidenceSource } from '../features/agent/evidence';
@@ -15,6 +15,7 @@ export type ClientAgentDiagnostic = { traceId: string; libraryId?: string; proje
 export type AgentDesktopApi = {
   recordAgentDiagnostic?: (input: ClientAgentDiagnostic) => Promise<boolean>;
   onAgentRunChanged?: (listener: (run: AgentRun) => void) => () => void;
+  listAgentRunActivity?: (libraryId: string) => Promise<AgentRunActivity[] | null>;
   listAgentRuns?: (input: ProjectMemoryScope) => Promise<AgentRun[] | null>;
   submitAgentRun?: (input: ProjectMemoryScope & { goal: string }) => Promise<AgentRun | null>;
   sendAgentMessage?: (input: AgentMessageInput) => Promise<AgentRun | null>;

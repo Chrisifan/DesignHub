@@ -214,19 +214,45 @@ describe('image task result dimensions', () => {
   });
 });
 
-it.each([{ width: 1611, height: 603 }, { width: 603, height: 1611 }])('preserves an unusually shaped drawing edit through a compatible padded provider canvas (%j)', async ({ width, height }) => {
+it.each([{ width: 1611, height: 603 }, { width: 1280, height: 2005 }])('restores the original drawing size from the prepared provider request (%j)', async ({ width, height }) => {
   const bytes = await sharp({ create: { width, height, channels: 4, background: '#336699' } }).png().toBuffer();
   const prepared = await taskServiceFactory.prepareProviderImageEdit({ projectId: 'project', connectionId: 'images', prompt: 'Adjust the title colors', image: new NodeBlob([new Uint8Array(bytes).buffer]) as unknown as Blob, size: `${width}x${height}` });
   expect(prepared.size).toBe(width > height ? '1536x1024' : '1024x1536');
   expect(prepared.providerCanvas).toBeDefined();
   const sent = Buffer.from(await prepared.image.arrayBuffer());
   expect(await sharp(sent).metadata()).toMatchObject(width > height ? { width: 1536, height: 1024 } : { width: 1024, height: 1536 });
-  const restored = await taskServiceFactory.normalizeProviderImageResults({ targetSize: { width, height }, providerCanvas: prepared.providerCanvas }, [{ base64: sent.toString('base64') }], async () => ({ bytes: sent, mimeType: 'image/png' }));
+  const restored = await taskServiceFactory.normalizeProviderImageResults(prepared, [{ base64: sent.toString('base64') }], async () => ({ bytes: sent, mimeType: 'image/png' }));
   const result = await sharp(Buffer.from(restored[0]!.base64!, 'base64')).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   expect(result.info).toMatchObject({ width, height });
   for (const offset of [0, Math.floor(width * height / 2) * 4, (width * height - 1) * 4]) {
     expect([...result.data.subarray(offset, offset + 4)]).toEqual([51, 102, 153, 255]);
   }
+});
+
+it('keeps the source and mask in the same provider frame and preserves protected source pixels', async () => {
+  const width = 80;
+  const height = 160;
+  const source = await sharp({ create: { width, height, channels: 3, background: '#123456' } }).png().toBuffer();
+  const mask = rasterizeMask({ width, height, shapes: [{ kind: 'rectangle', region: { x: 0, y: 0, width: 20, height } }] });
+  const prepared = await taskServiceFactory.prepareProviderImageEdit({
+    projectId: 'project', connectionId: 'images', prompt: 'Brighten the left background',
+    image: new NodeBlob([new Uint8Array(source).buffer]) as unknown as Blob,
+    mask: new NodeBlob([new Uint8Array(mask.bytes).buffer]) as unknown as Blob,
+    size: `${width}x${height}`,
+  });
+  const frame = prepared.providerCanvas!;
+  const maskAlpha = await sharp(Buffer.from(await prepared.mask!.arrayBuffer())).extractChannel('alpha').raw().toBuffer({ resolveWithObject: true });
+  expect(maskAlpha.info).toMatchObject({ width: frame.width, height: frame.height });
+  const firstRow = (frame.top + 10) * frame.width;
+  expect(maskAlpha.data[firstRow + frame.left - 1]).toBe(255);
+  expect(maskAlpha.data[firstRow + frame.left + 10]).toBe(0);
+  const providerBytes = await sharp({ create: { width: frame.width, height: frame.height, channels: 3, background: '#fedcba' } }).png().toBuffer();
+  const [restored] = await taskServiceFactory.normalizeProviderImageResults(prepared, [{ base64: providerBytes.toString('base64') }],
+    async () => ({ bytes: providerBytes, mimeType: 'image/png' }));
+  const result = await sharp(Buffer.from(restored!.base64!, 'base64')).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  expect(result.info).toMatchObject({ width, height });
+  expect([...result.data.subarray(0, 4)]).toEqual([254, 220, 186, 255]);
+  expect([...result.data.subarray(40 * 4, 41 * 4)]).toEqual([18, 52, 86, 255]);
 });
 
 it('keeps provider source and mask aligned while retaining original raster dimensions', async () => {

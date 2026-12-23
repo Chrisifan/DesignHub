@@ -176,6 +176,20 @@ it('chooses an export folder inline then continues the waiting output', async ()
   await waitFor(() => expect(controlAgentRun).toHaveBeenCalledWith(expect.objectContaining({ action: 'resume', runId: 'run' })));
 });
 
+it('offers a direct resume for an older subject edit that was waiting for a mask', async () => {
+  const goal = '后面的城堡鲜亮一点，翅膀更大一点 不要改变人';
+  const task: AgentRun = { ...run, goal, approvals: [], state: 'waiting-input', pauseReason: 'AGENT_MASK_REQUIRED', steps: [
+    { id: 'waiting', tool: 'edit-image', params: { sourceAssetId: 'source' }, dependsOn: [], state: 'waiting-input', attempt: 1 },
+  ] };
+  const controlAgentRun = vi.fn(async () => task);
+  window.designhub = { controlAgentRun };
+  render(<ConversationRunMessage run={task} locale="zh-CN" readOnly={false} notify={vi.fn()} />);
+  expect(screen.queryByText('请为编辑选择遮罩图片。')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '绘制遮罩' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+  await waitFor(() => expect(controlAgentRun).toHaveBeenCalledWith({ action: 'resume', runId: task.id, libraryId: task.libraryId, projectId: task.projectId }));
+});
+
 it.each(['inpaint', 'edit-image'] as const)('draws and imports a mask for the waiting %s source image', async (tool) => {
   const source = { id: 'source-1', name: 'Source', format: 'PNG' as const, mimeType: 'image/png', contentHash: '0'.repeat(64), managed: true, decode: { width: 20, height: 10 } };
   const task: AgentRun = { ...run,  state: 'waiting-input', pauseReason: 'AGENT_MASK_REQUIRED', steps: [

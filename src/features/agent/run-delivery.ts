@@ -174,7 +174,7 @@ export const bindAgentDeliverySlot = (run: AgentRun, step: AgentStep): void => {
   step.deliverySlotId = slotId;
 };
 
-/** A model may clarify separate targets before dispatch; explicit user file quantities stay authoritative. */
+/** A model can map explicitly separate edit targets to files before dispatch. */
 export const resolvePlannedAgentDelivery = (run: AgentRun, value: unknown): AgentDelivery => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('AGENT_DELIVERY_INVALID');
   const spec = value as Record<string, unknown>;
@@ -192,5 +192,13 @@ export const resolvePlannedAgentDelivery = (run: AgentRun, value: unknown): Agen
     return { ...fixed, id: slot.id, brief: slot.brief, ...(typeof slot.sourceAssetId === 'string' ? { sourceAssetId: slot.sourceAssetId } : {}) };
   });
   if (new Set(slots.map((slot) => slot.id)).size !== slots.length) throw new Error('AGENT_DELIVERY_INVALID');
+  if (requested === undefined && slots.length > (defaults?.expectedImageCount ?? 1)) {
+    const distinctSources = new Set(slots.map(slot => slot.sourceAssetId));
+    const explicitlySeparateTargets = /分别|各自|每(?:张|幅)|(?:全部|都)(?:要|得)?(?:修改|调整|编辑)|\b(?:each|separately)\b/iu.test(message.text)
+      || new Set(message.text.match(/\d+\s*号机/gu)).size >= slots.length;
+    if (!['edit', 'review'].includes(defaults?.mode ?? '') || !explicitlySeparateTargets
+      || distinctSources.has(undefined) || distinctSources.size !== slots.length) throw new Error('AGENT_DELIVERY_INVALID');
+  }
+  if (defaults?.expectedImageCount === 1 && slots.length === 1) slots[0]!.brief = defaults.slots[0]!.brief;
   return { ...defaults, messageId: message.id, mode: defaults?.mode ?? 'create', expectedImageCount: Number(spec.expectedImageCount), slots };
 };

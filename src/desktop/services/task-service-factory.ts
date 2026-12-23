@@ -63,6 +63,9 @@ export const expectedImageResultSize = (
     return { width: Number(input.toolParams?.width), height: Number(input.toolParams?.height) };
   }
   if (!input.tool && (input.originalMask ?? input.mask) && sourceMetadata?.width && sourceMetadata.height) return { width: sourceMetadata.width, height: sourceMetadata.height };
+  if (!input.tool && input.providerCanvas) return input.projectDesign ?? input.targetSize ?? (
+    sourceMetadata?.width && sourceMetadata.height ? { width: sourceMetadata.width, height: sourceMetadata.height } : undefined
+  );
   if (['remove-background', 'replace-background', 'inpaint', 'remove-watermark'].includes(input.tool ?? '')) {
     if (input.projectDesign) return { width: input.projectDesign.width, height: input.projectDesign.height };
     if (sourceMetadata?.width && sourceMetadata.height) return { width: sourceMetadata.width, height: sourceMetadata.height };
@@ -92,7 +95,7 @@ export const normalizeProviderImageResults = async (
   signal?: AbortSignal,
 ): Promise<GeneratedImage[]> => {
   signal?.throwIfAborted();
-  if ((!input.tool && !input.targetSize && !(input.originalMask ?? input.mask)) || input.tool === 'resize') return [...images];
+  if ((!input.tool && !input.targetSize && !input.providerCanvas && !(input.originalMask ?? input.mask)) || input.tool === 'resize') return [...images];
   const source = input.originalImage ?? input.image;
   const sourceMetadata = source ? await sharp(Buffer.from(await source.arrayBuffer()), { animated: false }).metadata() : undefined;
   const target = expectedImageResultSize(input, sourceMetadata);
@@ -137,7 +140,12 @@ export const normalizeProviderImageResults = async (
       bytes = await sharp(bytes).extract({ left: frame.left, top: frame.top, width: frame.contentWidth, height: frame.contentHeight }).png().toBuffer();
     }
     if (!frame || frame.contentWidth !== target.width || frame.contentHeight !== target.height) {
-      bytes = await sharp(bytes, { animated: false }).resize({ width: target.width, height: target.height, fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
+      // The frame dimensions were rounded from the target ratio. Map the frame
+      // to the full target raster without adding a new border for that rounding.
+      bytes = await sharp(bytes, { animated: false }).resize({
+        width: target.width, height: target.height,
+        fit: frame ? 'fill' : 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 },
+      }).png().toBuffer();
     }
     if (composite && source && mask) {
       const original = await sharp(Buffer.from(await source.arrayBuffer())).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
@@ -204,6 +212,13 @@ export const prepareProviderImageEdit = async (input: ImageEditInput, compressio
   }
   const target = expectedImageResultSize(input, sourceMetadata);
   const drawingTarget = !input.tool ? parseExactImageSize(input.size) : undefined;
+  let mask: Buffer | undefined;
+  if (originalMask) {
+    const maskBytes = Buffer.from(await originalMask.arrayBuffer());
+    const maskMetadata = await sharp(maskBytes).metadata();
+    if (maskMetadata.width !== sourceMetadata.width || maskMetadata.height !== sourceMetadata.height || !maskMetadata.hasAlpha) throw new Error('MASK_DIMENSIONS_INVALID');
+    mask = await sharp(maskBytes).resize(metadata.width!, metadata.height!, { fit: 'fill', kernel: 'nearest' }).png().toBuffer();
+  }
   if (drawingTarget && metadata.width && metadata.height) {
     const ratio = drawingTarget.width / drawingTarget.height;
     const sourceRatio = metadata.width / metadata.height;
@@ -216,21 +231,18 @@ export const prepareProviderImageEdit = async (input: ImageEditInput, compressio
       const contentHeight = Math.max(1, Math.round(metadata.height * scale));
       const left = Math.floor((width - contentWidth) / 2);
       const top = Math.floor((height - contentHeight) / 2);
-      const bytes = await sharp(Buffer.from(normalized.bytes)).autoOrient().resize(contentWidth, contentHeight).ensureAlpha()
-        .extend({ left, top, right: width - contentWidth - left, bottom: height - contentHeight - top, background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
+      const padding = { left, top, right: width - contentWidth - left, bottom: height - contentHeight - top };
+      const bytes = await sharp(Buffer.from(normalized.bytes)).autoOrient().resize(contentWidth, contentHeight, { fit: 'fill' }).ensureAlpha()
+        .extend({ ...padding, background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
+      const framedMask = mask && await sharp(mask).resize(contentWidth, contentHeight, { fit: 'fill', kernel: 'nearest' })
+        .extend({ ...padding, background: { r: 255, g: 255, b: 255, alpha: 1 } }).png().toBuffer();
       return {
         ...input, originalImage, providerCanvas: { width, height, left, top, contentWidth, contentHeight },
         image: new Blob([new Uint8Array(bytes).buffer], { type: 'image/png' }), size: `${width}x${height}`,
-        prompt: `${input.prompt}\n\nTransport canvas instruction: Return the entire ${width}x${height} supplied canvas. The artwork occupies x=${left}, y=${top}, width=${contentWidth}, height=${contentHeight}. Edit the artwork at these exact coordinates and scale. Keep surrounding padding unchanged; do not crop, zoom, reframe, or stretch the artwork to fill the canvas. The application will remove only this known padding and restore the final ${drawingTarget.width}x${drawingTarget.height} image. The final-size requirements above apply after restoration; this provider call must return ${width}x${height}.`,
+        ...(framedMask ? { originalMask, mask: new Blob([new Uint8Array(framedMask).buffer], { type: 'image/png' }) } : {}),
+        prompt: `${input.prompt}\n\nReturn the full supplied ${width}x${height} canvas. Keep the artwork in its existing ${contentWidth}x${contentHeight} frame at (${left}, ${top}) and leave the padding intact. The app restores the final image size.`,
       };
     }
-  }
-  let mask: Buffer | undefined;
-  if (originalMask) {
-    const maskBytes = Buffer.from(await originalMask.arrayBuffer());
-    const maskMetadata = await sharp(maskBytes).metadata();
-    if (maskMetadata.width !== sourceMetadata.width || maskMetadata.height !== sourceMetadata.height || !maskMetadata.hasAlpha) throw new Error('MASK_DIMENSIONS_INVALID');
-    mask = await sharp(maskBytes).resize(metadata.width!, metadata.height!, { fit: 'fill', kernel: 'nearest' }).png().toBuffer();
   }
   if (mask && (input.tool === 'remove-watermark' || input.tool === 'inpaint')) {
     const contentWidth = metadata.width!;

@@ -93,7 +93,8 @@ export const prepareDrawingTurn = async (options: AgentTaskServiceOptions, input
 export const drawingTurnPrompt = (task: TaskRecord, tasks: readonly TaskRecord[]): string => {
   if (task.agentPlan) return [
     'Produce one independent finished image for this output. Follow the resolved task only.',
-    `Resolved drawing brief: ${task.agentPlan.brief}`,
+    `Latest user request: ${task.requestText}`,
+    `Resolved drawing brief (use within the scope and degree of the user request): ${task.agentPlan.brief}`,
     `Acceptance checks: ${task.agentPlan.checks.join('; ')}`,
     task.designContext?.designerSnapshot ? `Designer style (unless overridden in the resolved brief): ${JSON.stringify(task.designContext.designerSnapshot)}` : '',
     `Required output size: ${task.designContext?.canvas.width}x${task.designContext?.canvas.height}px. Preserve this aspect ratio.`,

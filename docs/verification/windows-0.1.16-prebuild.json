@@ -1,0 +1,22 @@
+{
+  "target": "Formelier 0.1.16 Windows x64 update only",
+  "typecheck": "passed",
+  "eslint": "passed",
+  "productionBuild": "passed",
+  "documentationLinks": "passed",
+  "unitIntegration": {
+    "numTotalTests": 2345,
+    "numPassedTests": 2342,
+    "numFailedTests": 0,
+    "numPendingTests": 3
+  },
+  "nativeChecks": {
+    "passed": 2,
+    "skipped": 1,
+    "scope": [
+      "Electron storage startup",
+      "production QR rendering"
+    ]
+  },
+  "limits": "Native Windows build and installed upgrade require separate validation. Server not deployed."
+}

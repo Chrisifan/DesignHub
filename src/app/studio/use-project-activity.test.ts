@@ -72,6 +72,30 @@ it('polls even when initially idle, clears completed activity and retains known 
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it('refreshes activity for all projects with one summary request and still deduplicates child tasks', async () => {
+  vi.useFakeTimers();
+  const activity = {
+    id: 'run', libraryId: 'library', projectId: 'poster', state: 'running' as const,
+    updatedAt: '2026-12-07T00:00:00Z', revision: 0, childTaskIds: ['child'],
+  };
+  const listAgentRunActivity = vi.fn(async () => [activity]);
+  const listAgentRuns = vi.fn(async () => []);
+  window.designhub = {
+    listAgentRunActivity, listAgentRuns,
+    listTasks: async () => [task('child', 'poster'), task('queued', 'other', 'queued')],
+  };
+  const { result } = renderHook(() => useProjectActivity('library', ['poster', 'other', 'idle']));
+  await act(async () => {});
+  expect(result.current).toMatchObject({
+    activities: { poster: { state: 'running', count: 1 }, other: { state: 'queued', count: 1 } },
+    loadFailed: false,
+  });
+  expect(listAgentRunActivity).toHaveBeenCalledExactlyOnceWith('library');
+  await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+  expect(listAgentRunActivity).toHaveBeenCalledTimes(2);
+  expect(listAgentRuns).not.toHaveBeenCalled();
+});
+
 it('does not retry unsupported historical project schemas while continuing to refresh supported projects', async () => {
   vi.useFakeTimers();
   const reads: string[] = [];

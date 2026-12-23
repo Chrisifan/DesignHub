@@ -47,6 +47,7 @@ const api: DesktopApi = {
     return unsubscribe;
   },
   recordAgentDiagnostic: (input) => ipcRenderer.invoke(designAgentChannels.diagnostic, input),
+  listAgentRunActivity: (libraryId) => ipcRenderer.invoke(designAgentChannels.listActivity, libraryId),
   listAgentRuns: (input) => ipcRenderer.invoke(designAgentChannels.list, input),
   submitAgentRun: (input) => ipcRenderer.invoke(designAgentChannels.submit, input),
   sendAgentMessage: (input) => ipcRenderer.invoke(designAgentChannels.message, input),

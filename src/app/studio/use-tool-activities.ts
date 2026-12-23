@@ -18,11 +18,15 @@ export const useToolActivities = (libraryId: string | undefined, projectId: stri
     const loaded = await getDesktopApi().listToolActivities?.({ libraryId, projectId });
     if (!loaded || activeScope.current !== scope) return;
     setSnapshot((current) => {
-      const merged = new Map((current.scope === scope ? current.entries : []).map((entry) => [entry.id, entry]));
+      const entries = current.scope === scope ? current.entries : [];
+      const merged = new Map(entries.map((entry) => [entry.id, entry]));
       for (const entry of loaded) {
         const previous = merged.get(entry.id);
-        if (!previous || entry.updatedAt >= previous.updatedAt && !(previous.state !== 'running' && entry.state === 'running')) merged.set(entry.id, entry);
+        if (previous && (entry.updatedAt < previous.updatedAt || previous.state !== 'running' && entry.state === 'running')) continue;
+        if (previous?.updatedAt === entry.updatedAt && JSON.stringify(previous) === JSON.stringify(entry)) continue;
+        merged.set(entry.id, entry);
       }
+      if (current.scope === scope && merged.size === entries.length && entries.every((entry) => merged.get(entry.id) === entry)) return current;
       return { scope, entries: [...merged.values()] };
     });
   }, [libraryId, projectId, scope]);

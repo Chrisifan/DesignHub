@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { isAgentRun, type AgentRun } from '../../features/agent/run-model';
+import { agentRunActivity, isAgentRun, type AgentRunActivity } from '../../features/agent/run-model';
 import type { TaskRecord } from '../../features/tasks/state';
 import { getDesktopApi } from '../../platform/runtime';
 
@@ -7,19 +7,34 @@ export type ProjectActivity = { state: 'running' | 'queued' | 'waiting-input' | 
 export type ProjectActivities = Record<string, ProjectActivity>;
 const activeStates: ProjectActivity['state'][] = ['waiting-approval', 'waiting-input', 'running', 'queued', 'paused'];
 
-const summarize = (projectIds: string[], runs: Map<string, AgentRun>, tasks: TaskRecord[]): ProjectActivities => {
-  const result: ProjectActivities = {};
-  for (const projectId of projectIds) {
-    const projectRuns = [...runs.values()].filter((run) => run.projectId === projectId);
-    const childIds = new Set(projectRuns.flatMap((run) => run.steps.flatMap((step) => step.taskIds ?? [])));
-    const states = [
-      ...projectRuns.flatMap((run) => activeStates.includes(run.state as ProjectActivity['state']) ? [run.state as ProjectActivity['state']] : []),
-      ...tasks.filter((task) => task.source?.kind === 'project' && task.source.id === projectId && !childIds.has(task.id) && (task.state === 'running' || task.state === 'queued')).map((task) => task.state as ProjectActivity['state']),
-    ];
-    const state = activeStates.find((state) => states.includes(state));
-    if (state) result[projectId] = { state, count: states.length };
+const summarize = (projectIds: Set<string>, runs: Map<string, AgentRunActivity>, tasks: TaskRecord[]): ProjectActivities => {
+  const result = new Map<string, ProjectActivity>();
+  const record = (projectId: string, state: ProjectActivity['state']) => {
+    const previous = result.get(projectId);
+    if (!previous) result.set(projectId, { state, count: 1 });
+    else {
+      previous.count++;
+      if (activeStates.indexOf(state) < activeStates.indexOf(previous.state)) previous.state = state;
+    }
+  };
+  const childIds = new Map<string, Set<string>>();
+  for (const run of runs.values()) {
+    const state = activeStates.find((state) => state === run.state);
+    if (state) record(run.projectId, state);
+    if (run.childTaskIds.length) {
+      const children = childIds.get(run.projectId) ?? new Set<string>();
+      for (const id of run.childTaskIds) children.add(id);
+      childIds.set(run.projectId, children);
+    }
   }
-  return result;
+  for (const task of tasks) {
+    if (task.source?.kind !== 'project' || !projectIds.has(task.source.id) || childIds.get(task.source.id)?.has(task.id)) continue;
+    if (task.state === 'running' || task.state === 'queued') record(task.source.id, task.state);
+  }
+  return Object.fromEntries([...projectIds].flatMap((id) => {
+    const activity = result.get(id);
+    return activity ? [[id, activity]] : [];
+  }));
 };
 
 /** Shared by home and navigation; lives above the canvas so leaving a project keeps its activity live. */
@@ -29,12 +44,12 @@ export const useProjectActivity = (libraryId: string | undefined, projectIds: st
   const [snapshot, setSnapshot] = useState<{ scope: string; activities: ProjectActivities; loadFailed: boolean }>({ scope, activities: {}, loadFailed: false });
 
   useEffect(() => {
-    const ids = JSON.parse(projectKey) as string[];
+    const ids = new Set<string>(JSON.parse(projectKey) as string[]);
     setSnapshot({ scope, activities: {}, loadFailed: false });
-    if (!libraryId || !ids.length) return;
+    if (!libraryId || !ids.size) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const runs = new Map<string, AgentRun>();
+    const runs = new Map<string, AgentRunActivity>();
     const unsupportedProjects = new Set<string>();
     let tasks: TaskRecord[] = [];
     let loadFailed = false;
@@ -45,15 +60,15 @@ export const useProjectActivity = (libraryId: string | undefined, projectIds: st
       setSnapshot((previous) => previous.scope === scope && previous.loadFailed === loadFailed && JSON.stringify(previous.activities) === JSON.stringify(activities)
         ? previous : { scope, activities, loadFailed });
     };
-    const merge = (run: AgentRun) => {
-      if (run.libraryId !== libraryId || !ids.includes(run.projectId)) return;
+    const merge = (run: AgentRunActivity) => {
+      if (run.libraryId !== libraryId || !ids.has(run.projectId)) return;
       const previous = runs.get(run.id);
       if (previous && (Date.parse(previous.updatedAt) > Date.parse(run.updatedAt) || previous.updatedAt === run.updatedAt && previous.revision > run.revision)) return;
       runs.set(run.id, run);
     };
     const unsubscribe = getDesktopApi().onAgentRunChanged?.((run) => {
       if (disposed || !isAgentRun(run)) return;
-      merge(run); publish();
+      merge(agentRunActivity(run)); publish();
     });
     const refresh = async () => {
       const api = getDesktopApi();
@@ -63,11 +78,16 @@ export const useProjectActivity = (libraryId: string | undefined, projectIds: st
         if (values === null) throw new Error('TASKS_UNAVAILABLE');
         if (!disposed) tasks = values;
       })());
-      if (api.listAgentRuns) for (const projectId of ids.filter((id) => !unsupportedProjects.has(id))) requests.push((async () => {
+      if (api.listAgentRunActivity) requests.push((async () => {
+        const values = await api.listAgentRunActivity!(libraryId);
+        if (values === null) throw new Error('RUNS_UNAVAILABLE');
+        if (!disposed) for (const run of values) merge(run);
+      })());
+      else if (api.listAgentRuns) for (const projectId of [...ids].filter((id) => !unsupportedProjects.has(id))) requests.push((async () => {
         try {
           const values = await api.listAgentRuns!({ libraryId, projectId });
           if (values === null) throw new Error('RUNS_UNAVAILABLE');
-          if (!disposed) for (const run of values) if (run.projectId === projectId) merge(run);
+          if (!disposed) for (const run of values) if (run.projectId === projectId) merge(agentRunActivity(run));
         } catch (error) {
           // Unsupported history cannot recover on a timer; do not poll it as a transient outage.
           if (error instanceof Error && /\bDOCUMENT_SCHEMA_REMOVED\b/u.test(error.message)) unsupportedProjects.add(projectId);

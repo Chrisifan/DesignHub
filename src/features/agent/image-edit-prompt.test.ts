@@ -1,5 +1,16 @@
 import { expect, it } from 'vitest';
-import { bindImageEditPrompt } from './image-edit-prompt';
+import { bindImageEditPrompt, preservesImageSubject } from './image-edit-prompt';
+import { parseRequest } from './request-spec';
+
+it.each(['树更绿一点，不要改变人', '调整背景，不要修改人物。', 'Brighten the sky, do not change the person.'])('treats %s as an edit with subject protection', (goal) => {
+  expect(parseRequest({ goal })).toMatchObject({ intent: 'edit', forbidsImages: false, visual: true });
+});
+
+it('keeps whole-subject protection separate from part-only restrictions and requests to skip editing', () => {
+  expect(preservesImageSubject('只换服装，不要修改人物的脸。')).toBe(false);
+  expect(preservesImageSubject("Do not change the person's pose.")).toBe(false);
+  expect(parseRequest({ goal: '不要修改图片，只检查。' }).forbidsImages).toBe(true);
+});
 
 it('binds source-first attachments without swapping their edit roles', () => {
   expect(bindImageEditPrompt('Keep 图一 and use the face from 图二.', 'base', ['face'], ['base', 'face']))

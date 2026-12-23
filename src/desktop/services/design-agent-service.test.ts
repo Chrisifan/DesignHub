@@ -2470,6 +2470,120 @@ it('automatically persists a face-only mask and reuses it after an unknown-resul
   } finally { await f.close(); }
 });
 
+it('does not dispatch an edit when a review question is interpreted as a tool call', async () => {
+  const f = await fixture();
+  try {
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(singleTool('edit-image', { sourceAssetId: f.sourceAssetId, prompt: 'Replace the background' }));
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId,
+      goal: '先看看这张海报的背景需不需要调整', contextAssetIds: [f.sourceAssetId] });
+    await f.service.runtime.flush();
+    expect(f.imageCalls).toEqual([]);
+    expect(f.service.runtime.get(run.id)?.pauseReason).toBe('AGENT_IMAGE_FORBIDDEN');
+  } finally { await f.close(); }
+});
+
+it.each(['edit-image', 'generate-image'] as const)('does not send a planner-expanded visual request for a direct %s', async (tool) => {
+  const f = await fixture();
+  try {
+    const editing = tool === 'edit-image';
+    const request = editing ? '让天空蓝一点' : '设计一张白底海报，上面只写「春」';
+    const params = { ...(editing ? { sourceAssetId: f.sourceAssetId } : {}), prompt: 'Use vibrant neon colors and add a bold graphic layout.', width: 1080, height: 1920 };
+    f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(singleTool(tool, params)).mockResolvedValue({ text: '已出图。', cost: null });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: request,
+      ...(editing ? { contextAssetIds: [f.sourceAssetId] } : {}) });
+    await f.service.runtime.flush();
+    expect(f.imageCalls).toEqual([editing ? 'edit' : 'generate']);
+    expect(f.taskService.listTasks()[0]).toMatchObject({ requestText: request, ...(editing ? { size: '20x20' } : {}) });
+    expect(f.service.runtime.get(run.id)?.delivery?.expectedImageCount).toBe(1);
+  } finally { await f.close(); }
+});
+
+it('uses the exact direct edit request and retains the subject mask and original image through correction', async () => {
+  const f = await fixture();
+  try {
+    const original = await createAssetStore(f.workspace).readAsset({ libraryId: f.libraryId, projectId: f.projectId, assetId: f.sourceAssetId });
+    const request = '城堡鲜亮一点，树更绿一点，天空更蓝一点，身上的翅膀更大一点 不要改变人';
+    const edit = vi.fn(f.adapter.editImage);
+    const corrected = await sharp({ create: { width: 20, height: 20, channels: 3, background: '#abccdd' } }).png().toBuffer();
+    edit.mockImplementationOnce(f.adapter.editImage).mockResolvedValueOnce({ images: [{ base64: corrected.toString('base64'), mimeType: 'image/png' }], cost: null });
+    f.adapter.editImage = edit;
+    let reviews = 0;
+    const vision = vi.fn<OpenAICompatibleAdapter['analyzeVision']>(async ({ prompt }) => {
+      if (prompt.includes('Locate the full subject')) return { text: '{"status":"located","outline":[[0.3,0.2],[0.7,0.2],[0.7,0.8],[0.3,0.8]]}', cost: null };
+      if (++reviews === 1) return { text: '{"verdict":"needs-review","summary":"Wings are too large","issues":["Keep the original satin wing shape and enlarge slightly"]}', cost: null };
+      return { text: '{"verdict":"passed","summary":"Wings are slightly larger","issues":[],"comparison":{"verdict":"improved","summary":"The wing scale was reduced"}}', cost: null };
+    });
+    f.adapter.analyzeVision = vision;
+    f.adapter.chat = vi.fn(f.adapter.chat)
+      .mockResolvedValueOnce(singleTool('edit-image', { sourceAssetId: f.sourceAssetId, prompt: '明显放大双翼，保留人物。' }))
+      .mockResolvedValue({ text: '已检查图片。', cost: null });
+    const run = await f.service.runtime.submit({ libraryId: f.libraryId, projectId: f.projectId, goal: request, contextAssetIds: [f.sourceAssetId] });
+    await f.service.runtime.flush();
+    expect(edit).toHaveBeenCalledTimes(2);
+    const [first, correction] = edit.mock.calls.map(([input]) => input);
+    expect(first!.prompt).toBe(request);
+    expect(first!.mask).toBeDefined();
+    const mask = Buffer.from(await first!.mask!.arrayBuffer());
+    const alpha = await sharp(mask).extractChannel('alpha').raw().toBuffer();
+    expect(alpha[0]).toBe(0);
+    expect(alpha[10 * 20 + 10]).toBe(255);
+    expect(Buffer.from(await correction!.mask!.arrayBuffer())).toEqual(mask);
+    expect(correction!.prompt).toContain('REFERENCE_IMAGE_1 is the original edit source');
+    expect(correction!.referenceImages).toHaveLength(1);
+    expect(Buffer.from(await correction!.referenceImages![0]!.arrayBuffer())).toEqual(Buffer.from(original!));
+    const finalReview = vision.mock.calls.at(-1)![0];
+    expect(finalReview.prompt).toContain('is the original edit source');
+    expect(finalReview.images).toHaveLength(3);
+    expect(f.service.runtime.get(run.id)?.state).toBe('completed');
+  } finally { await f.close(); }
+});
+
+it.each([false, true])('edits and compares with the original when subject localization is uncertain (resuming a saved wait: %s)', async (resume) => {
+  const f = await fixture();
+  let reopened: Awaited<ReturnType<typeof f.reopen>> | undefined;
+  try {
+    const goal = '调整背景，别改人物';
+    const params = { sourceAssetId: f.sourceAssetId, prompt: 'Brighten only the background' };
+    const scope = { libraryId: f.libraryId, projectId: f.projectId };
+    const edit = vi.fn(f.adapter.editImage);
+    f.adapter.editImage = edit;
+    const vision = vi.fn<OpenAICompatibleAdapter['analyzeVision']>(async ({ prompt }) => ({
+      text: prompt.includes('Locate the full subject') ? '{"status":"unverified"}'
+        : '{"verdict":"passed","summary":"Background is brighter and subject looks consistent","issues":[]}',
+      cost: null,
+    }));
+    f.adapter.analyzeVision = vision;
+    let runtime = f.service.runtime;
+    let run;
+    if (resume) {
+      run = await runtime.submit({ ...scope, goal: '只讨论', steps: [] });
+      await runtime.flush();
+      await runtime.shutdown();
+      await createAgentRunStore(f.workspace).save({
+        ...runtime.get(run.id)!, goal, contextAssetIds: [f.sourceAssetId],
+        messages: [{ ...run.messages![0]!, text: goal, assetIds: [f.sourceAssetId] }],
+        state: 'waiting-input', pauseReason: 'AGENT_MASK_REQUIRED', planningComplete: false,
+        steps: [{ id: 'background', messageId: run.messages![0]!.id, tool: 'edit-image', params, dependsOn: [], state: 'waiting-input', attempt: 1, paid: true }],
+      });
+      reopened = await f.reopen();
+      runtime = reopened.runtime;
+      f.adapter.chat = async () => ({ text: '已检查图片。', cost: null });
+      await runtime.resume(run.id);
+    } else {
+      f.adapter.chat = vi.fn(f.adapter.chat).mockResolvedValueOnce(singleTool('edit-image', params)).mockResolvedValue({ text: '已检查图片。', cost: null });
+      run = await runtime.submit({ ...scope, goal, contextAssetIds: [f.sourceAssetId] });
+    }
+    await runtime.flush();
+    expect(edit).toHaveBeenCalledOnce();
+    expect(edit.mock.calls[0]![0].mask).toBeUndefined();
+    expect(edit.mock.calls[0]![0].prompt).toBe(goal);
+    expect(vision).toHaveBeenCalledTimes(2);
+    expect(vision.mock.calls[1]![0].images).toHaveLength(2);
+    expect(vision.mock.calls[1]![0].prompt).toContain('Compare the visible subject with the original source');
+    expect(runtime.get(run.id)).toMatchObject({ state: 'completed', budget: { used: { imageCalls: 1 } } });
+  } finally { await reopened?.runtime.shutdown(); await f.close(); }
+});
+
 it('requests a manual face mask before paid dispatch when the face cannot be located safely', async () => {
   const f = await fixture();
   try {

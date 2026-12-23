@@ -86,6 +86,43 @@ it('checks trusted frame and project ownership before resolving the agent servic
   expect(service.runtime.list).toHaveBeenCalledWith('project');
 });
 
+it('serves a library-scoped runtime activity snapshot without reading project metadata or conversation history', async () => {
+  const { createAgentRunRuntime } = await import('../../features/agent/run-runtime');
+  const { defaultAgentBudgetLimits } = await import('../../features/agent/run-model');
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const sender = { mainFrame: { url: 'http://localhost:5173/' }, getURL: () => 'http://localhost:5173/' };
+  const library = { library: { libraryId: 'library', openMode: 'read-only' } };
+  const timestamp = '2026-12-07T00:00:00Z';
+  const runtime = createAgentRunRuntime({
+    readOnly: true, persist: vi.fn(), tools: [],
+    initialRuns: [{
+      version: 1, id: 'run', libraryId: 'library', projectId: 'project', goal: 'Saved conversation',
+      state: 'completed', createdAt: timestamp, updatedAt: timestamp, revision: 1, planningComplete: true,
+      budget: { limits: { ...defaultAgentBudgetLimits }, used: { toolExecutions: 1, imageCalls: 1, reasoningCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 }, estimatedCost: null, actualCost: null },
+      steps: [{ id: 'step', tool: 'generate-image', params: {}, dependsOn: [], state: 'completed', attempt: 1, taskIds: ['child'] }],
+      artifacts: [], approvals: [], acceptance: { status: 'unverified', checks: [] },
+    }],
+  });
+  const projectExists = vi.fn(async () => true);
+  const resolveService = vi.fn(async () => ({ runtime }));
+  registerDesignAgentHandlers({
+    ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) },
+    getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library,
+    projectExists, resolveService, loadSettings: vi.fn(), saveSettings: vi.fn(), chooseExport: vi.fn(),
+  } as never);
+  const handler = handlers.get('design-agent:list-activity');
+  expect(handler).toBeTypeOf('function');
+  const trusted = { sender, senderFrame: sender.mainFrame };
+  expect(await handler!({ sender, senderFrame: {} }, 'library')).toBeNull();
+  expect(await handler!(trusted, 'other-library')).toBeNull();
+  expect(resolveService).not.toHaveBeenCalled();
+  expect(await handler!(trusted, 'library')).toEqual([{
+    id: 'run', libraryId: 'library', projectId: 'project', state: 'completed', revision: 1,
+    updatedAt: timestamp, childTaskIds: ['child'],
+  }]);
+  expect(projectExists).not.toHaveBeenCalled();
+});
+
 it('rejects foreign run controls and disabled submissions before execution', async () => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const sender = { mainFrame: { url: 'http://localhost:5173/' }, getURL: () => 'http://localhost:5173/' };

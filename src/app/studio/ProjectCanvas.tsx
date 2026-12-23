@@ -8,7 +8,7 @@ import { mergeLiveTaskSnapshots } from './task-polling';
 import { orderDrawingOutputs } from './drawing-output-order';
 import type { DrawingImageCount } from '../../features/agent/drawing-count';
 import { DrawingQuestionCard } from './DrawingQuestion';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type ComponentProps, type Dispatch, type Ref, type SetStateAction } from 'react';
 import type { ConversationImageAttachment } from '../../features/agent/task-service';
 import type { ProjectDesign, ProjectCanvasLayout } from '../../features/projects/metadata';
 import { type ProjectGenerationRatio } from '../../features/projects/size';
@@ -69,6 +69,16 @@ type ProjectCanvasProps = {
 
 
 const canvasLayoutSaveDelayMs = 250;
+
+type ProjectConversationDraft = { value: string; setValue: Dispatch<SetStateAction<string>> };
+
+const ProjectConversationDock = ({ ref, ...props }: Omit<ComponentProps<typeof ConversationDock>, 'value' | 'onValueChange'> & {
+  ref: Ref<ProjectConversationDraft>;
+}) => {
+  const [value, setValue] = useState('');
+  useImperativeHandle(ref, () => ({ value, setValue }), [value]);
+  return <ConversationDock {...props} value={value} onValueChange={setValue} />;
+};
 
 type PendingCanvasLayoutSave = {
   libraryId: string;
@@ -273,7 +283,7 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
   const watermarkAttemptRef = useRef<{ libraryId?: string; projectId: string; design: ProjectDesign; params: ToolParams; taskId?: string; nodeId: string; knownTaskIds: Set<string> } | null>(null);
   const [toolRegions, setToolRegions] = useState<Region[]>([]);
   const [imageToolSubmitting, setImageToolSubmitting] = useState(false);
-  const [message, setMessage] = useState('');
+  const draftRef = useRef<ProjectConversationDraft>(null);
   const [attachments, setAttachments] = useState<ConversationDockAttachment[]>([]);
   const [threadId, setThreadId] = useState<string>();
   const [latestConversation, setLatestConversation] = useState<TaskRecord>();
@@ -452,11 +462,16 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
     const hadLayoutWrite = localLayoutAuthorityRef.current.has(key)
       || queuedLayoutSavesRef.current.has(key)
       || isLayoutSaveForProject(inFlightLayoutSaveRef.current, libraryId, project.id);
-    const [nextDesigns, nextLayout, nextTasks] = await Promise.all([
-      getDesktopApi().listProjectDesigns?.({ libraryId, projectId: project.id }),
-      getDesktopApi().loadProjectCanvasLayout?.({ libraryId, projectId: project.id }),
-      getDesktopApi().listTasks?.(libraryId),
-    ]);
+    const api = getDesktopApi();
+    const input = { libraryId, projectId: project.id };
+    const canvas = api.getProjectMetadata
+      ? api.getProjectMetadata(libraryId, project.id).then((metadata) => ({
+        designs: metadata ? metadata.designs ?? [] : null,
+        layout: metadata?.canvasLayout,
+      }))
+      : Promise.all([api.listProjectDesigns?.(input), api.loadProjectCanvasLayout?.(input)])
+        .then(([designs, layout]) => ({ designs, layout }));
+    const [{ designs: nextDesigns, layout: nextLayout }, nextTasks] = await Promise.all([canvas, api.listTasks?.(libraryId)]);
     if (projectScopeRef.current !== scope) return;
     if (nextDesigns) {
       const ordered = orderDrawingOutputs(nextDesigns, nextTasks ?? []);
@@ -519,7 +534,6 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
   }, [hasLiveAgent, libraryId, project.id, refresh]);
 
   useEffect(() => {
-    setMessage('');
     setAttachments([]);
     setReferencedAssetIds([]);
     setTasks([]);
@@ -707,13 +721,14 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
       ...(approval.requestedLimits ? { requestedLimits: approval.requestedLimits } : {}),
     })));
   const submit = async (answerOverride?: string): Promise<boolean> => {
-    if (readOnly || conversationSubmitting || designConversation.sending || !(answerOverride ?? message).trim()) return false;
+    const draft = draftRef.current?.value ?? '';
+    const setDraft = draftRef.current?.setValue;
+    const text = answerOverride ?? draft;
+    if (readOnly || conversationSubmitting || designConversation.sending || !text.trim()) return false;
     if (designConversation.available) {
       const submittedScope = projectScopeRef.current;
-      const draft = message;
       const submittedAttachments = attachments;
       const submittedReferences = referencedAssetIds;
-      const text = answerOverride ?? message;
       setConversationSubmitting(true);
       try {
         const positions = Object.fromEntries(Object.entries(layout?.nodes ?? {}).filter(([id]) => designs.some(design => design.id === id)).slice(0, 128));
@@ -727,17 +742,20 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
         const canvas = { selectedDesignIds: selectedDesigns.slice(0, 64).map(design => design.id), positions, ...(selection ? { selection } : {}) };
         const sent = await designConversation.send(text, submittedAttachments, submittedReferences, { imageCount: defaultImageCount, generationRatio: project.generationRatio ?? 'original' }, canvas);
         if (projectScopeRef.current !== submittedScope) return false;
-        if (sent) { setMessage((current) => current === draft ? answerOverride ? draft : '' : current); setAttachments((current) => current === submittedAttachments ? [] : current); setReferencedAssetIds((current) => current === submittedReferences ? [] : current); void refresh(); }
+        if (sent) {
+          if (answerOverride === undefined) setDraft?.((current) => current === draft ? '' : current);
+          setAttachments((current) => current === submittedAttachments ? [] : current);
+          setReferencedAssetIds((current) => current === submittedReferences ? [] : current);
+          void refresh();
+        }
         return sent;
       } finally { if (projectScopeRef.current === submittedScope) setConversationSubmitting(false); }
     }
     if (designGenerationBusy || ['running', 'queued'].includes(latestAnalysisTask?.state ?? '')) return false;
     const scope = projectScopeRef.current;
-    const currentMessage = answerOverride ?? message;
-    const draft = message;
     const currentAttachments = attachments;
     const currentReferencedAssetIds = referencedAssetIds;
-    setMessage('');
+    setDraft?.('');
     setAttachments([]);
     setReferencedAssetIds([]);
     setAnalysisThinking(true);
@@ -748,24 +766,24 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
     };
     setConversationSubmitting(true);
     try {
-      const task = await onSubmitConversation(currentMessage, userAttachments, { ...context, defaultImageCount });
+      const task = await onSubmitConversation(text, userAttachments, { ...context, defaultImageCount });
       if (projectScopeRef.current !== scope) return false;
       if (task) {
         setThreadId(task.analysisThreadId);
         setLatestConversation(task);
         setAnalysisThinking(task.state === 'queued' || task.state === 'running');
         void refresh();
-        if (answerOverride) setMessage(draft);
+        if (answerOverride) setDraft?.(draft);
         return true;
       } else {
         setAnalysisThinking(false);
-        setMessage(answerOverride ? draft : currentMessage);
+        setDraft?.(draft);
         setAttachments(currentAttachments);
         setReferencedAssetIds(currentReferencedAssetIds);
       }
     } catch {
       if (projectScopeRef.current === scope) {
-        setAnalysisThinking(false); setMessage(answerOverride ? draft : currentMessage); setAttachments(currentAttachments); setReferencedAssetIds(currentReferencedAssetIds);
+        setAnalysisThinking(false); setDraft?.(draft); setAttachments(currentAttachments); setReferencedAssetIds(currentReferencedAssetIds);
         notify(t(locale, '请求未能提交，请重试。', 'The request could not be submitted. Try again.'));
       }
     } finally {
@@ -1126,13 +1144,14 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
           await designConversation.refresh();
         }} />
         <div className="project-canvas-composer">
-        <ConversationDock
+        <ProjectConversationDock
+          key={`${libraryId ?? ''}\0${project.id}`}
+          ref={draftRef}
           contextUsage={[...designConversation.runs].filter((run) => run.contextUsage).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0]?.contextUsage}
           defaultImageCount={defaultImageCount}
           onDefaultImageCountChange={onDefaultImageCountChange}
           variant="compact"
           locale={locale}
-          value={message}
           attachments={attachments}
           readOnly={readOnly}
           busy={designConversation.available ? designConversation.running || conversationSubmitting || designConversation.sending : conversationSubmitting || designGenerationBusy || Boolean(latestAnalysisTask?.state === 'queued' || latestAnalysisTask?.state === 'running')}
@@ -1147,7 +1166,6 @@ export const ProjectCanvas = ({ defaultImageCount = 1, onDefaultImageCountChange
           textareaLabel={t(locale, '设计需求', 'Design request')}
           placeholder={designConversation.available && designConversation.running ? t(locale, '可以继续补充要求或调整方向…', 'Add requirements or change direction…') : questionTask ? t(locale, '选择上方选项，或输入你的回答…', 'Choose an option above or type your answer…') : t(locale, '描述你想生成的设计…', 'Describe the design you want…')}
           submitLabel={t(locale, '发送', 'Send')}
-          onValueChange={setMessage}
           onAttachmentsChange={(next) => {
             setAttachments(next);
             setReferencedAssetIds(next.flatMap((attachment) => attachment.assetId ? [attachment.assetId] : []));
