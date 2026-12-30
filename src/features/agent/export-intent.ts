@@ -1,8 +1,8 @@
-import type { AgentRun, AgentStepInput } from './run-model';
+import { agentRequestMessage, type AgentRun, type AgentStepInput } from './run-model';
 
 /** Only the current user request can authorize writing a separate exported file. */
 export const agentExportRequested = (run: Pick<AgentRun, 'goal' | 'messages'>): boolean => {
-  const message = (run.messages?.at(-1)?.text ?? run.goal)
+  const message = (agentRequestMessage(run)?.text ?? run.goal)
     .replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'|`[^`]*`/gu, '');
   let requested = false;
   for (const clause of message.split(/[，,。.!！;；\n]/u)) {

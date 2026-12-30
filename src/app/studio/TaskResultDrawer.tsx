@@ -6,6 +6,7 @@ import { getDesktopApi } from '../../platform/runtime';
 import { Drawer } from './Drawer';
 import { Badge, Icon, IconButton, t, type BadgeTone } from './ui';
 import { taskErrorCodeMessage } from './task-errors';
+import { LoadingIndicator } from './overlay';
 
 type ResultItem = {
   key: string;
@@ -140,7 +141,7 @@ export const TaskResultDrawer = ({ locale, libraryId, task, onClose, onRetrySlot
             {preview
               ? <img src={preview} alt={t(locale, '生成候选稿', 'Generated candidate')} />
               : <div className="task-result-card__placeholder">
-                  <Icon name={item.state === 'failed' || item.state === 'cancelled' ? 'circle-alert' : 'image'} size={22} />
+                  {loading || item.state === 'running' ? <LoadingIndicator /> : <Icon name={item.state === 'failed' || item.state === 'cancelled' ? 'circle-alert' : 'image'} size={22} />}
                   <span>{loading
                     ? t(locale, '正在加载', 'Loading')
                     : item.state === 'queued'

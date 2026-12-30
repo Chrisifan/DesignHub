@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProjectDesign } from '../../features/projects/metadata';
-import { getDesktopApi } from '../../platform/runtime';
+import { acquireProjectAssetImage } from './project-asset-image';
 
-type CanvasImage = { url?: string; image?: HTMLImageElement; loaded?: boolean };
+type CanvasImage = { release: () => void; image?: HTMLImageElement; loaded?: boolean };
 type CanvasImages = { libraryId?: string; projectId: string; assets: Map<string, CanvasImage> };
 
 const releaseImage = (entry: CanvasImage): void => {
@@ -10,7 +10,7 @@ const releaseImage = (entry: CanvasImage): void => {
     entry.image.onload = null;
     entry.image.onerror = null;
   }
-  if (entry.url) URL.revokeObjectURL(entry.url);
+  entry.release();
 };
 
 /** Polling changes snapshot identity; only asset identity invalidates a decoded image. */
@@ -39,7 +39,8 @@ export const useCanvasImages = (libraryId: string | undefined, projectId: string
     });
     assetIds.forEach((assetId) => {
       if (cache.assets.has(assetId)) return;
-      const entry: CanvasImage = {};
+      const asset = acquireProjectAssetImage({ libraryId, projectId, assetId });
+      const entry: CanvasImage = { release: asset.release };
       cache.assets.set(assetId, entry);
       const isCurrent = (): boolean => cacheRef.current === cache && cache.assets.get(assetId) === entry;
       const discard = (): void => {
@@ -48,10 +49,9 @@ export const useCanvasImages = (libraryId: string | undefined, projectId: string
         cache.assets.delete(assetId);
       };
       const load = async (): Promise<void> => {
-        const bytes = await getDesktopApi().readAsset?.({ libraryId, projectId, assetId });
+        const url = await asset.source;
         if (!isCurrent()) return;
-        if (!bytes) { discard(); return; }
-        entry.url = URL.createObjectURL(new Blob([new Uint8Array(bytes)]));
+        if (!url) { discard(); return; }
         const image = new Image();
         entry.image = image;
         image.onload = () => {
@@ -60,7 +60,7 @@ export const useCanvasImages = (libraryId: string | undefined, projectId: string
           updateImages((version) => version + 1);
         };
         image.onerror = discard;
-        image.src = entry.url;
+        image.src = url;
       };
       // A failed asset must not restart all other image loads on the next poll.
       void load().catch(discard);

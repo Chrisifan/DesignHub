@@ -356,11 +356,11 @@ const readTrashMetadata = (projectDirectory: string): TrashMetadata | null => {
   return isTrashMetadata(metadata) ? metadata : null;
 };
 
-const scanPublishedProjects = (projectsDirectory: string): Array<{ manifest: ProjectManifest; directoryName: string }> => readdirSync(projectsDirectory, { withFileTypes: true })
+const scanPublishedProjects = (projectsDirectory: string, projectId?: string): Array<{ manifest: ProjectManifest; directoryName: string }> => readdirSync(projectsDirectory, { withFileTypes: true })
   .filter((entry) => !entry.name.startsWith('.'))
   .filter((entry) => {
     if (entry.isSymbolicLink()) throw new Error('UNMANAGED_PROJECT_DIRECTORY');
-    return entry.isDirectory();
+    return entry.isDirectory() && (projectId === undefined || isProjectDirectoryName(entry.name, projectId));
   })
   .flatMap((entry) => {
     const projectDirectory = getManagedProjectDirectory(projectsDirectory, entry.name);
@@ -530,6 +530,7 @@ const initializeProject = (
     projectId: operation.projectId,
     workspaceId: input.libraryId,
     name,
+    automaticNamePending: input.automaticNamePending,
     generationRatio: input.generationRatio,
     brief: input.brief,
     activeDesignerVersionId: input.activeDesignerVersionId,
@@ -562,7 +563,7 @@ const initializeProject = (
     name,
     formatVersion: projectFormatVersion,
     createdAt,
-    ...(input.brief !== undefined || input.activeDesignerVersionId !== undefined || input.contributorDesignerVersionIds !== undefined || input.designerSnapshot !== undefined || input.coverAssetId !== undefined || input.designs !== undefined || input.canvasLayout !== undefined ? { metadata } : {}),
+    ...(input.automaticNamePending || input.brief !== undefined || input.activeDesignerVersionId !== undefined || input.contributorDesignerVersionIds !== undefined || input.designerSnapshot !== undefined || input.coverAssetId !== undefined || input.designs !== undefined || input.canvasLayout !== undefined ? { metadata } : {}),
   };
   writeFileSync(join(temporaryDirectory, projectManifestName), `${JSON.stringify(projectManifest, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
   writeFileSync(join(temporaryDirectory, projectContentManifestName), `${JSON.stringify({ formatVersion: projectFormatVersion, projectId: operation.projectId, assets: [] }, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
@@ -617,7 +618,7 @@ const validateProjectId = (projectId: string): void => {
   if (!uuidPattern.test(projectId)) throw new Error('INVALID_PROJECT_ID');
 };
 
-const getActiveProject = (database: Database.Database, projectsDirectory: string, projectId: string): IndexedProject => {
+const getActiveProject = (database: Database.Database, projectsDirectory: string, projectId: string): IndexedProject & { directory: string; manifest: ProjectManifest } => {
   const value = database.prepare('SELECT project_id as projectId, directory_name as directoryName, display_name as displayName FROM projects WHERE project_id = ?').get(projectId);
   if (!isRecord(value) || value.projectId !== projectId || typeof value.directoryName !== 'string' || typeof value.displayName !== 'string') {
     throw new Error('PROJECT_NOT_FOUND');
@@ -626,7 +627,7 @@ const getActiveProject = (database: Database.Database, projectsDirectory: string
   const projectDirectory = getManagedProjectDirectory(projectsDirectory, value.directoryName);
   const manifest = readValidPublishedProject(projectDirectory);
   if (!manifest || manifest.projectId !== projectId) throw new Error('PROJECT_NOT_FOUND');
-  return { projectId, directoryName: value.directoryName, displayName: value.displayName };
+  return { projectId, directoryName: value.directoryName, displayName: value.displayName, directory: projectDirectory, manifest };
 };
 
 const getTrashedProject = (database: Database.Database, projectId: string): TrashEntry => {
@@ -700,15 +701,29 @@ const getProjectManifestForId = (handle: ProjectLibraryHandle, projectId: string
   const workspace = handle.library;
   const paths = validateWorkspace(workspace, workspace.libraryId, false);
   if (workspace.openMode !== 'writable') {
-    const found = scanPublishedProjects(paths.projectsDirectory).find(({ manifest }) => manifest.projectId === projectId);
+    const found = scanPublishedProjects(paths.projectsDirectory, projectId).find(({ manifest }) => manifest.projectId === projectId);
     return found ? { manifest: found.manifest, directory: getManagedProjectDirectory(paths.projectsDirectory, found.directoryName) } : null;
   }
+
+  // A valid indexed project can serve reads without reconciling the entire library.
+  const indexPath = join(paths.indexDirectory, workspaceProjectIndexName);
+  if (isRegularLocalFile(indexPath) && !pathEntryExists(join(paths.trashDirectory, projectId))) {
+    let index: Database.Database | undefined;
+    try {
+      index = new Database(indexPath, { readonly: true, fileMustExist: true, timeout: 0 });
+      const { directory, manifest } = getActiveProject(index, paths.projectsDirectory, projectId);
+      return { directory, manifest };
+    } catch {
+      // A stale or damaged index can be recovered by the regular reconciliation path.
+    } finally {
+      index?.close();
+    }
+  }
+
   const index = openIndex(paths.indexDirectory, paths.projectsDirectory, paths.trashDirectory);
   try {
-    const project = getActiveProject(index, paths.projectsDirectory, projectId);
-    const directory = getManagedProjectDirectory(paths.projectsDirectory, project.directoryName);
-    const manifest = readValidPublishedProject(directory);
-    return manifest ? { manifest, directory } : null;
+    const { directory, manifest } = getActiveProject(index, paths.projectsDirectory, projectId);
+    return { directory, manifest };
   } finally {
     index.close();
   }

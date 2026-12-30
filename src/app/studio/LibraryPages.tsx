@@ -20,6 +20,7 @@ import { ExportSettings } from './ExportSettings';
 import { ConversationSettings } from './ConversationSettings';
 import { FeishuConnectionSettings } from '../../features/feishu/FeishuConnectionSettings';
 import { Drawer } from './Drawer';
+import { OverlayPresence } from './overlay';
 import { PageToolbarSlot } from './PageToolbar';
 import type { PersonaProfile } from './personas';
 import {
@@ -426,7 +427,7 @@ const AssetsPage = ({
             </div>
           )}
         </div>
-        {assetsLoadFailed ? null : selected && <Drawer
+        <OverlayPresence>{assetsLoadFailed ? null : selected && <Drawer
           open={drawerOpen}
           title={t(locale, '素材详情', 'Asset details')}
           locale={locale}
@@ -472,7 +473,7 @@ const AssetsPage = ({
               'This page only browses example metadata and does not read or write local files.',
             )}
           </p>}
-        </div></Drawer>}
+        </div></Drawer>}</OverlayPresence>
       </div>
     </section>
   );
@@ -588,8 +589,8 @@ const ConnectionsPage = ({
         onClose={closeDialog}
         footer={providerActions ? (
           <div className="provider-profile-actions-row provider-profile-actions-row--compact">
-            {providerActions.showTestConversation && <Button type="button" variant="ai" icon="plug" disabled={providerActions.testBusy || !providerActions.canTestConversation} onClick={providerActions.testConversation}>{providerActions.testBusy ? t(locale, '测试中…', 'Testing…') : t(locale, '测试连接', 'Test connection')}</Button>}
-            {providerActions.showTestImage && <Button type="button" variant="ai" icon="image" disabled={providerActions.testBusy || !providerActions.canTestImage} onClick={providerActions.testImageGeneration}>{providerActions.testBusy ? t(locale, '测试中…', 'Testing…') : t(locale, '测试生成', 'Test generation')}</Button>}
+            {providerActions.showTestConversation && <Button type="button" variant="ai" icon="plug" busy={providerActions.testBusy} disabled={providerActions.testBusy || !providerActions.canTestConversation} onClick={providerActions.testConversation}>{providerActions.testBusy ? t(locale, '测试中…', 'Testing…') : t(locale, '测试连接', 'Test connection')}</Button>}
+            {providerActions.showTestImage && <Button type="button" variant="ai" icon="image" busy={providerActions.testBusy} disabled={providerActions.testBusy || !providerActions.canTestImage} onClick={providerActions.testImageGeneration}>{providerActions.testBusy ? t(locale, '测试中…', 'Testing…') : t(locale, '测试生成', 'Test generation')}</Button>}
             {providerActions.canSaveConfig && <Button type="button" variant="secondary" icon="save" onClick={providerActions.saveConfig}>{t(locale, '保存配置', 'Save config')}</Button>}
           </div>
         ) : undefined}

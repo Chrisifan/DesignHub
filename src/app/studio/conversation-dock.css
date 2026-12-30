@@ -34,14 +34,47 @@
 }
 
 .conversation-dock__status { min-width: 0; color: var(--loop-secondary); font-size: 12px; line-height: 18px; }
-.conversation-dock__input-wrap { min-width: 0; }
+.conversation-dock__input-wrap { position: relative; min-width: 0; }
+.conversation-dock__references {
+  position: absolute;
+  z-index: 10;
+  inset: auto 0 calc(100% + 18px);
+  display: grid;
+  gap: 2px;
+  max-height: min(230px, 36dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 1px solid var(--loop-border-subtle);
+  border-radius: var(--radius-ui);
+  background: var(--loop-raised);
+  box-shadow: 0 8px 24px rgb(31 38 48 / 13%);
+}
+.conversation-dock__references > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius-ui);
+  background: transparent;
+  color: var(--loop-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.conversation-dock__references > button:is(:hover, [aria-selected="true"]) { background: var(--loop-muted); }
+.conversation-dock__references > button > .ui-icon { flex: 0 0 14px; color: var(--loop-secondary); }
+.conversation-dock__references > button > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conversation-dock__references small { flex: 0 0 auto; color: var(--loop-secondary); font-size: 11px; }
+.conversation-dock__references-empty { padding: 7px 8px; color: var(--loop-secondary); font-size: 12px; }
 .conversation-dock textarea {
   display: block;
-  field-sizing: content;
   min-width: 0;
   width: 100%;
-  min-height: 60px;
-  max-height: 240px;
   resize: none;
   overflow-y: auto;
   padding: 0;
@@ -55,17 +88,28 @@
   line-height: 24px;
   overflow-wrap: anywhere;
 }
+.conversation-dock--expanded textarea { field-sizing: content; min-height: 60px; max-height: 240px; }
+.conversation-dock--compact textarea { height: 3lh; overscroll-behavior-y: contain; }
 .conversation-dock textarea::placeholder { color: var(--loop-tertiary); opacity: 1; }
 .conversation-dock textarea:disabled { opacity: .55; }
 
 .conversation-dock__attachments { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 7px; }
+.conversation-dock--compact .conversation-dock__attachments {
+  flex-wrap: nowrap;
+  height: 42px;
+  overflow: auto hidden;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+}
 .conversation-dock__context-meter { position: relative; display: grid; flex: 0 0 34px; width: 34px; height: 34px; place-items: center; color: var(--loop-secondary); font-size: 8px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .conversation-dock__context-meter > svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); overflow: visible; }
 .conversation-dock__context-meter circle { fill: none; stroke-width: 2.5; }
 .conversation-dock__context-meter-track { stroke: var(--loop-border-subtle); }
 .conversation-dock__context-meter-value { stroke: var(--primary); stroke-linecap: round; transition: stroke-dashoffset 220ms ease; }
 .conversation-dock__attachment { position: relative; flex: 0 1 148px; width: 148px; max-width: 100%; height: 42px; }
+.conversation-dock--compact .conversation-dock__attachment { flex-shrink: 0; }
 .conversation-dock__attachment-preview { display: flex; align-items: center; gap: 6px; width: 100%; height: 42px; padding: 6px 26px 6px 7px; overflow: hidden; border: 1px solid var(--loop-border-subtle); border-radius: 4px; color: var(--loop-text); background: var(--loop-muted); font-size: 11px; text-align: left; }
+.conversation-dock--compact .conversation-dock__attachment-preview:focus-visible { outline-offset: -2px; }
 .conversation-dock__attachment-preview img { flex: 0 0 28px; width: 28px; height: 28px; border-radius: 5px; object-fit: cover; }
 .conversation-dock__attachment-preview span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-dock__attachment > .icon-button { position: absolute; top: 4px; right: 4px; width: 18px; height: 18px; min-height: 18px; padding: 0; border: 0; border-radius: 50%; color: var(--loop-text); background: var(--loop-raised); }
@@ -130,9 +174,6 @@
   top: auto;
   bottom: calc(100% + 5px);
   transform-origin: bottom center;
-}
-.conversation-dock--compact .ui-select__menu.is-closed {
-  transform: translateY(4px) scaleY(0.98);
 }
 
 .conversation-dock .conversation-dock__toolbar .conversation-dock__send-control { display: inline-grid; flex: 0 0 auto; place-items: center; width: 32px; height: 32px; min-height: 32px; padding: 0; border: 0; border-radius: 50%; background: var(--primary); color: var(--on-primary); }

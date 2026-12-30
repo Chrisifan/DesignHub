@@ -1,5 +1,6 @@
 import { cloneElement, isValidElement, useId, useLayoutEffect, useEffect, useCallback, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { overlayAttributes, useOverlayClosing, useOverlayPresence } from './overlay';
 
 type TooltipProps = {
   content: ReactNode;
@@ -27,6 +28,8 @@ export const Tooltip = ({ content, children, className = '', asChild = false, pl
   const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<TooltipPosition | null>(null);
+  const parentClosing = useOverlayClosing();
+  const { content: visible, closing } = useOverlayPresence(open && !parentClosing ? true : null);
 
   const cancelHide = useCallback(() => { if (hideTimer.current !== undefined) clearTimeout(hideTimer.current); hideTimer.current = undefined; }, []);
   const hide = useCallback((): void => {
@@ -93,9 +96,6 @@ export const Tooltip = ({ content, children, className = '', asChild = false, pl
     return () => {
       window.removeEventListener('resize', update);
       window.removeEventListener('scroll', update, true);
-      if (typeof tooltip.hidePopover === 'function' && tooltip.matches(':popover-open')) {
-        tooltip.hidePopover();
-      }
       if (activeTooltipDismiss === hide) activeTooltipDismiss = null;
     };
   }, [open]);
@@ -144,11 +144,12 @@ export const Tooltip = ({ content, children, className = '', asChild = false, pl
 
   return <>
     {trigger}
-    {open && createPortal(
+    {visible && createPortal(
       <span
         ref={tooltipRef}
         id={id}
         role="tooltip"
+        {...overlayAttributes(closing)}
         popover="manual"
         className={`ui-tooltip ${placement !== 'auto' ? `ui-tooltip--${placement}` : ''} ${hoverable ? 'ui-tooltip--hoverable' : ''} ${tooltipClassName}`.trim()}
         onMouseEnter={hoverable ? cancelHide : undefined}

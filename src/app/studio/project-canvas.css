@@ -259,7 +259,6 @@
   -webkit-backdrop-filter: var(--shell-backdrop);
   backdrop-filter: var(--shell-backdrop);
   box-shadow: var(--project-canvas-panel-shadow);
-  animation: project-canvas-tool-panel-enter 180ms ease-out both;
   margin: 0;
   pointer-events: auto;
 }
@@ -293,10 +292,6 @@
   background: transparent;
 }
 
-@keyframes project-canvas-tool-panel-enter {
-  from { opacity: 0; transform: translateX(-8px) scale(.98); }
-  to { opacity: 1; transform: translateX(0) scale(1); }
-}
 
 .project-canvas-image-tools > .project-canvas-toolbar__actions {
   position: static;
@@ -367,6 +362,8 @@
   z-index: 1;
   display: grid;
   width: 236px;
+  height: min(248px, calc(100dvh - 80px));
+  grid-template-rows: auto minmax(0, 1fr);
   max-width: calc(100vw - 32px);
   gap: 6px;
   padding: 10px;
@@ -386,7 +383,7 @@
   color: var(--on-surface-variant);
 }
 .project-category-picker__search input { width: 100%; min-width: 0; border: 0; outline: 0; color: var(--on-surface); background: transparent; font: inherit; font-size: 12px; }
-.project-category-picker__list { display: grid; max-height: 190px; overflow-y: auto; overscroll-behavior: contain; }
+.project-category-picker__list { display: grid; align-content: start; overflow-y: auto; overscroll-behavior: contain; }
 .project-category-picker__list button,
 .project-category-picker__create {
   display: flex;

@@ -25,6 +25,27 @@ export const usePaneResize = (width: number, onChange: (width: number) => void, 
   };
 };
 
+export const observePaneSize = (pane: HTMLElement, measure: () => void, preview?: (frame: Element) => void): (() => void) => {
+  const frame = pane.closest('.studio-frame');
+  const resizeAttribute = 'data-sidebar-resizing';
+  // CSS follows the handle live. Commit the canvas buffer and chat limits once the sidebar settles.
+  const update = () => {
+    if (frame?.hasAttribute(resizeAttribute)) preview?.(frame);
+    else measure();
+  };
+  const sidebar = frame && typeof MutationObserver !== 'undefined' ? new MutationObserver(update) : null;
+  if (frame) sidebar?.observe(frame, { attributes: true, attributeFilter: [resizeAttribute] });
+  const size = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+  if (size) size.observe(pane);
+  else window.addEventListener('resize', update);
+  update();
+  return () => {
+    size?.disconnect();
+    sidebar?.disconnect();
+    if (!size) window.removeEventListener('resize', update);
+  };
+};
+
 export const readPaneWidth = (key: string, fallback: number, min: number, max: number): number => {
   try {
     const stored = Number(localStorage.getItem(key));

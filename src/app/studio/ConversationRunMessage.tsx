@@ -2,6 +2,7 @@ import { agentRecoveredStepIds } from '../../features/agent/run-recovery';
 import { agentMissingDeliverySlots } from '../../features/agent/run-delivery';
 import { isFaceOnlyEdit, preservesImageSubject } from '../../features/agent/image-edit-prompt';
 import { useEffect, useRef, useState } from 'react';
+import { ThinkingOrbCanvas, type ThinkingOrbMode } from '../../../experiments/thinking-orbs/ThinkingOrbs';
 import { type AgentRun, type AgentStep } from '../../features/agent/run-model';
 import type { EvidenceSource } from '../../features/agent/evidence';
 import { AnalysisMessageBody } from './AnalysisPanel';
@@ -12,7 +13,8 @@ import { rasterizeMask } from '../../features/image-tools/mask-rasterizer';
 import { getDesktopApi } from '../../platform/runtime';
 import { type AgentRunControl } from '../../platform/agent-contracts';
 import type { Locale } from '../i18n';
-import { Icon, t } from './ui';
+import { Icon, Select, t } from './ui';
+import { LoadingIndicator } from './overlay';
 import { agentRunCompletionCopy, agentRunInterruptionCopy, agentRunStepLabel } from './agent-run-copy';
 import { ExportFileLink } from './ExportFileLink';
 import './conversation-run.css';
@@ -34,6 +36,7 @@ const reasons: Record<string, [string, string]> = {
   AGENT_CANVAS_REGION_INVALID: ['选区超出原图范围，请重新框选。', 'The selection extends beyond the source image. Select the area again.'],
   AGENT_IMAGE_FORBIDDEN: ['本次要求禁止生成或修改图片。', 'This request disallows generating or editing images.'],
   AGENT_DELIVERY_CLARIFICATION: ['请将单批图片数量设为 1 至 8 张，或说明如何分批。', 'Choose 1 to 8 images for this batch, or specify separate batches.'],
+  AGENT_DELIVERY_TEXT_AMBIGUOUS: ['请重新发送出图要求，并注明每张图各用哪段文字。', 'Please restate the image request and specify the text for each output.'],
   SEARCH_IMAGE_INVALID: ['来源没有返回可解码的图片，请换一个图片链接或提供参考图。', 'The source did not return a decodable image. Use another image URL or provide a reference.'],
   SEARCH_RESPONSE_TOO_LARGE: ['来源内容超过读取大小限制，请改用较小的图片或其他来源。', 'The source exceeds the download size limit. Use a smaller image or another source.'],
   SEARCH_URL_NOT_PUBLIC: ['来源地址未通过公网检查，已阻止访问。请检查链接与代理设置，重复搜索不会修复地址问题。', 'The source failed the public address check. Check its URL and proxy settings; repeating the search will not fix it.'],
@@ -73,6 +76,16 @@ const textFor = (locale: Locale, key: string) => {
   return copy ? t(locale, ...copy) : /^[A-Z][A-Z0-9_]+$/u.test(key) ? t(locale, '此步骤未能完成，请检查连接或补充要求。', 'This step could not finish. Check the connection or clarify the request.') : key;
 };
 const formatContextTokens = (count: number): string => new Intl.NumberFormat().format(count);
+const drawingTools = new Set(['generate-image', 'edit-image', 'inpaint', 'replace-background']);
+const orbModesByTool = new Map<string, ThinkingOrbMode>([
+  ['search-web', 'search'],
+  ['read-web', 'read'],
+  ['read-project', 'read'],
+  ['read-canvas', 'read'],
+  ['inspect-image', 'analyze'],
+  ['export-image', 'sync'],
+  ['remember-requirement', 'write'],
+]);
 
 export const ConversationRunMessage = ({ run, locale, readOnly, otherActive = false, historical = false, waitingForPrevious = false, notify, onChanged }: { run: AgentRun; locale: Locale; readOnly: boolean; otherActive?: boolean; historical?: boolean; waitingForPrevious?: boolean; notify: (message: string) => void; onChanged?: () => void | Promise<void> }) => {
   const [busy, setBusy] = useState(false);
@@ -136,23 +149,28 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
   const runningStep = steps.find((step) => step.state === 'running');
   const lastToolIndex = run.steps.reduce((last, step, index) => step.tool !== 'discuss' ? index : last, -1);
   const processSteps = run.steps.filter((step, index) => step.tool !== 'discuss' ? step.state !== 'pending' : step.state === 'completed' && step.summary && (index < lastToolIndex || step.params.purpose === 'progress'));
-  const replies = run.steps.filter((step, index) => index > lastToolIndex && step.tool === 'discuss' && step.params.purpose !== 'progress' && step.state === 'completed' && step.summary).slice(-1);
+  const replies = run.steps.filter((step, index) => index > lastToolIndex && step.tool === 'discuss' && step.params.purpose !== 'progress' && step.summary &&
+    (step.state === 'completed' || step.state === 'waiting-input' && step.params.purpose === 'clarify')).slice(-1);
   const thinking = !historical && run.state === 'running' && !runningStep && !waitingForPrevious && replies.length === 0;
-  const live = Boolean(runningStep) || thinking;
+  const replyingStep = thinking && run.steps.some((step) => step.state === 'running' && step.tool === 'discuss' && step.params.purpose === 'reply');
+  const latestCompaction = !historical && run.state === 'running' ? run.contextCompactions?.at(-1) : undefined;
+  const activeCompaction = latestCompaction?.status === 'running' ? latestCompaction : undefined;
+  const processLive = run.state === 'running' && Boolean(activeCompaction || runningStep || thinking);
   const currentProgress = !historical && !run.pendingGuidance && (!run.progress?.messageId || run.progress.messageId === run.messages?.at(-1)?.id) ? run.progress : undefined;
   const textIdentity = `${run.id}:${run.messages?.at(-1)?.id ?? 'initial'}`;
   const replyText = useStreamedText(replies[0]?.summary || '', `${textIdentity}:reply`, false);
-  const replyingStep = runningStep?.tool === 'discuss' && runningStep.params.purpose === 'reply';
-  const showPlannerProgress = Boolean(currentProgress && replies.length === 0 && (thinking || replyingStep));
+  const showPlannerProgress = Boolean(!activeCompaction && currentProgress && thinking);
   const thinkingText = useStreamedText(showPlannerProgress ? currentProgress?.text ?? '' : '', `${textIdentity}:thinking:${currentProgress?.stepId ?? run.revision}`, showPlannerProgress);
-  const processLive = live;
   const hasCompletedAction = steps.some((step) => step.state === 'completed');
-  const activeCompaction = [...(run.contextCompactions ?? [])].reverse().find((entry) => entry.status === 'running');
   const waitingApproval = !historical && run.state === 'waiting-approval' && pending.length > 0;
   const resultStage = runningStep?.imageResultStage === 'retrieving' ? t(locale, '正在取回结果图片', 'Retrieving result image')
     : runningStep?.imageResultStage === 'saving' ? t(locale, '正在保存到画布', 'Saving to canvas') : undefined;
-  const processLabel = waitingApproval ? t(locale, '等待确认后继续', 'Waiting for approval to continue') : !processLive ? t(locale, '处理过程', 'Process') : activeCompaction ? t(locale, '正在整理历史上下文', 'Compacting conversation history') : replyingStep ? t(locale, '正在整理回复', 'Preparing a response') : thinking && currentProgress?.kind === 'reply' ? t(locale, '正在整理回复', 'Preparing a response') : thinking ? hasCompletedAction ? t(locale, '正在规划下一个步骤', 'Planning the next step') : t(locale, '正在规划处理步骤', 'Planning the steps') : runningStep?.tool === 'inspect-image' && runningStep.params.purpose === 'reference' ? t(locale, '正在理解参考图', 'Understanding reference images') : runningStep?.tool === 'inspect-image' ? t(locale, '正在检查生成结果', 'Checking generated result') : resultStage ?? (['generate-image', 'edit-image', 'inpaint', 'replace-background'].includes(runningStep?.tool ?? '') ? t(locale, '正在作图', 'Drawing') : t(locale, '正在处理', 'Processing'));
+  const preparingReply = replyingStep || thinking && currentProgress?.kind === 'reply';
+  const drawing = drawingTools.has(runningStep?.tool ?? '');
+  const orbMode = activeCompaction ? 'analyze' : preparingReply ? 'write' : resultStage ? 'sync' : drawing ? 'generate' : orbModesByTool.get(runningStep?.tool ?? '') ?? 'reason';
+  const processLabel = waitingApproval ? t(locale, '等待确认后继续', 'Waiting for approval to continue') : !processLive ? t(locale, '处理过程', 'Process') : activeCompaction ? t(locale, '正在压缩上下文', 'Compacting context') : preparingReply ? t(locale, '正在整理回复', 'Preparing a response') : thinking ? hasCompletedAction ? t(locale, '正在规划下一个步骤', 'Planning the next step') : t(locale, '正在规划处理步骤', 'Planning the steps') : runningStep?.tool === 'inspect-image' && runningStep.params.purpose === 'reference' ? t(locale, '正在理解参考图', 'Understanding reference images') : runningStep?.tool === 'inspect-image' ? t(locale, '正在检查生成结果', 'Checking generated result') : resultStage ?? (drawing ? t(locale, '正在作图', 'Drawing') : t(locale, '正在处理', 'Processing'));
   const needsInput = !historical && run.state === 'waiting-input';
+  const waitingForClarification = needsInput && replies[0]?.params.purpose === 'clarify';
   const waitingSubjectEdit = needsInput && run.pauseReason === 'AGENT_MASK_REQUIRED' && run.steps.find((step) =>
     step.state === 'waiting-input' && step.tool === 'edit-image' && !isFaceOnlyEdit(step.params) &&
     preservesImageSubject((run.messages?.find((message) => message.id === step.messageId) ?? run.messages?.at(-1))?.text ?? run.goal));
@@ -166,6 +184,10 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
       : run.acceptance.status === 'unverified' ? t(locale, '已检查，部分要求仍无法确认', 'Reviewed; some requirements could not be verified')
         : t(locale, '质量检查发现待修正项', 'Quality checks found issues')
     : undefined;
+  const qualityResult = qualitySummary && <p className="conversation-run__quality" data-passed={run.acceptance.status === 'passed'}>
+    <Icon name={run.acceptance.status === 'passed' ? 'check' : 'circle-alert'} size={13} />{qualitySummary}
+  </p>;
+  const qualityAsReply = Boolean(qualityResult && !hasImageOutput && artifacts.length === 0 && replies.length === 0);
   const planStatus = {
     pending: t(locale, '待处理', 'Pending'), running: t(locale, '处理中', 'Running'),
     blocked: t(locale, '受阻', 'Blocked'), review: t(locale, '待检查', 'Needs review'),
@@ -173,12 +195,18 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
     deferred: t(locale, '留待继续', 'Deferred'),
   };
   return <article className="conversation-run__run" aria-label={run.goal}>
-    {(thinking || processSteps.length > 0 || Boolean(run.contextCompactions?.length) || !historical && run.state === 'running' || waitingApproval) && <details className={`agent-turn-process conversation-run__process${waitingApproval ? ' conversation-run__process--approval' : ''}`} open={processOpen ?? (live || needsInput || waitingApproval)}>
-      <summary onClick={(event) => { event.preventDefault(); setProcessOpen((value) => !(value ?? (processLive || needsInput || waitingApproval))); }}>{waitingApproval && <Icon name="circle-alert" size={13} />}<span className={waitingApproval ? 'conversation-run__approval-status' : processLive ? 'agent-progress-text' : undefined} role={processLive || waitingApproval ? 'status' : undefined}>{processLabel}</span><RunElapsedTime startedAt={run.messages?.at(-1)?.createdAt ?? run.createdAt} locale={locale} active={!historical && run.state === 'running'} /><Icon name="chevron-down" size={13} /></summary>
+    {(thinking || processSteps.length > 0 || Boolean(run.contextCompactions?.length) || !historical && run.state === 'running' || waitingApproval) && <details className={`agent-turn-process conversation-run__process${waitingApproval ? ' conversation-run__process--approval' : ''}`} open={processOpen ?? (processLive || needsInput || waitingApproval)}>
+      <summary onClick={(event) => { event.preventDefault(); setProcessOpen((value) => !(value ?? (processLive || needsInput || waitingApproval))); }}>
+        {waitingApproval && <Icon name="circle-alert" size={13} />}
+        {processLive && <ThinkingOrbCanvas className="agent-process-orb" mode={orbMode} />}
+        <span className={waitingApproval ? 'conversation-run__approval-status' : processLive ? 'agent-progress-text' : undefined} role={processLive || waitingApproval ? 'status' : undefined}>{processLabel}</span>
+        <RunElapsedTime startedAt={activeCompaction?.startedAt ?? run.messages?.at(-1)?.createdAt ?? run.createdAt} locale={locale} active={!historical && run.state === 'running'} />
+        <Icon name="chevron-down" size={13} />
+      </summary>
       <ol className="conversation-run__steps">
       {(run.contextCompactions ?? []).map((compaction) => <li key={compaction.id} className={`conversation-run__compaction conversation-run__compaction--${compaction.status}`}>
         <div className="conversation-run__step-line"><Icon name={compaction.status === 'failed' ? 'circle-alert' : compaction.status === 'completed' ? 'check' : 'clock'} size={12} />
-          <span>{compaction.status === 'running' ? t(locale, '正在整理历史上下文', 'Compacting conversation history') : compaction.status === 'completed' ? t(locale, '已压缩较早对话', 'Earlier conversation compacted') : t(locale, '上下文压缩未完成', 'Context compaction failed')}</span>
+          <span>{compaction.status === 'running' ? t(locale, `正在为 ${compaction.messageIds.length} 条较早消息生成摘要`, `Summarizing ${compaction.messageIds.length} earlier ${compaction.messageIds.length === 1 ? 'message' : 'messages'}`) : compaction.status === 'completed' ? t(locale, '已压缩较早对话', 'Earlier conversation compacted') : t(locale, '上下文压缩未完成', 'Context compaction failed')}</span>
           <small>{compaction.afterTokens === undefined ? `~${formatContextTokens(compaction.beforeTokens)} ${t(locale, 'tokens', 'tokens')}` : `~${formatContextTokens(compaction.beforeTokens)} → ~${formatContextTokens(compaction.afterTokens)} ${t(locale, 'tokens', 'tokens')}`}</small>
         </div>
         {compaction.summary && <details className="conversation-run__compaction-summary"><summary>{t(locale, '查看保留的摘要', 'View retained summary')}</summary><p>{compaction.summary}</p></details>}
@@ -189,7 +217,7 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
         const needsMask = needsInput && step !== waitingSubjectEdit && step.state === 'waiting-input' && (step.tool === 'inpaint' || step.tool === 'remove-watermark' || step.errorCode === 'AGENT_MASK_REQUIRED' || step.tool === 'edit-image' && run.pauseReason === 'AGENT_MASK_REQUIRED');
         return <li key={step.id} data-step-state={step.state}>
           <div className="conversation-run__step-line"><Icon name={step.state === 'completed' ? 'check' : ['failed', 'unknown', 'blocked'].includes(step.state) ? 'circle-alert' : 'clock'} size={12} />
-          <span className={step.state === 'running' ? 'agent-progress-text' : undefined}>{agentRunStepLabel(locale, step)}</span><small>{recovered.has(step.id) ? t(locale, '已恢复', 'Recovered') : textFor(locale, step.state)}</small></div>
+          <span className={processLive && step.state === 'running' ? 'agent-progress-text' : undefined}>{agentRunStepLabel(locale, step)}</span><small>{recovered.has(step.id) ? t(locale, '已恢复', 'Recovered') : textFor(locale, step.state)}</small></div>
           {step.providerReportedCost !== undefined && <small>{t(locale, `供应商费用报值 ${step.providerReportedCost}`, `Provider-reported cost ${step.providerReportedCost}`)}</small>}
           {step.errorCode && (step.state !== 'failed' || /^(?:SEARCH_|PROVIDER_SEARCH_)/u.test(step.errorCode)) && <small>{textFor(locale, step.errorCode)}</small>}
           {needsMask && <MaskInput key={run.revision} run={run} step={step} locale={locale} disabled={disabled || otherActive} control={control} />}
@@ -200,6 +228,7 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
         t(locale, '费用预留', 'Reserved cost')} {new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', maximumFractionDigits: 6 }).format(run.execution.reservedCostMicros / 1_000_000)} / {
         new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', maximumFractionDigits: 6 }).format(run.executionLimits.maxCostMicros / 1_000_000)}
       </small></li>}
+      {qualityResult && !qualityAsReply && <li>{qualityResult}</li>}
     </ol></details>}
     {hasDeliveryProgress && <details className="conversation-run__delivery">
       <summary><span>{t(locale, '交付进度', 'Deliverables')}</span><small>{plan.completed}/{plan.items.length}</small><Icon name="chevron-down" size={13} /></summary>
@@ -215,16 +244,14 @@ const RunResponse = ({ run, locale, disabled, otherActive, control, historical, 
     </details>}
     {!historical && run.pendingGuidance && <p className="conversation-run__muted" role="status">{t(locale, '已收到补充要求，当前操作完成后采用新方向。', 'Guidance received. It will apply after the current operation.')}</p>}
     {waitingSubjectEdit && <button type="button" disabled={disabled || otherActive} onClick={() => { void control({ action: 'resume' }); }}>{t(locale, '继续编辑', 'Continue editing')}</button>}
-    {!waitingSubjectEdit && (needsInput || run.state === 'partial') && run.pauseReason && !pending.some((approval) => approval.reason === run.pauseReason) && <p>{textFor(locale, run.pauseReason)}</p>}
-    {needsInput && !waitingSubjectEdit && missingSlots.length > 0 && <p>{t(locale, `尚缺 ${missingSlots.length} 张图片，已有结果保留。`, `${missingSlots.length} requested images are still missing. Existing results are retained.`)}</p>}
+    {!waitingSubjectEdit && !waitingForClarification && (needsInput || run.state === 'partial') && run.pauseReason && !pending.some((approval) => approval.reason === run.pauseReason) && <p>{textFor(locale, run.pauseReason)}</p>}
+    {needsInput && !waitingSubjectEdit && !waitingForClarification && missingSlots.length > 0 && <p>{t(locale, `尚缺 ${missingSlots.length} 张图片，已有结果保留。`, `${missingSlots.length} requested images are still missing. Existing results are retained.`)}</p>}
     {run.state === 'completed' && plan?.items.some(item => item.state === 'deferred') &&
       <p className="conversation-run__muted">{t(locale, '其余待生成项已保留。发送“继续”可接着处理。', 'Remaining images are deferred. Send “continue” to finish them.')}</p>}
-    {qualitySummary && <p className="conversation-run__quality" data-passed={run.acceptance.status === 'passed'}>
-      <Icon name={run.acceptance.status === 'passed' ? 'check' : 'circle-alert'} size={13} />{qualitySummary}
-    </p>}
+    {qualityAsReply && qualityResult}
     {replyText && <AnalysisMessageBody key="reply" text={replyText} />}
     {!historical && replies.length === 0 && ['partial', 'failed', 'paused', 'stopped'].includes(run.state) && <p>{agentRunInterruptionCopy(locale, run)}</p>}
-    {replies.length === 0 && (!qualitySummary || hasImageOutput || artifacts.length > 0) && (run.state === 'completed' || historical && steps.length > 0 && steps.every((step) => step.state === 'completed')) && <p>{agentRunCompletionCopy(locale, run)}</p>}
+    {replies.length === 0 && !qualityAsReply && (run.state === 'completed' || historical && steps.length > 0 && steps.every((step) => step.state === 'completed')) && <p>{agentRunCompletionCopy(locale, run)}</p>}
     {artifacts.length > 0 && <ul className="conversation-run__artifacts">{artifacts.map((artifact) => <li key={artifact.id}><ExportFileLink libraryId={run.libraryId} projectId={run.projectId} path={artifact.title} locale={locale} /></li>)}</ul>}
     {hasEvidence && <EvidenceList run={run} locale={locale} />}
   </article>;
@@ -329,11 +356,11 @@ const MaskInput = ({ run, step, locale, disabled, control }: { run: AgentRun; st
     event.preventDefault();
     if (selected && !disabled && !saving) void control({ action: 'input', stepId: step.id, params: { maskAssetId: assetId } });
   }}>
-    <label>{t(locale, '遮罩图片', 'Mask image')}<select disabled={disabled || saving || !assets?.length} value={assetId} onChange={(event) => setAssetId(event.target.value)}>
-      <option value="">{t(locale, '选择项目图片', 'Select a project image')}</option>
-      {assets?.map((asset) => <option key={asset.id} value={asset.id}>{asset.name}</option>)}
-    </select></label>
-    {failed ? <p role="status">{t(locale, '无法加载项目图片。', 'Could not load project images.')}</p> : !assets ? <p role="status">{t(locale, '正在加载项目图片…', 'Loading project images…')}</p> : assets.length === 0 && !sourceId && <p>{t(locale, '请先将遮罩图片导入项目。', 'Import a mask image into the project first.')}</p>}
+    <label>{t(locale, '遮罩图片', 'Mask image')}<Select ariaLabel={t(locale, '遮罩图片', 'Mask image')} disabled={disabled || saving || !assets?.length} value={assetId} onChange={setAssetId} options={[
+      { value: '', label: t(locale, '选择项目图片', 'Select a project image') },
+      ...(assets ?? []).map((asset) => ({ value: asset.id, label: asset.name })),
+    ]} /></label>
+    {failed ? <p role="status">{t(locale, '无法加载项目图片。', 'Could not load project images.')}</p> : !assets ? <LoadingIndicator>{t(locale, '正在加载项目图片…', 'Loading project images…')}</LoadingIndicator> : assets.length === 0 && !sourceId && <p>{t(locale, '请先将遮罩图片导入项目。', 'Import a mask image into the project first.')}</p>}
     <div className="conversation-run__actions">
       <button type="submit" disabled={disabled || saving || !selected}>{t(locale, '使用遮罩并继续', 'Use mask and continue')}</button>
       {sourceId && !drawing && <button type="button" disabled={disabled || saving || (!assets && !failed)} onClick={() => setDrawing(true)}>{t(locale, '绘制遮罩', 'Draw mask')}</button>}

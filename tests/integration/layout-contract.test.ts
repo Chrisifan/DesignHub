@@ -47,8 +47,6 @@ it('uses semantic colors for status UI without consuming brand or decorative acc
   expect(studioStyles).toMatch(/\.badge--error\s*\{[\s\S]*?color:\s*var\(--error\)/u);
   expect(studioStyles).toMatch(/\.badge--primary\s*\{[\s\S]*?color:\s*var\(--primary\)/u);
   expect(studioStyles).toMatch(/\.inline-notice\s*>\s*\.ui-icon\s*\{[\s\S]*?color:\s*var\(--info\)/u);
-  expect(chatStyles).toMatch(/\.project-chat-status\s*\{[^}]*color:\s*var\(--success\)/u);
-  expect(chatStyles).toMatch(/\.project-chat-status--approval\s*\{[^}]*color:\s*var\(--warning[,)]/u);
   expect(chatStyles).toMatch(/\.agent-turn-error\s*\{[^}]*color:\s*var\(--error\)/u);
   expect(libraryStyles).toMatch(/\.portfolio-steps li\.is-complete > span\s*\{[\s\S]*?background:\s*var\(--success\)/u);
   expect(libraryStyles).toMatch(/\.portfolio-analysis-section--texture[\s\S]*?var\(--accent-warm\)/u);
@@ -231,7 +229,7 @@ it('centers the home composer in the sidebar workspace without global divider li
   const projectPanelRule = [...homeStyles.matchAll(/\.studio-home-projects\s*\{([^}]*)\}/gu)]
     .map((match) => match[1]).join('\n');
 
-  expect(shellStyles).toMatch(/\.studio\.studio-frame\s*\{[^}]*grid-template-columns:\s*var\(--sidebar-width,\s*232px\)\s+minmax\(0,\s*1fr\)/u);
+  expect(shellStyles).toMatch(/\.studio\.studio-frame\s*\{[^}]*--sidebar-track-width:\s*var\(--sidebar-width,\s*232px\);[^}]*grid-template-columns:\s*var\(--sidebar-track-width\)\s+minmax\(0,\s*1fr\)/u);
   expect(shellStyles).toMatch(/\.studio-frame \.studio-home\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/u);
   expect(shellStyles).toMatch(/\.studio-frame \.studio-home-create\s*\{[^}]*width:\s*min\(680px,\s*100%\);[^}]*margin:\s*0 auto;/u);
   expect(shellStyles).toMatch(/\.studio-frame \.studio-home-projects\s*\{[^}]*border:\s*0;\s*box-shadow:\s*none;/u);

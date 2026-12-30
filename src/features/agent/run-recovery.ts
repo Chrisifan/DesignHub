@@ -42,5 +42,5 @@ export const agentStepImages = (run: AgentRun, id: string): AgentArtifact[] => {
 export const agentUnresolvedSteps = (run: AgentRun): AgentStep[] => {
   const recovered = agentRecoveredStepIds(run);
   return agentRequestSteps(run).filter((step) => ['failed', 'blocked', 'unknown', 'waiting-input'].includes(step.state)
-    && !recovered.has(step.id) && !(step.state === 'failed' && step.attempt === 0 && /^(?:AGENT_PLAN|AGENT_DELIVERY_SLOT|AGENT_RECOVERY_INVALID|AGENT_TOOL_(?:UNAVAILABLE|PARAMS_INVALID|ARGUMENTS_INVALID))/u.test(step.errorCode ?? '')));
+    && !recovered.has(step.id) && !(step.state === 'failed' && step.attempt === 0 && /^(?:AGENT_PLAN|AGENT_DELIVERY_(?:INVALID|SLOT)|AGENT_RECOVERY_INVALID|AGENT_TOOL_(?:UNAVAILABLE|PARAMS_INVALID|ARGUMENTS_INVALID))/u.test(step.errorCode ?? '')));
 };

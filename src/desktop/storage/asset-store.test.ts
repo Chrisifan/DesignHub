@@ -3,10 +3,11 @@ import { mkdtemp } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 
 import { expect, it } from 'vitest';
 
-import { createProjectStore } from './project-store';
+import { createProjectStore, projectDatabaseName } from './project-store';
 import { initializeProjectLibrary, openProjectLibrary } from './project-library-store';
 import { createAssetStore } from './asset-store';
 
@@ -28,6 +29,30 @@ const withProject = async (run: (workspaceDirectory: string, projectId: string) 
     await rm(parentDirectory, { recursive: true, force: true });
   }
 };
+
+it('reads project images while another project database is busy', async () => {
+  await withProject(async (directory, projectId) => {
+    const workspace = await openProjectLibrary(directory);
+    try {
+      const libraryId = workspace.library.libraryId;
+      const assets = createAssetStore(workspace);
+      const data = bytes('image');
+      const [result] = await assets.importAssets({ libraryId, projectId, items: [{ name: 'poster.png', data }] });
+      if (result?.status !== 'success') throw new Error('Expected a managed asset');
+      const other = await createProjectStore(workspace).createProjectContainer({ libraryId, operationId: 'other', name: 'Other project' });
+      const database = new Database(join(directory, 'projects', other.projectId, projectDatabaseName));
+      try {
+        database.exec('BEGIN EXCLUSIVE');
+        const read = await assets.readAsset({ libraryId, projectId, assetId: result.asset.id });
+        expect(read && Array.from(read)).toEqual(Array.from(data));
+      } finally {
+        database.close();
+      }
+    } finally {
+      workspace.close();
+    }
+  });
+});
 
 it('persists managed bytes and metadata, and deduplicates content across imports', async () => {
   await withProject(async (workspaceDirectory, projectId) => {

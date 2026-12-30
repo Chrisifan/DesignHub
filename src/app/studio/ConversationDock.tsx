@@ -1,6 +1,6 @@
 import { maxProviderAttachmentBytes } from '../../features/providers/image-input-policy';
 import { drawingImageCounts, isDrawingImageCount, type DrawingImageCount } from '../../features/agent/drawing-count';
-import { useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type RefObject } from 'react';
+import { useId, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type RefObject } from 'react';
 
 import type { ConversationImageAttachment } from '../../features/agent/task-service';
 import type { AgentBudgetKey, AgentBudgetLimits, AgentContextUsage } from '../../features/agent/run-model';
@@ -9,9 +9,11 @@ import type { Locale } from '../i18n';
 import { PersonaArtwork } from './PersonaArtwork';
 import { localize, type PersonaProfile } from './personas';
 import { Icon, IconButton, Modal, Select, t } from './ui';
+import { OverlayPresence, PopoverPresence } from './overlay';
 import './conversation-dock.css';
 import { readImageFile as readSharedImageFile } from '../../features/assets/image-input';
 import { ContextUsageMeter } from './ContextUsageMeter';
+import type { ProjectDesign } from '../../features/projects/metadata';
 
 export type ConversationDockVariant = 'compact' | 'expanded';
 
@@ -51,6 +53,9 @@ type ConversationDockProps = {
   generateDisabled?: boolean;
   onValueChange: (value: string) => void;
   onAttachmentsChange: (attachments: ConversationDockAttachment[]) => void;
+  onImportImages?: (files: readonly File[]) => Promise<void>;
+  canvasDesigns?: readonly ProjectDesign[];
+  onCanvasReference?: (design: ProjectDesign, range: { start: number; end: number }) => void;
   onSubmit: () => void;
   onDesignerChange?: (designerId: string) => void;
   onOpenTasks?: () => void;
@@ -59,7 +64,7 @@ type ConversationDockProps = {
   notify: (message: string) => void;
 };
 
-const maxAttachmentCount = 8;
+export const maxAttachmentCount = 8;
 const maxAttachmentBytes = maxProviderAttachmentBytes;
 
 export const ConversationDock = ({
@@ -87,6 +92,9 @@ export const ConversationDock = ({
   generateDisabled = false,
   onValueChange,
   onAttachmentsChange,
+  onImportImages,
+  canvasDesigns,
+  onCanvasReference,
   onSubmit,
   onDesignerChange,
   onOpenTasks,
@@ -96,41 +104,61 @@ export const ConversationDock = ({
 }: ConversationDockProps) => {
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const [previewAttachment, setPreviewAttachment] = useState<ConversationDockAttachment | null>(null);
+  const [importing, setImporting] = useState(0);
+  const [cursor, setCursor] = useState<number>();
+  const [activeReference, setActiveReference] = useState(0);
+  const referenceListId = useId();
+  const query = canvasDesigns && cursor !== undefined
+    ? /(?<![a-zA-Z0-9._%+-])[@＠]([^\s@＠\[\]]*)$/u.exec(value.slice(0, cursor))
+    : null;
+  const referenceOptions = query ? canvasDesigns!.filter((design) => design.title.toLowerCase().includes(query[1]!.toLowerCase())) : [];
+  const activeIndex = Math.min(activeReference, referenceOptions.length - 1);
+  const chooseReference = (design: ProjectDesign): void => {
+    if (!query || cursor === undefined) return;
+    setCursor(undefined);
+    onCanvasReference?.(design, { start: query.index, end: cursor });
+  };
   const compact = variant === 'compact';
   const showStop = busy && Boolean(onStop) && !value.trim();
+  const submitDisabled = busy && !allowBusySubmit || readOnly || importing > 0 || !value.trim();
 
   const addFiles = async (files: readonly File[]): Promise<void> => {
     const imageFiles = files.filter((file) => file.type.startsWith('image/'));
     if (imageFiles.length !== files.length) {
       notify(t(locale, '只能添加图片文件。', 'Only image files can be attached.'));
     }
-    const accepted = imageFiles
-      .slice(0, Math.max(0, maxAttachmentCount - attachments.length))
+    const accepted = (onImportImages ? imageFiles : imageFiles.slice(0, Math.max(0, maxAttachmentCount - attachments.length)))
       .filter((file) => {
         if (file.size <= maxAttachmentBytes) return true;
         notify(t(locale, '图片不能超过 100 MiB。', 'Images must be 100 MiB or smaller.'));
         return false;
       });
     if (!accepted.length) return;
+    if (onImportImages) setImporting((count) => count + 1);
     try {
-      const next = await Promise.all(accepted.map(async (file) => {
-        const image = await readSharedImageFile(file);
-        return { name: image.name, mimeType: image.mimeType, bytes: image.bytes, previewUrl: image.previewUrl } satisfies ConversationDockAttachment;
-      }));
-      onAttachmentsChange([...attachments, ...next]);
+      if (onImportImages) await onImportImages(accepted);
+      else {
+        const next = await Promise.all(accepted.map(async (file) => {
+          const image = await readSharedImageFile(file);
+          return { name: image.name, mimeType: image.mimeType, bytes: image.bytes, previewUrl: image.previewUrl } satisfies ConversationDockAttachment;
+        }));
+        onAttachmentsChange([...attachments, ...next]);
+      }
     } catch {
       notify(t(locale, '无法读取图片。', 'The image could not be read.'));
+    } finally {
+      if (onImportImages) setImporting((count) => count - 1);
     }
   };
 
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    if (busy && !allowBusySubmit || readOnly || !value.trim()) return;
+    if (submitDisabled) return;
     onSubmit();
   };
   const paste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
     const files = Array.from(event.clipboardData.files);
-    if (!files.length) return;
+    if (readOnly || !files.length) return;
     event.preventDefault();
     void addFiles(files);
   };
@@ -191,6 +219,27 @@ export const ConversationDock = ({
           </div>
         )}
         <div className="conversation-dock__input-wrap">
+          <PopoverPresence>{Boolean(query) && !readOnly && (
+            <div className="conversation-dock__references" id={referenceListId} role="listbox" aria-label={t(locale, '引用画布图片', 'Reference canvas image')}>
+              {referenceOptions.length ? referenceOptions.map((design, index) => (
+                <button
+                  type="button"
+                  key={design.id}
+                  id={`${referenceListId}-${index}`}
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={index === activeIndex}
+                  title={design.title}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => chooseReference(design)}
+                >
+                  <Icon name="image" size={14} />
+                  <span>{design.title}</span>
+                  <small>{design.kind === 'reference' ? t(locale, '参考图', 'Reference') : t(locale, '设计稿', 'Design')}</small>
+                </button>
+              )) : <span className="conversation-dock__references-empty" role="status">{t(locale, '没有匹配的画布图片', 'No matching canvas images')}</span>}
+            </div>
+          )}</PopoverPresence>
           <textarea
             ref={textareaRef}
             rows={3}
@@ -198,12 +247,39 @@ export const ConversationDock = ({
             disabled={readOnly}
             aria-label={textareaLabel}
             placeholder={placeholder}
-            onChange={(event) => onValueChange(event.target.value)}
+            aria-autocomplete={canvasDesigns ? 'list' : undefined}
+            aria-controls={query ? referenceListId : undefined}
+            aria-activedescendant={query && activeIndex >= 0 ? `${referenceListId}-${activeIndex}` : undefined}
+            onChange={(event) => {
+              onValueChange(event.currentTarget.value);
+              setCursor(event.currentTarget.selectionEnd);
+              setActiveReference(0);
+            }}
+            onSelect={(event) => setCursor(event.currentTarget.selectionStart === event.currentTarget.selectionEnd ? event.currentTarget.selectionEnd : undefined)}
+            onBlur={() => setCursor(undefined)}
             onPaste={paste}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (event.nativeEvent.isComposing) return;
+              if (query && event.key === 'Escape') {
                 event.preventDefault();
-                if ((!busy || allowBusySubmit) && !readOnly && value.trim()) onSubmit();
+                event.stopPropagation();
+                setCursor(undefined);
+                return;
+              }
+              if (query && referenceOptions.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+                event.preventDefault();
+                const next = (activeIndex + (event.key === 'ArrowDown' ? 1 : -1) + referenceOptions.length) % referenceOptions.length;
+                setActiveReference(next);
+                document.getElementById(`${referenceListId}-${next}`)?.scrollIntoView?.({ block: 'nearest' });
+                return;
+              }
+              if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                if (query) {
+                  if (activeIndex >= 0) chooseReference(referenceOptions[activeIndex]!);
+                  return;
+                }
+                if (!submitDisabled) onSubmit();
               }
             }}
           />
@@ -268,20 +344,20 @@ export const ConversationDock = ({
             {showStop ? (
               <IconButton className="conversation-dock__send-control" name="square" label={t(locale, '停止', 'Stop')} disabled={readOnly} onClick={onStop} />
             ) : compact ? (
-              <IconButton className="conversation-dock__send-control" name="arrow-up" label={submitLabel} disabled={busy && !allowBusySubmit || readOnly || !value.trim()} onClick={onSubmit} />
+              <IconButton className="conversation-dock__send-control" name="arrow-up" label={submitLabel} disabled={submitDisabled} onClick={onSubmit} />
             ) : (
-              <button className="conversation-dock__submit conversation-dock__send-control" type="submit" disabled={busy && !allowBusySubmit || readOnly || !value.trim()} aria-label={submitLabel}>
+              <button className="conversation-dock__submit conversation-dock__send-control" type="submit" disabled={submitDisabled} aria-label={submitLabel}>
                 <Icon name="arrow-up" size={19} />
               </button>
             )}
           </div>
         </div>
       </form>
-      {previewAttachment && (
+      <OverlayPresence>{previewAttachment && (
         <Modal locale={locale} title={previewAttachment.name} onClose={() => setPreviewAttachment(null)} wide>
           <img className="conversation-dock__attachment-full" src={previewAttachment.previewUrl} alt={previewAttachment.name} />
         </Modal>
-      )}
+      )}</OverlayPresence>
     </>
   );
 };

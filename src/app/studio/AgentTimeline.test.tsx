@@ -79,12 +79,14 @@ it('keeps run-owned image steps in their parent run rather than duplicate conver
   expect(screen.queryByText('INTERNAL CHILD PROMPT')).toBeNull();
 });
 it('shows stopping until execution acknowledges cancellation and prevents duplicate stop requests', () => {
-  const { rerender } = render(<AgentTimeline {...props} tasks={[{ ...task, cancelRequested: true }]} />);
+  const { container, rerender } = render(<AgentTimeline {...props} tasks={[{ ...task, cancelRequested: true }]} />);
   expect(screen.getByRole('button', { name: '正在停止…' })).toBeDisabled();
+  expect(container.querySelector('.agent-process-orb')).toBeNull();
   expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument();
   rerender(<AgentTimeline {...props} tasks={[{ ...task, state: 'cancelled', cancelRequested: true }]} />);
   expect(screen.queryByRole('button', { name: '正在停止…' })).not.toBeInTheDocument();
-  expect(screen.getByText('已停止')).toBeVisible();
+  expect(screen.getByText(/在下方对话重新发送/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument();
 });
 it('keeps user image attachments stable when the planner selects different execution references', () => {
   const { container, rerender } = render(<AgentTimeline {...props} tasks={[{ ...task, explicitAssetIds: [], contextAssetIds: ['automatic-reference'] }]} />);
@@ -100,7 +102,8 @@ it('does not relabel historical agent-selected references as user attachments', 
 it('animates the active step and updates its public summary in place', () => {
   const { rerender, container } = render(<AgentTimeline {...props} />);
   expect(screen.getByText('正在明确三张海报的主体')).toBeVisible();
-  expect(container.querySelector('.agent-process-spinner')).not.toBeNull();
+  expect(container.querySelectorAll('.agent-process-orb')).toHaveLength(1);
+  expect(container.querySelector('.agent-process-orb')).toHaveAttribute('data-orb-mode', 'reason');
   rerender(<AgentTimeline {...props} tasks={[{ ...task, agentEvents: [{ ...task.agentEvents![0]!, detail: '正在明确三张海报的主体、构图与配色。' }] }]} />);
   expect(screen.getByText('正在明确三张海报的主体、构图与配色。')).toBeVisible();
   expect(screen.queryByText('正在明确三张海报的主体', { exact: true })).toBeNull();
@@ -142,7 +145,7 @@ it('places each review beside its thumbnail and shows review details in a toolti
   expect(screen.getByText('未验证')).toBeVisible();
   fireEvent.click(within(first).getByRole('button', { name: '在画布中查看 图片 1' }));
   expect(props.onFocusDesign).toHaveBeenCalledWith(designs[0]);
-  expect(container.querySelector('.agent-process-spinner')).toBeNull();
+  expect(container.querySelector('.agent-process-orb')).toBeNull();
 });
 
 it('merges durable conversational messages with old task history in one log', () => {

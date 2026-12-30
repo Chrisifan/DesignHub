@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent }
 import { getMessages, type Locale } from '../i18n';
 import type { View } from './types';
 import { Icon, t } from './ui';
+import { PopoverPresence } from './overlay';
 
 type StudioUserMenuProps = {
   locale: Locale;
@@ -52,24 +53,11 @@ export const StudioUserMenu = ({
   sidebar = false,
 }: StudioUserMenuProps) => {
   const [open, setOpen] = useState(false);
-  const [menuMounted, setMenuMounted] = useState(false);
-  const closeTimerRef = useRef<number | undefined>(undefined);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
-  const openMenu = (): void => {
-    if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
-    setMenuMounted(true);
-    setOpen(true);
-  };
-  const closeMenu = (): void => {
-    setOpen(false);
-    if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = window.setTimeout(() => {
-      setMenuMounted(false);
-      closeTimerRef.current = undefined;
-    }, 160);
-  };
+  const openMenu = (): void => setOpen(true);
+  const closeMenu = (): void => setOpen(false);
 
   const menuItems = (): HTMLButtonElement[] => (
     [...(rootRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])]
@@ -78,10 +66,6 @@ export const StudioUserMenu = ({
     closeMenu();
     triggerRef.current?.focus({ preventScroll: true });
   };
-
-  useEffect(() => () => {
-    if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
-  }, []);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -156,8 +140,8 @@ export const StudioUserMenu = ({
         {avatarDataUrl ? <img className="operator-avatar operator-avatar--image" src={avatarDataUrl} alt={t(locale, '用户头像', 'User avatar')} /> : <span className="operator-avatar">{avatarText}</span>}
         {sidebar && <><span className="studio-user-menu__name">{operatorName || t(locale, '本地用户', 'Local user')}</span><Icon name="chevron-down" size={14} /></>}
       </button>
-      {menuMounted ? (
-        <div className={`ui-menu-surface ui-menu-surface--animated studio-user-menu__popover ${open ? 'is-open' : 'is-closed'}`} role="menu" aria-hidden={open ? undefined : true} onKeyDown={onMenuKeyDown}>
+      <PopoverPresence>{open && (
+        <div className="ui-menu-surface studio-user-menu__popover" role="menu" onKeyDown={onMenuKeyDown}>
           {groups.map((group) => (
             <div className="studio-user-menu__group" key={group.en}>
               <p>{t(locale, group.zh, group.en)}</p>
@@ -204,7 +188,7 @@ export const StudioUserMenu = ({
             </button>
           </div>
         </div>
-      ) : null}
+      )}</PopoverPresence>
     </div>
   );
 };

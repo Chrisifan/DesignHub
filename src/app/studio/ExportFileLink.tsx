@@ -3,6 +3,7 @@ import { getDesktopApi } from '../../platform/runtime';
 import type { Locale } from '../i18n';
 import { t } from './ui';
 import { ImageContextMenu } from './ImageContextMenu';
+import { OverlayPresence } from './overlay';
 import './export-files.css';
 
 export const exportFileName = (path: string) => path.split(/[/\\]/u).at(-1) ?? path;
@@ -45,10 +46,10 @@ export const ExportFileLink = ({ libraryId, projectId, path, locale, showCopy = 
     {showCopy && <button type="button" className="export-file-copy" disabled={opening} onClick={() => { void action('copy'); }}>{t(locale, '复制到剪贴板', 'Copy to clipboard')}</button>}
     {notice && <span role="status">{notice}</span>}
     {error && <span role="alert">{error}</span>}
-    {menu && <ImageContextMenu locale={locale} menuLabel={t(locale, '文件操作', 'File actions')} title={label} point={menu} onClose={closeMenu} actions={[
+    <OverlayPresence>{menu && <ImageContextMenu locale={locale} menuLabel={t(locale, '文件操作', 'File actions')} title={label} point={menu} onClose={closeMenu} actions={[
       { id: 'open', label: t(locale, '打开文件', 'Open file'), icon: 'external-link', run: () => { void action('open'); } },
       { id: 'reveal', label: t(locale, '在文件夹中显示', 'Show in folder'), icon: 'folder-open', run: () => { void action('reveal'); } },
       { id: 'copy', label: t(locale, '复制到剪贴板', 'Copy to clipboard'), icon: 'copy', run: () => { void action('copy'); } },
-    ]} />}
+    ]} />}</OverlayPresence>
   </span>;
 };

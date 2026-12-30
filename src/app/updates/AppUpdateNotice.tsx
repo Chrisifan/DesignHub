@@ -6,6 +6,7 @@ import { Tooltip } from '../studio/Tooltip';
 import { updateStatusLabel } from './update-copy';
 import { useAppUpdate } from './use-app-update';
 import { AppUpdateDialog } from './AppUpdateDialog';
+import { OverlayPresence } from '../studio/overlay';
 import './updates.css';
 
 export const AppUpdateNotice = ({ locale }: { locale: Locale }) => {
@@ -31,6 +32,6 @@ export const AppUpdateNotice = ({ locale }: { locale: Locale }) => {
         </span>}
       </button>
     </Tooltip>
-    {opened && <AppUpdateDialog locale={locale} status={status} busy={busy} onClose={() => setOpened(false)} onDownload={() => { setOpened(false); void act('download', true); }} onInstall={() => { void act('install'); }} />}
+    <OverlayPresence>{opened && <AppUpdateDialog locale={locale} status={status} busy={busy} onClose={() => setOpened(false)} onDownload={() => { setOpened(false); void act('download', true); }} onInstall={() => { void act('install'); }} />}</OverlayPresence>
   </div>;
 };

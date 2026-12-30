@@ -28,6 +28,8 @@ const interruptionCopy: Record<string, [zh: string, en: string]> = {
   AGENT_PLAN_INVALID: ['模型返回的执行方案无法使用，本轮处理已暂停。发送“继续”可重新规划。', 'The model returned an unusable plan and this request is paused. Send “continue” to plan again.'],
   PROVIDER_TOOL_RESPONSE_INVALID: ['模型返回的执行方案无法使用，本轮处理已暂停。发送“继续”可重新规划。', 'The model returned an unusable plan and this request is paused. Send “continue” to plan again.'],
   AGENT_TOOL_PARAMS_INVALID: ['模型提供的操作参数无法使用，本轮处理已暂停。发送“继续”可重新规划。', 'The model supplied unusable operation parameters and this request is paused. Send “continue” to plan again.'],
+  TRANSPARENCY_REQUIRED: ['抠图服务没有返回带透明背景和可见前景的图片，本轮已暂停。', 'The cutout service did not return an image with a transparent background and visible foreground. This request is paused.'],
+  GENERATED_IMAGE_URL_NOT_IMAGE: ['结果链接未提供可读取的图片。发送“继续”会重新检查同一个链接。', 'The result link did not provide a readable image. Send “continue” to check the same link again.'],
   AGENT_REPEATED_TOOL_FAILURE: ['同一操作连续失败，已暂停自动重试以避免重复执行。请补充或调整要求后继续。', 'The same operation failed repeatedly. Automatic retries are paused to prevent a loop. Clarify or change the request before continuing.'],
   AGENT_CORRECTION_NO_PROGRESS: ['无法确认这次修正改善了原问题，已暂停重复编辑。请提供参考图，或明确指出需要修改的部位和目标效果。', 'The correction did not show verified improvement, so further edits are paused. Provide a reference image or specify the area and desired change.'],
   AGENT_TOOL_UNAVAILABLE: ['本轮需要的工具当前不可用，处理已暂停。你可以调整要求后继续。', 'A tool needed for this request is unavailable and processing is paused. Change your requirements to proceed.'],

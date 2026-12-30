@@ -1,4 +1,5 @@
 import { test, expect } from 'playwright/test';
+import { defaultAgentBudgetLimits, type AgentRun } from '../../src/features/agent/run-model';
 import { gotoTestWorkspace } from './test-workspace';
 
 test('workspace keeps a frosted navigation rail and independent chat/canvas panels', async ({ page }) => {
@@ -18,27 +19,27 @@ test('workspace keeps a frosted navigation rail and independent chat/canvas pane
   const canvas = page.getByRole('region', { name: '图片画布', exact: true });
   await expect(chat).toBeVisible();
   await expect(canvas).toBeVisible();
-  const ready = chat.getByTestId('project-canvas-analysis-presence');
-  await expect(ready).toHaveText('就绪');
-  await expect(ready).toHaveAttribute('data-busy', 'false');
-  await expect(ready.locator('.ui-icon')).toBeVisible();
-  expect(await ready.evaluate((element) => getComputedStyle(element).color)).toBe('rgb(22, 131, 64)');
+  const chatHeader = chat.locator(':scope > header');
+  await expect(chatHeader).toHaveText('对话');
+  await expect(chatHeader.getByRole('status')).toHaveCount(0);
   const input = chat.getByRole('textbox', { name: '设计需求' });
   await input.fill('保留包装，换成夏日背景');
-  await page.getByRole('button', { name: '仅画布', exact: true }).click();
-  await expect(chat).toBeHidden();
-  await page.getByRole('button', { name: '对话与画布', exact: true }).click();
-  await expect(input).toHaveValue('保留包装，换成夏日背景');
   const divider = page.getByRole('separator', { name: '调整对话宽度' });
+  const chatWidthBeforeResize = Number(await divider.getAttribute('aria-valuenow'));
   await divider.focus();
   await page.keyboard.press('ArrowRight');
-  await expect(divider).toHaveAttribute('aria-valuenow', '396');
+  await expect(divider).toHaveAttribute('aria-valuenow', String(chatWidthBeforeResize + 16));
+  await expect(input).toHaveValue('保留包装，换成夏日背景');
   await input.fill('');
   for (const width of [1440, 1280, 1024]) {
     await page.setViewportSize({ width, height: width === 1024 ? 720 : 900 });
     await expect(input).toBeVisible();
     const chatBox = await chat.boundingBox();
     const canvasBox = await canvas.boundingBox();
+    const toolbarBox = (await page.locator('.project-canvas-toolbar--top').boundingBox())!;
+    const stageBox = (await canvas.getByTestId('project-canvas-stage').boundingBox())!;
+    expect(canvasBox!.y).toBeCloseTo(toolbarBox.y);
+    expect(stageBox.y).toBeCloseTo(chatBox!.y);
     expect(chatBox!.x).toBeGreaterThanOrEqual(56);
     expect(chatBox!.x + chatBox!.width).toBeLessThanOrEqual(canvasBox!.x);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -61,7 +62,7 @@ test('workspace keeps a frosted navigation rail and independent chat/canvas pane
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
-  expect(await ready.evaluate((element) => getComputedStyle(element).color)).toBe('rgb(34, 197, 94)');
+  await expect(chatHeader.getByText('对话')).toBeVisible();
   await page.screenshot({ path: '/tmp/designhub-project-dark.png' });
   const dock = chat.getByRole('form', { name: 'AI 操作坞' });
   const dockBox = await dock.boundingBox();
@@ -76,19 +77,28 @@ test('conversation history stays chronological and image tools remain within the
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.addInitScript(() => localStorage.setItem('designhub.ui.theme', 'light'));
   await gotoTestWorkspace(page, null, { conversationConnected: true, imageConnected: true });
-  await page.evaluate(() => {
+  await page.evaluate((limits) => {
     const base = { requestId: 'request', capability: 'conversation' as const, state: 'completed' as const, source: { kind: 'project' as const, id: 'project-e2e' }, cancelRequested: false, attempt: 1, analysisThreadId: 'thread' };
-    let tasks = [
+    const tasks = [
       { ...base, id: 'first', createdAt: '2026-12-01T00:00:00Z', requestText: '做一张夏日促销海报', result: { text: '## 设计方向\n\n保留产品外观，使用清爽的浅色背景。\n\n- 左侧留出标题区域\n- 使用自然光影' } },
       { ...base, id: 'second', createdAt: '2026-12-01T00:01:00Z', requestText: '背景再暖一点，产品不要变', result: { text: '## 调整方案\n\n保留主体和包装，背景调整为温暖的米色，增加柔和的夏日光线。' } },
     ];
     window.designhub!.listTasks = async () => tasks;
-    window.designhub!.submitConversation = async (input) => {
-      const next = { ...base, id: crypto.randomUUID(), createdAt: new Date().toISOString(), requestText: input.message, result: { text: '已保留原有主体，并更新设计方向。' } };
-      tasks = [...tasks, next];
-      return next;
+    let run: AgentRun | undefined;
+    window.designhub!.listAgentRuns = async () => run ? [run] : [];
+    window.designhub!.sendAgentMessage = async (input) => {
+      const now = new Date().toISOString();
+      run = {
+        version: 1, id: 'continued-run', libraryId: 'library-e2e', projectId: 'project-e2e', goal: input.message,
+        state: 'completed', steps: [{ id: 'reply', tool: 'discuss', params: { purpose: 'reply' }, dependsOn: [], state: 'completed', attempt: 1, messageId: 'continued-message', summary: '已保留原有主体，并更新设计方向。' }], artifacts: [], approvals: [], planningComplete: true, revision: 1,
+        messages: [{ id: 'continued-message', role: 'user', text: input.message, createdAt: now }],
+        acceptance: { status: 'unverified', checks: [] },
+        budget: { limits, used: { toolExecutions: 0, reasoningCalls: 1, imageCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null },
+        createdAt: now, updatedAt: now,
+      };
+      return run;
     };
-  });
+  }, { ...defaultAgentBudgetLimits });
   await page.getByRole('button', { name: '打开项目 春间市集', exact: true }).click();
   const log = page.getByRole('log', { name: '对话记录' });
   await expect(log.getByText('保留产品外观，使用清爽的浅色背景。')).toBeVisible();

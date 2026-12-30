@@ -80,29 +80,31 @@ export const HomeProjectPanel = ({
         </div>
         <span>{projectCount}</span>
       </div>
-      <div className="studio-home-projects__filters" role="group" aria-label={t(locale, '项目视图', 'Project view')}>
-        {filters.map((entry) => (
-          <button
-            type="button"
-            key={entry.value}
-            className={filter === entry.value ? 'is-active' : ''}
-            aria-pressed={filter === entry.value}
-            onClick={() => onFilterChange(entry.value)}
-          >
-            {t(locale, entry.zh, entry.en)}
-          </button>
-        ))}
+      <div className="studio-home-projects__controls">
+        <label className="studio-home-projects__search">
+          <Icon name="search" size={15} />
+          <input
+            type="search"
+            aria-label={t(locale, '搜索项目', 'Search projects')}
+            value={query}
+            placeholder={t(locale, '搜索名称或设计师', 'Search name or designer')}
+            onChange={(event) => onQueryChange(event.target.value)}
+          />
+        </label>
+        <div className="studio-home-projects__filters" role="group" aria-label={t(locale, '项目视图', 'Project view')}>
+          {filters.map((entry) => (
+            <button
+              type="button"
+              key={entry.value}
+              className={filter === entry.value ? 'is-active' : ''}
+              aria-pressed={filter === entry.value}
+              onClick={() => onFilterChange(entry.value)}
+            >
+              {t(locale, entry.zh, entry.en)}
+            </button>
+          ))}
+        </div>
       </div>
-      <label className="studio-home-projects__search">
-        <Icon name="search" size={15} />
-        <input
-          type="search"
-          aria-label={t(locale, '搜索项目', 'Search projects')}
-          value={query}
-          placeholder={t(locale, '搜索名称或设计师', 'Search name or designer')}
-          onChange={(event) => onQueryChange(event.target.value)}
-        />
-      </label>
       <div
         key={filter}
         className={`studio-home-projects__list${transitionDirection ? ` studio-project-list-enter-${transitionDirection}` : ''}`}

@@ -109,6 +109,8 @@ export const gotoTestWorkspace = async (
       createdAt: '2026-09-12T00:00:00.000Z',
     };
     const submittedTasks: Array<Record<string, unknown>> = [];
+    const canvasDesigns = new Map<string, Array<typeof projectDesign>>([[project.projectId, [projectDesign]]]);
+    const canvasAssets = new Map<string, Uint8Array>();
     let projectPackageImportAttempts = 0;
     let projectPackageImported = false;
     (window as typeof window & { designhub?: unknown }).designhub = ({
@@ -131,7 +133,14 @@ export const gotoTestWorkspace = async (
         createdProjectInput = input;
         return { projectId: 'project-created' };
       },
-      importAssets: async (input: { items: Array<{ name: string; mimeType?: string; data?: Uint8Array }> }) => {
+      importAssets: async (input: { items: Array<{ name: string; mimeType?: string; data?: Uint8Array; metadata?: { origin?: string } }> }) => {
+        if (input.items[0]?.metadata?.origin === 'conversation-import') {
+          return input.items.map((item) => {
+            const id = `asset-chat-${canvasAssets.size + 1}`;
+            canvasAssets.set(id, item.data?.slice() ?? sourceImageBytes.slice());
+            return { status: 'success', asset: { id, name: item.name, format: 'PNG', mimeType: item.mimeType ?? 'image/png', managed: true, decode: { width: 400, height: 300 } } };
+          });
+        }
         const item = input.items[0];
         projectCoverBytes = item?.data instanceof Uint8Array ? item.data.slice() : undefined;
         return item ? [{ status: 'success', asset: { id: projectCoverAssetId, name: item.name, format: 'PNG', mimeType: item.mimeType ?? 'image/png', contentHash: '0'.repeat(64), managed: true } }] : [];
@@ -149,7 +158,14 @@ export const gotoTestWorkspace = async (
       inspectPortfolioSources: async () => ({ id: 'inspection-e2e', candidates: [{ id: 'source-e2e', label: '作品集封面', description: '作品集封面', origin: 'local-image', previewUrl: '' }] }),
       submitPortfolioSelection: async () => ({ id: 'task-portfolio-e2e', requestId: 'request-portfolio-e2e', state: 'running', cancelRequested: false, attempt: 1 }),
       listAssets: async () => [],
-      listProjectDesigns: async () => [structuredClone(projectDesign)],
+      listProjectDesigns: async ({ projectId }: { projectId: string }) => structuredClone(canvasDesigns.get(projectId) ?? [projectDesign]),
+      addProjectDesigns: async ({ projectId, designs }: { projectId: string; designs: Array<typeof projectDesign> }) => {
+        const merged = new Map((canvasDesigns.get(projectId) ?? []).map((design) => [design.id, design]));
+        designs.forEach((design) => merged.set(design.id, design));
+        const next = [...merged.values()];
+        canvasDesigns.set(projectId, next);
+        return structuredClone(next);
+      },
       loadProjectCanvasLayout: async () => {
         const stored = localStorage.getItem(`designhub.e2e.canvas-layout.${project.projectId}`);
         return stored ? JSON.parse(stored) : null;
@@ -160,7 +176,7 @@ export const gotoTestWorkspace = async (
       },
       readAsset: async (input: { assetId: string }) => input.assetId === projectCoverAssetId
         ? projectCoverBytes ?? null
-        : input.assetId === sourceImageAssetId ? sourceImageBytes.slice() : null,
+        : input.assetId === sourceImageAssetId ? sourceImageBytes.slice() : canvasAssets.get(input.assetId)?.slice() ?? null,
       listTasks: async () => submittedTasks,
       loadProviderConfigs: async () => ({
         'openai-compatible': {

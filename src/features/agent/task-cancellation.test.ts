@@ -90,21 +90,6 @@ it('tracks watermark detection as a cancellable task and rejects late regions', 
   expect(service.getTask('watermark-job')?.state).toBe('cancelled');
 });
 
-it('registers drawing preparation before loading project context and stops before generation', async () => {
-  let loading = false;
-  const generateImage = vi.fn();
-  const service = createAgentTaskService({ runtime: createTaskRuntime(), resolveAdapter: async () => ({ chat: async () => ({ text: '', cost: null }), generateImage }), resolveDesignContext: async () => { loading = true; return new Promise(() => undefined); } });
-  const submission = service.submitDrawingTurn({ libraryId: 'library', projectId: 'project', connectionId: 'provider', message: 'draw' });
-  await vi.waitFor(() => expect(loading).toBe(true));
-  const task = service.listTasks()[0];
-  expect(task).toBeDefined();
-  service.cancel(task!.id);
-  await submission;
-  await service.flush();
-  expect(service.getTask(task!.id)?.state).toBe('cancelled');
-  expect(generateImage).not.toHaveBeenCalled();
-});
-
 it('registers conversation preparation before loading references and stops before chat', async () => {
   let loading = false;
   const chat = vi.fn();
@@ -136,16 +121,4 @@ it('waits for an attachment write before acknowledging cancellation and never lo
   await service.flush();
   expect(service.getTask(task.id)?.state).toBe('cancelled');
   expect(context).not.toHaveBeenCalled();
-});
-
-it('preserves completed drawing outputs when stopping the remaining slots', async () => {
-  const runtime = createTaskRuntime();
-  let requests = 0;
-  const service = createAgentTaskService({ runtime, resolveAdapter: async () => ({ chat: vi.fn(), generateImage: async () => { requests++; if (requests === 1) return { images: [{ base64: 'first' }], cost: null }; return new Promise(() => undefined); } }), persistGeneratedImages: async () => ['first-output'], resolveDesignContext: async () => ({ version: 1, libraryId: 'library', projectId: 'project', brief: '', canvas: { width: 100, height: 100, currentImageAssetIds: [] }, attachmentAssetIds: [], userMessage: 'draw', baseRevisionId: null }) });
-  const task = await service.submitDrawingTurn({ libraryId: 'library', projectId: 'project', connectionId: 'provider', message: 'draw three', count: 3 });
-  await vi.waitFor(() => expect(service.getTask(task.id)?.generationSlots?.[0]?.state).toBe('completed'));
-  service.cancel(task.id);
-  await service.flush();
-  expect(service.getTask(task.id)).toMatchObject({ state: 'completed', cancelRequested: true, result: { assetIds: ['first-output'] }, generationSlots: [{ state: 'completed', assetId: 'first-output' }, { state: 'cancelled' }, { state: 'cancelled' }] });
-  expect(service.hasActiveWork()).toBe(false);
 });

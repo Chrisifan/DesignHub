@@ -35,6 +35,16 @@ test('collapsed project header supports pointer clicks on history and sidebar co
     await page.mouse.click(backBounds.x + backBounds.width / 2, backBounds.y + backBounds.height / 2);
     await expect(page.getByRole('region', { name: '设计画布', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: '收起侧栏', exact: true }).click();
+    await expect(sidebar).toHaveAttribute('data-collapsed', 'true');
+    await expect(sidebar).not.toHaveAttribute('data-sidebar-animating');
+    const home = page.locator('.studio-home');
+    await expect.poll(async () => (await home.boundingBox())!.x).toBe(56);
+    const homeExpandBounds = (await expand.boundingBox())!;
+    await page.mouse.click(homeExpandBounds.x + homeExpandBounds.width / 2, homeExpandBounds.y + homeExpandBounds.height / 2);
+    await expect(sidebar).toHaveAttribute('data-collapsed', 'false');
+    await expect(sidebar).not.toHaveAttribute('data-sidebar-animating');
+    await expect.poll(async () => (await home.boundingBox())!.x).toBe(232);
+    await page.getByRole('button', { name: '收起侧栏', exact: true }).click();
     const forward = page.getByRole('button', { name: '前进', exact: true });
     await expect(forward).toBeEnabled();
     await forward.click();

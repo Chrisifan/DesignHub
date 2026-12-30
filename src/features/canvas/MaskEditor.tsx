@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { type Locale } from '../../app/i18n';
 import { t } from '../../app/studio/ui';
+import { LoadingIndicator } from '../../app/studio/overlay';
 import { isRegionInside, normalizeRegion, type Region } from './selection';
 
 export type MaskEditorProps = {
@@ -56,7 +57,7 @@ export const MaskEditor = ({ image, imageUrl, className = '', hideActions = fals
     {open && <div className="canvas-mask-editor__selector">
       <p>{labels.hint}</p>
       {open && <div ref={stageRef} className="canvas-mask-editor__stage" onMouseDown={(event) => { if (!readOnly) { const point = pointAt(event.clientX, event.clientY); setDraft(point); setPointer(point); } }} onMouseMove={(event) => { if (draft) setPointer(pointAt(event.clientX, event.clientY)); }} onMouseUp={(event) => finish(event.clientX, event.clientY)} onMouseLeave={(event) => { if (draft && event.buttons === 0) finish(event.clientX, event.clientY); }}>
-        {imageUrl ? <img src={imageUrl} alt={t(locale, '用于框选区域的原图', 'Source image for region selection')} draggable={false} /> : <div className="canvas-mask-editor__empty">{t(locale, '原图加载中…', 'Loading source image…')}</div>}
+        {imageUrl ? <img src={imageUrl} alt={t(locale, '用于框选区域的原图', 'Source image for region selection')} draggable={false} /> : <div className="canvas-mask-editor__empty"><LoadingIndicator>{t(locale, '原图加载中…', 'Loading source image…')}</LoadingIndicator></div>}
         <svg viewBox={`0 0 ${image.width} ${image.height}`} preserveAspectRatio="none" aria-hidden="true">
           {regions.map((region, index) => <rect key={`${region.x}-${region.y}-${index}`} x={region.x} y={region.y} width={region.width} height={region.height} />)}
           {previewRegion && <rect className="is-drawing" x={previewRegion.x} y={previewRegion.y} width={previewRegion.width} height={previewRegion.height} />}

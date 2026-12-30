@@ -521,7 +521,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
   registerDesignAgentHandlers({
     ipc: guardedIpc, getWindow: () => activeWindow, getTrustedUrl: () => activeTrustedUrl,
     getLibrary: () => activeProjectLibraryHandle,
-    projectExists: async (workspace, projectId) => Boolean(await createProjectStore(workspace).getProjectMetadata(projectId)),
+    getProjectMetadata: (workspace, projectId) => createProjectStore(workspace).getProjectMetadata(projectId),
     validateAssets: async (workspace, scope, assetIds) => {
       const assets = createAssetStore(workspace);
       return (await Promise.all(assetIds.map(async (assetId) => Boolean(await assets.readAsset({ ...scope, assetId, includeContextAssets: true }))))).every(Boolean);
@@ -740,9 +740,7 @@ if (ownsSingleInstanceLock) void app.whenReady().then(async () => {
         }
       }
       const service = await getAgentTaskService();
-      return conversation.execution === 'drawing-agent'
-        ? service.submitDrawingTurn({ ...conversation, projectId: conversation.projectId! })
-        : service.submitConversation(conversation);
+      return service.submitConversation(conversation);
     },
     submitDesignGeneration: async (workspace, generationInput) => {
       const projectStore = createProjectStore(workspace);

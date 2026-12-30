@@ -1,5 +1,6 @@
 import type { Locale } from "../../app/i18n";
 import { Drawer } from "../../app/studio/Drawer";
+import { LoadingIndicator } from "../../app/studio/overlay";
 import { Badge, Button, Icon, t } from "../../app/studio/ui";
 import type { BatchImageTool, ImageToolJob, ImageToolItem } from "./jobs";
 import { joinImageToolPath } from "./view-model";
@@ -113,6 +114,8 @@ export const ImageToolItemDetails = ({
                       src={resultPreview}
                       alt={t(locale, "生成结果", "Generated result")}
                     />
+                  ) : item.state === "running" ? (
+                    <LoadingIndicator>{t(locale, "正在处理…", "Processing…")}</LoadingIndicator>
                   ) : (
                     <Icon name="clock" size={30} />
                   )}

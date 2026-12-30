@@ -163,7 +163,8 @@ it('shows no-designer state without a candidate reference count', () => {
     />,
   );
 
-  expect(screen.getByText('未设置设计师')).toBeVisible();
+  expect(screen.getByRole('combobox', { name: '设计师' })).toHaveValue('');
+  expect(screen.getByRole('combobox', { name: '设计师' }).parentElement!.querySelector('.conversation-dock__designer-placeholder')).not.toBeNull();
   expect(screen.queryByLabelText('候选参考图')).not.toBeInTheDocument();
 });
 

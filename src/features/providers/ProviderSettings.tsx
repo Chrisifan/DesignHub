@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import type { Locale } from '../../app/i18n';
 import { Badge, Button, Field, IconButton, Modal, Select, t } from '../../app/studio/ui';
+import { OverlayPresence, PopoverPresence } from '../../app/studio/overlay';
 import { normalizeProviderConfig, providerCredentialAccount, type ImageTransport, type ProviderCapability, type ProviderConfig, type ProviderConfigMap, type ProviderProfile, type ProviderSearchCapability } from './config';
 import type { GeneratedImage } from './adapter';
 import type { ConversationTestResult, ImageGenerationTestResult } from '../agent/task-service';
@@ -501,15 +502,15 @@ const ProviderSettingsForm = ({
             <div className="provider-settings-legacy-picker"><Field label={t(locale, '服务商', 'Provider')}><Select ariaLabel={t(locale, '服务商', 'Provider')} disabled={!addingProvider || discoveringModels} value={currentSelectedId} onChange={setSelectedId} options={connections.filter((connection) => addProviderMode === 'custom' ? connection.id === 'openai-compatible' : connection.id !== 'openai-compatible').map((connection) => ({ value: connection.id, label: connection.label }))} /></Field></div>
           </>}
           <div className="provider-model-catalog-heading"><strong>{t(locale, '模型列表', 'Models')}</strong><span>{configDraft.conversation.availableModels.length}</span>
-            {onDiscoverModels && <Button type="button" variant="secondary" disabled={discoveringModels || !configured.conversation && !secrets.conversation.trim() || !profileDraft.baseUrl.trim()} onClick={() => { void discoverModels(); }}>{discoveringModels ? t(locale, '正在获取…', 'Fetching…') : t(locale, '获取可用模型', 'Fetch available models')}</Button>}
+            {onDiscoverModels && <Button type="button" variant="secondary" busy={discoveringModels} disabled={discoveringModels || !configured.conversation && !secrets.conversation.trim() || !profileDraft.baseUrl.trim()} onClick={() => { void discoverModels(); }}>{discoveringModels ? t(locale, '正在获取…', 'Fetching…') : t(locale, '获取可用模型', 'Fetch available models')}</Button>}
           </div>
           <div className="provider-model-combobox-row">
             <Field label={t(locale, '输入模型 ID', 'Enter a model ID')}>
-              <input aria-label={t(locale, '输入模型 ID', 'Enter a model ID')} role="combobox" aria-expanded={modelMenuOpen} aria-controls={`provider-model-options-${currentSelectedId}`} value={manualModel} onFocus={() => setModelMenuOpen(true)} onChange={(event) => { setManualModel(event.target.value); setModelMenuOpen(true); }} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addManualModel(manualModel); } if (event.key === 'Escape') setModelMenuOpen(false); }} placeholder={t(locale, '选择或输入模型 ID', 'Choose or enter a model ID')} autoComplete="off" />
-              {modelMenuOpen && <div id={`provider-model-options-${currentSelectedId}`} className="provider-model-options" role="listbox" aria-label={t(locale, '可用模型', 'Available models')}>
+              <input aria-label={t(locale, '输入模型 ID', 'Enter a model ID')} role="combobox" aria-expanded={modelMenuOpen} aria-controls={`provider-model-options-${currentSelectedId}`} value={manualModel} onFocus={() => setModelMenuOpen(true)} onChange={(event) => { setManualModel(event.target.value); setModelMenuOpen(true); }} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addManualModel(manualModel); } if (event.key === 'Escape' && modelMenuOpen) { event.preventDefault(); event.stopPropagation(); setModelMenuOpen(false); } }} placeholder={t(locale, '选择或输入模型 ID', 'Choose or enter a model ID')} autoComplete="off" />
+              <PopoverPresence>{modelMenuOpen && <div id={`provider-model-options-${currentSelectedId}`} className="provider-model-options" role="listbox" aria-label={t(locale, '可用模型', 'Available models')}>
                 {discoveredModels.filter((model) => !manualModel.trim() || model.toLowerCase().includes(manualModel.trim().toLowerCase())).map((model) => <button type="button" role="option" aria-selected="false" aria-disabled={configDraft.conversation.availableModels.includes(model)} key={model} disabled={configDraft.conversation.availableModels.includes(model)} onClick={() => { addManualModel(model); setModelMenuOpen(false); }}><span>{model}</span>{configDraft.conversation.availableModels.includes(model) ? <small>{t(locale, '已添加', 'Added')}</small> : null}</button>)}
                 {!discoveredModels.length && <p>{t(locale, '获取模型后可在此选择；也可以直接输入模型 ID。', 'Fetch models to choose here, or type a model ID.')}</p>}
-              </div>}
+              </div>}</PopoverPresence>
             </Field>
             <Button type="button" variant="secondary" disabled={!manualModel.trim() || configDraft.conversation.availableModels.includes(manualModel.trim())} onClick={() => {
               addManualModel(manualModel);
@@ -674,9 +675,9 @@ const ProviderSettingsForm = ({
           </>}
         </>
       )}
-      {removeTarget && <Modal title={t(locale, `移除 ${removeTarget.label}`, `Remove ${removeTarget.label}`)} locale={locale} onClose={() => { if (!removingProvider) setRemoveTarget(undefined); }} footer={<div className="dialog-actions"><Button type="button" variant="ghost" disabled={removingProvider} onClick={() => setRemoveTarget(undefined)}>{t(locale, '取消', 'Cancel')}</Button><Button type="button" disabled={removingProvider} onClick={() => { setRemovingProvider(true); void onRemoveProvider?.(removeTarget.id).then((removed) => { if (removed) { setRemoveTarget(undefined); setProviderDetailOpen(false); } }).finally(() => setRemovingProvider(false)); }}>{t(locale, '移除', 'Remove')}</Button></div>}>
+      <OverlayPresence>{removeTarget && <Modal size="compact" title={t(locale, `移除 ${removeTarget.label}`, `Remove ${removeTarget.label}`)} locale={locale} onClose={() => { if (!removingProvider) setRemoveTarget(undefined); }} footer={<div className="dialog-actions"><Button type="button" variant="ghost" disabled={removingProvider} onClick={() => setRemoveTarget(undefined)}>{t(locale, '取消', 'Cancel')}</Button><Button type="button" busy={removingProvider} disabled={removingProvider} onClick={() => { setRemovingProvider(true); void onRemoveProvider?.(removeTarget.id).then((removed) => { if (removed) { setRemoveTarget(undefined); setProviderDetailOpen(false); } }).finally(() => setRemovingProvider(false)); }}>{t(locale, '移除', 'Remove')}</Button></div>}>
         <p>{t(locale, '移除后会删除此服务商已保存的密钥和对话模型配置。', 'This removes the saved key and conversation model configuration for this provider.')}</p>
-      </Modal>}
+      </Modal>}</OverlayPresence>
     </section>
   );
 };

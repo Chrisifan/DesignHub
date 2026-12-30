@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { agentCanvasNodes } from './agent-canvas-nodes';
 import type { AgentRun } from '../../features/agent/run-model';
+import type { TaskRecord } from '../../features/tasks/state';
 import { layoutAnchoredCanvasNodes } from './ProjectCanvasStage';
 const run = { id: 'run', libraryId: 'library', projectId: 'project', state: 'running', steps: [{ id: 'draw', tool: 'generate-image', params: { width: 400, height: 200 }, state: 'running', taskIds: ['child'] }], artifacts: [] } as unknown as AgentRun;
 it('reserves generation before child tasks are polled and transfers the same node to its output', () => {
@@ -25,4 +26,32 @@ it('sizes edits from their source and does not reserve inspections or failed ste
   const edit: AgentRun = { ...run, steps: [{ ...run.steps[0]!, tool: 'upscale', params: { sourceAssetId: 'source-asset', toolParams: { scale: 2 } } }] };
   expect(agentCanvasNodes([edit], [source], 'library', 'project').pending[0]).toMatchObject({ width: 400, height: 600, anchorId: 'source' });
   expect(agentCanvasNodes([{ ...edit, steps: [{ ...edit.steps[0]!, state: 'failed' }] }], [source], 'library', 'project').pending).toEqual([]);
+});
+
+it('connects each output to its own inputs before and after the task is persisted', () => {
+  const design = (id: string, assetId: string, sourceTaskId = id) => ({ id, assetId, sourceTaskId, title: id, width: 400, height: 300, createdAt: '' });
+  const inputs = [design('base', 'asset-base'), design('material', 'asset-material'), design('other', 'asset-other')];
+  const active: AgentRun = {
+    ...run,
+    steps: [{ ...run.steps[0]!, messageId: 'message-1', deliverySlotId: 'first' }],
+    delivery: { messageId: 'message-1', expectedImageCount: 2, slots: [
+      { id: 'first', brief: 'First', referenceAssetIds: ['asset-base', 'asset-material'] },
+      { id: 'second', brief: 'Second', referenceAssetIds: ['asset-other'] },
+    ] },
+  };
+  const pending = agentCanvasNodes([active], inputs, 'library', 'project');
+  expect(pending.pending[0]?.anchorId).toBe('base');
+  expect(pending.connections).toEqual([{ from: 'base', to: 'agent-run-draw' }, { from: 'material', to: 'agent-run-draw' }]);
+
+  const task: TaskRecord = { id: 'child', requestId: 'child-request', state: 'completed', attempt: 1, cancelRequested: false, contextAssetIds: ['asset-base', 'asset-material'] };
+  const finished: AgentRun = {
+    ...active,
+    state: 'completed',
+    delivery: { messageId: 'message-2', expectedImageCount: 1, slots: [{ id: 'first', brief: 'Next', referenceAssetIds: ['asset-other'] }] },
+    steps: active.steps.map((step) => ({ ...step, state: 'completed' })),
+  };
+  const published = agentCanvasNodes([finished], [...inputs, design('result', 'asset-result', 'child')], 'library', 'project', [task]);
+  expect(published.pending).toEqual([]);
+  expect(published.nodeIds.result).toBe('agent-run-draw');
+  expect(published.connections).toEqual([{ from: 'base', to: 'result' }, { from: 'material', to: 'result' }]);
 });

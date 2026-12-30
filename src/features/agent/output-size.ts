@@ -41,6 +41,7 @@ export const agentOutputSizeRequirement = (run: Pick<AgentRun, 'goal' | 'message
 export const slotSize = (run:AgentRun, slot?:AgentDeliverySlot, original?:{width:number;height:number}) => {
   if (slot?.size) return slot.size;
   if (slot?.ratio) return agentOutputSizeRequirement({goal:'ratio ' + slot.ratio});
+  if (slot?.scoped) return agentOutputSizeRequirement({goal:slot.brief, preferences:run.preferences},original);
   if (run.delivery?.mode === 'create') return agentOutputSizeRequirement({goal:run.messages?.at(-1)?.text ?? run.goal, preferences:run.preferences},original);
   return agentOutputSizeRequirement(run,original);
 };

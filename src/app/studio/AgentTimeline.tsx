@@ -1,4 +1,5 @@
 import type { AgentRun } from '../../features/agent/run-model';
+import { ThinkingOrbCanvas } from '../../../experiments/thinking-orbs/ThinkingOrbs';
 import { agentRunArtifactTitle } from './agent-run-copy';
 import { ConversationRunMessage } from './ConversationRunMessage';
 import { AgentOutputCard } from './AgentOutputCard';
@@ -16,6 +17,7 @@ import { drawingResultText, omitDrawingRequestText } from '../../features/agent/
 import { imageToolCopy } from './image-tool-copy';
 import type { ToolActivity } from '../../features/delivery/tool-activity';
 import { ToolActivityMessage } from './ToolActivityMessage';
+import { splitCanvasMentions } from './canvas-mentions';
 
 const eventLabels = {
   planning: ['分析本轮意图与输出要求', 'Analyzing intent and output requirements'], checking: ['检查图片与要求是否一致', 'Checking the image against the request'], correcting: ['修正检查发现的问题', 'Correcting visible issues'], clarification: ['等待补充关键信息', 'Waiting for clarification'], discussion: ['回复问题', 'Replying'],
@@ -35,12 +37,23 @@ export const AgentTimeline = ({ locale, tasks, designs, libraryId, projectId, se
   const root = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
   const turns = tasks.filter((task) => !task.requestId.startsWith('agent-child-') && (task.agentTurn || task.capability === 'conversation' || Boolean(task.tool) || task.capability === 'image-editing' || task.capability === 'local-transform')).sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id));
-  type TimelineEntry = { id: string; at: string; task?: TaskRecord; run?: AgentRun; message?: { id: string; text: string; assetIds?: string[] }; last: boolean; activity?: ToolActivity };
+  type TimelineEntry = { id: string; at: string; task?: TaskRecord; run?: AgentRun; message?: { id: string; text: string; assetIds?: string[] }; last: boolean; activity?: ToolActivity; compactions?: AgentRun['contextCompactions'] };
   const entries: TimelineEntry[] = [
     ...turns.map((task) => ({ id: task.id, at: task.createdAt ?? '', task, run: undefined as AgentRun | undefined, message: undefined as { id: string; text: string; assetIds?: string[] } | undefined, last: false })),
     ...runs.filter((run) => run.projectId === projectId && (!libraryId || run.libraryId === libraryId)).flatMap((run) => {
       const messages = run.messages?.length ? run.messages : [{ id: `${run.id}-initial`, text: run.goal, createdAt: run.createdAt, assetIds: run.contextAssetIds }];
-      return messages.map((message, index) => ({ id: message.id, at: message.createdAt, task: undefined as TaskRecord | undefined, run, message, last: index === messages.length - 1 }));
+      const compactionsByMessage = new Map<string, NonNullable<AgentRun['contextCompactions']>>();
+      const newestFirst = messages.slice().reverse();
+      for (const compaction of run.contextCompactions ?? []) {
+        const startedAt = Date.parse(compaction.startedAt);
+        const messageId = compaction.triggerMessageId
+          ?? newestFirst.find((message) => Date.parse(message.createdAt) <= startedAt)?.id
+          ?? messages[0]!.id;
+        const records = compactionsByMessage.get(messageId) ?? [];
+        records.push(compaction);
+        compactionsByMessage.set(messageId, records);
+      }
+      return messages.map((message, index) => ({ id: message.id, at: message.createdAt, run, message, last: index === messages.length - 1, compactions: compactionsByMessage.get(message.id) }));
     }),
     ...activities.filter((activity) => activity.projectId === projectId).map((activity) => ({ id: activity.id, at: activity.createdAt, last: false, activity })),
   ];
@@ -63,16 +76,30 @@ export const AgentTimeline = ({ locale, tasks, designs, libraryId, projectId, se
     {entries.map((entry) => {
       if (entry.activity && libraryId) return <ToolActivityMessage key={entry.id} activity={entry.activity} libraryId={libraryId} locale={locale} designs={designs} onFocusDesign={onFocusDesign} />;
       if (entry.run && entry.message) {
-        const { run, message, last } = entry;
+        const { run, message, last, compactions } = entry;
         const relevantSteps = run.steps.filter((step) => step.messageId ? step.messageId === message.id : last);
         const stepIds = new Set(relevantSteps.map((step) => step.id));
         const relevantArtifacts = run.artifacts.filter((artifact) => artifact.sourceStepId ? stepIds.has(artifact.sourceStepId) : last);
-        const displayRun = { ...run, steps: relevantSteps, contextCompactions: last ? run.contextCompactions : undefined, artifacts: [...run.artifacts.filter((artifact) => artifact.kind === 'image'), ...relevantArtifacts.filter((artifact) => artifact.kind !== 'image')] };
+        const displayRun = { ...run, steps: relevantSteps, contextCompactions: compactions, artifacts: [...run.artifacts.filter((artifact) => artifact.kind === 'image'), ...relevantArtifacts.filter((artifact) => artifact.kind !== 'image')] };
         const outputIds = new Set(relevantArtifacts.filter((artifact) => artifact.kind === 'image' && relevantSteps.some((step) => step.id === artifact.sourceStepId && step.tool !== 'inspect-image')).map((artifact) => artifact.assetId));
         const outputs = designs.filter((design) => design.kind !== 'reference' && outputIds.has(design.assetId));
+        const parts = splitCanvasMentions(message.text);
+        const tokens = [...new Set(parts.filter((_, index) => index % 2))];
+        const inlineReferences = tokens.length > 0 && tokens.length === message.assetIds?.length;
+        const referenceAssets = new Map(tokens.map((token, index) => [token, message.assetIds?.[index]]));
         return <article key={entry.id} data-turn-id={entry.id} className="project-chat-turn">
-          <div className="project-chat-user">{message.text}{Boolean(message.assetIds?.length) && <div className="agent-turn-inputs">{message.assetIds!.map((assetId, index) => <ProjectCoverImage key={assetId} libraryId={libraryId} projectId={projectId} coverAssetId={assetId} alt={t(locale, `参考图片 ${index + 1}`, `Reference image ${index + 1}`)} />)}</div>}</div>
-          {(last || relevantSteps.length > 0 || outputs.length > 0) && <div className="project-chat-assistant"><span className="project-chat-author">Formelier</span>
+          <div className="project-chat-user">
+            {inlineReferences ? parts.map((part, index) => {
+              if (index % 2 === 0) return part;
+              const label = `@${part.slice(2, -1)}`;
+              const design = designs.find((item) => item.assetId === referenceAssets.get(part));
+              return design
+                ? <button type="button" className="project-chat-reference" key={index} onClick={() => onFocusDesign(design)}>{label}</button>
+                : <span className="project-chat-reference" key={index}>{label}</span>;
+            }) : message.text}
+            {!inlineReferences && Boolean(message.assetIds?.length) && <div className="agent-turn-inputs">{message.assetIds!.map((assetId, index) => <ProjectCoverImage key={assetId} libraryId={libraryId} projectId={projectId} coverAssetId={assetId} alt={t(locale, `参考图片 ${index + 1}`, `Reference image ${index + 1}`)} />)}</div>}
+          </div>
+          {(last || relevantSteps.length > 0 || outputs.length > 0 || Boolean(compactions?.length)) && <div className="project-chat-assistant"><span className="project-chat-author">Formelier</span>
             <ConversationRunMessage key={`${libraryId}:${projectId}:${run.id}`} run={displayRun} historical={!last} waitingForPrevious={last && run.steps.some((step) => step.state === 'running' && !stepIds.has(step.id))} locale={locale} readOnly={readOnly} notify={notify} onChanged={onChanged} otherActive={runs.some((other) => other.id !== run.id && ['running', 'paused', 'waiting-input', 'waiting-approval'].includes(other.state))} />
             {outputs.length > 0 && <div className="agent-turn-results">{outputs.map((design) => { const artifact = relevantArtifacts.find((artifact) => artifact.assetId === design.assetId && artifact.kind === 'image'); const title = artifact ? agentRunArtifactTitle(locale, artifact, relevantSteps.find((step) => step.id === artifact.sourceStepId)) : design.title; return <AgentOutputCard key={design.id} locale={locale} design={{ ...design, title }} libraryId={libraryId} projectId={projectId} selected={selectedDesignIds.includes(design.id)} onFocus={() => onFocusDesign(design)} onContextMenu={(point) => onImageContextMenu?.(design, point)} />; })}</div>}
           </div>}
@@ -83,7 +110,15 @@ export const AgentTimeline = ({ locale, tasks, designs, libraryId, projectId, se
       const outputTasks = [task, ...linkedTasks];
       const outputs = orderDrawingOutputs(designs.filter((design) => design.kind !== 'reference' && (design.sourceConversationTaskId === task.id || outputTasks.some((entry) => entry.id === design.sourceTaskId))), outputTasks);
       const stopping = outputTasks.some((entry) => entry.cancelRequested && ['queued', 'running'].includes(entry.state));
-      const active = outputTasks.some((entry) => entry.state === 'running' || entry.state === 'queued');
+      const running = outputTasks.some((entry) => entry.state === 'running');
+      const active = running || outputTasks.some((entry) => entry.state === 'queued');
+      const showOrb = active && !stopping;
+      const currentEvent = task.agentEvents?.at(-1)?.kind;
+      const orbMode = !running ? 'wait'
+        : currentEvent === 'checking' ? 'analyze'
+          : currentEvent === 'generation' || currentEvent === 'correcting' || currentEvent === 'retry' ? 'generate'
+            : currentEvent === 'persistence' ? 'sync'
+              : currentEvent === 'discussion' ? 'write' : 'reason';
       const failed = outputTasks.filter((entry) => ['failed', 'cancelled', 'unknown'].includes(entry.state) || entry.state === 'completed' && entry.generationSlots?.some((slot) => slot.state === 'failed' || slot.state === 'cancelled'));
       const highlighted = outputs.some((design) => selectedDesignIds.includes(design.id));
       const savedText = task.result?.text?.trim();
@@ -117,12 +152,23 @@ export const AgentTimeline = ({ locale, tasks, designs, libraryId, projectId, se
         </div>
         <div className="project-chat-assistant"><span className="project-chat-author">Formelier</span>
           {task.agentTurn && <details className="agent-turn-process" open={active || undefined}>
-            <summary><span className={active ? 'agent-progress-text' : undefined}>{active ? task.agentEvents?.some((event) => event.kind === 'generation') ? t(locale, '正在作图', 'Drawing') : t(locale, '思考中', 'Thinking') : t(locale, '处理过程', 'Process')}</span>{active ? <span className="agent-process-spinner" aria-hidden="true" /> : <Icon name="chevron-down" size={13} />}</summary>
-            <ol>{task.agentEvents?.map((event, index) => <li key={`${event.at}-${index}`}>{active && index === task.agentEvents!.length - 1 ? <span className="agent-process-spinner" aria-hidden="true" /> : <Icon name={event.kind === 'failed' ? 'circle-alert' : 'check'} size={12} />}<span className={active && index === task.agentEvents!.length - 1 ? 'agent-progress-text' : undefined}>{event.kind === 'checking' && (event.detail?.length ?? 0) > 64 ? eventLabels.checking[locale === 'zh-CN' ? 0 : 1] : event.detail ?? eventLabels[event.kind][locale === 'zh-CN' ? 0 : 1]}</span></li>)}</ol>
+            <summary>
+              {showOrb && <ThinkingOrbCanvas className="agent-process-orb" mode={orbMode} />}
+              <span className={showOrb ? 'agent-progress-text' : undefined}>{active ? task.agentEvents?.some((event) => event.kind === 'generation') ? t(locale, '正在作图', 'Drawing') : t(locale, '思考中', 'Thinking') : t(locale, '处理过程', 'Process')}</span>
+              {!showOrb && <Icon name="chevron-down" size={13} />}
+            </summary>
+            <ol>{task.agentEvents?.map((event, index, events) => {
+              const current = showOrb && index === events.length - 1;
+              return <li key={`${event.at}-${index}`}><Icon name={current ? 'clock' : event.kind === 'failed' ? 'circle-alert' : 'check'} size={12} /><span className={current ? 'agent-progress-text' : undefined}>{event.kind === 'checking' && (event.detail?.length ?? 0) > 64 ? eventLabels.checking[locale === 'zh-CN' ? 0 : 1] : event.detail ?? eventLabels[event.kind][locale === 'zh-CN' ? 0 : 1]}</span></li>;
+            })}</ol>
           </details>}
           {resultText && <AnalysisMessageBody text={resultText} />}
           {task.agentPlan?.question && <DrawingQuestionHistory locale={locale} question={task.agentPlan.question} answer={turns.find((entry) => entry.conversationParentTaskId === task.id)?.requestText} />}
-          {active && <p className="agent-turn-status" role="status">{stopping ? t(locale, '正在停止…', 'Stopping…') : t(locale, '处理中…', 'Working…')}{!readOnly && <button type="button" disabled={stopping} onClick={() => onCancel(outputTasks.find((entry) => ['running', 'queued'].includes(entry.state))!)}>{stopping ? t(locale, '正在停止…', 'Stopping…') : t(locale, '停止', 'Stop')}</button>}</p>}
+          {active && <p className="agent-turn-status" role="status">
+            {showOrb && !task.agentTurn && <ThinkingOrbCanvas className="agent-process-orb" mode={orbMode} />}
+            <span className={showOrb && !task.agentTurn ? 'agent-progress-text' : undefined}>{stopping ? t(locale, '正在停止…', 'Stopping…') : t(locale, '处理中…', 'Working…')}</span>
+            {!readOnly && <button type="button" disabled={stopping} onClick={() => onCancel(outputTasks.find((entry) => ['running', 'queued'].includes(entry.state))!)}>{stopping ? t(locale, '正在停止…', 'Stopping…') : t(locale, '停止', 'Stop')}</button>}
+          </p>}
           {outputs.length > 0 && <div className="agent-turn-results">{outputs.map((design) => {
             const source = outputTasks.find((entry) => entry.id === design.sourceTaskId);
             const titleIndex = /^图片 ([1-8])$/u.exec(design.title)?.[1];
@@ -130,7 +176,13 @@ export const AgentTimeline = ({ locale, tasks, designs, libraryId, projectId, se
             const slot = indexed?.assetId === design.assetId ? indexed : source?.generationSlots?.find((entry) => entry.assetId === design.assetId);
             return <AgentOutputCard key={design.id} locale={locale} design={design} review={slot?.review} libraryId={libraryId} projectId={projectId} selected={selectedDesignIds.includes(design.id)} onContextMenu={(point) => onImageContextMenu?.(design, point)} onFocus={() => onFocusDesign(design)} />;
           })}</div>}
-          {failed.map((entry) => <div key={entry.id} className="agent-turn-error" role="alert"><p>{entry.state === 'cancelled' ? t(locale, '已停止', 'Stopped') : entry.state === 'unknown' ? t(locale, '任务已中断，结果状态未知。可检查后重试。', 'Interrupted; result status is unknown. Review before retrying.') : taskFailureMessage(locale, entry)}</p>{!readOnly && (entry.generationSlots ? entry.generationSlots.filter((slot) => ['failed', 'cancelled'].includes(slot.state)).map((slot) => <button type="button" key={slot.id} onClick={() => onRetry(entry, slot.id)}>{t(locale, '重试', 'Retry')}</button>) : <button type="button" onClick={() => onRetry(entry)}>{t(locale, '重试', 'Retry')}</button>)}</div>)}
+          {failed.map((entry) => {
+            if (entry.agentTurn || entry.preparation?.kind === 'drawing') return <div key={entry.id} className="agent-turn-error" role="alert"><p>{t(locale, '这条旧作图任务无法继续。请在下方对话重新发送需要完成的要求。', 'This older drawing task cannot continue. Restate the remaining request in the conversation below.')}</p></div>;
+            return <div key={entry.id} className="agent-turn-error" role="alert">
+              <p>{entry.state === 'cancelled' ? t(locale, '已停止', 'Stopped') : entry.state === 'unknown' ? t(locale, '任务已中断，结果状态未知。可检查后重试。', 'Interrupted; result status is unknown. Review before retrying.') : taskFailureMessage(locale, entry)}</p>
+              {!readOnly && (entry.generationSlots ? entry.generationSlots.filter((slot) => ['failed', 'cancelled'].includes(slot.state)).map((slot) => <button type="button" key={slot.id} onClick={() => onRetry(entry, slot.id)}>{t(locale, '重试', 'Retry')}</button>) : <button type="button" onClick={() => onRetry(entry)}>{t(locale, '重试', 'Retry')}</button>)}
+            </div>;
+          })}
         </div>
       </article>;
     })}

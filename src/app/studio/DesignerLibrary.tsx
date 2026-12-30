@@ -10,6 +10,7 @@ import {
 
 import type { Locale } from "../i18n";
 import { Drawer } from "./Drawer";
+import { LoadingIndicator, OverlayPresence } from "./overlay";
 import { DesignerProfileCard } from "./DesignerProfileCard";
 import { PersonaInspector } from "./PersonaInspector";
 import { PortfolioUploader } from "./PortfolioUploader";
@@ -868,7 +869,7 @@ export const DesignerLibrary = ({
           showActions={false}
         />
       </Drawer>
-      {editor && (
+      <OverlayPresence>{editor && (
         <DesignerEditorModal
           locale={locale}
           draft={activeDraft}
@@ -906,7 +907,7 @@ export const DesignerLibrary = ({
           }}
           onSubmit={saveDraft}
         />
-      )}
+      )}</OverlayPresence>
     </>
   );
 };
@@ -1037,6 +1038,7 @@ const DesignerEditorModal = ({
   }
   return (
     <Modal
+      preserveContentScroll
       title={t(locale, "编辑设计师", "Edit designer")}
       locale={locale}
       onClose={onClose}
@@ -1324,6 +1326,7 @@ const PortfolioCreationDrawer = ({
         <p className="section-kicker">{t(locale, "作品集来源", "Portfolio sources")}</p>
         <h3>{t(locale, "选择用于提炼风格的作品", "Choose work to extract style")}</h3>
         <PortfolioUploader locale={locale} busy={portfolioInspecting} onInspect={onInspectPortfolioSources} onError={onPortfolioUploadError} />
+        {portfolioInspecting && <LoadingIndicator>{t(locale, "正在读取作品集…", "Reading portfolio…")}</LoadingIndicator>}
         {portfolioInspection && <div className="designer-portfolio-candidates" role="group" aria-label={t(locale, "作品集候选", "Portfolio candidates")}>
           {portfolioInspection.candidates.map((candidate) => <label key={candidate.id} className="designer-portfolio-candidate">
             <input type="checkbox" aria-label={candidate.label} checked={selectedPortfolioSourceIds.includes(candidate.id)} onChange={(event) => onPortfolioSourceToggle(candidate.id, event.target.checked)} />

@@ -16,6 +16,7 @@ export const mountSidebarResize = (handle: HTMLElement, frame: HTMLElement, init
   const paths = [...handle.querySelectorAll('path')];
   const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   const reduced = (): boolean => options.reducedMotion ?? media?.matches ?? false;
+  const projectPreview = (): boolean => frame.classList.contains('is-project-open');
   let width = boundWidth(options.width), collapsed = options.collapsed;
   let position: number = collapsed ? SIDEBAR_WIDTH.collapsed : width, target = position, velocity = 0;
   let bend = 0, bendVelocity = 0, offset = 0, offsetVelocity = 0;
@@ -24,6 +25,7 @@ export const mountSidebarResize = (handle: HTMLElement, frame: HTMLElement, init
   let before = { width, collapsed }, lastRaw = position, lastTime = 0, lastMove = -Infinity, speed = 0, excess = 0;
   let hovered = false, focused = false, visible = false, hideTimer = 0;
   let animationFrame = 0, previousFrame: number | null = null, layoutActive = false, destroyed = false;
+  let layoutWidth: number | undefined;
   const listeners: Array<() => void> = [];
   const on = <K extends keyof WindowEventMap>(node: EventTarget, type: K, listener: (event: WindowEventMap[K]) => void): void => {
     node.addEventListener(type, listener as EventListener);
@@ -31,16 +33,22 @@ export const mountSidebarResize = (handle: HTMLElement, frame: HTMLElement, init
   };
   const clearLayout = (): void => {
     layoutActive = false;
+    if (layoutWidth === undefined) return;
+    layoutWidth = undefined;
     frame.style.removeProperty('--sidebar-resize-width');
     frame.removeAttribute('data-sidebar-resizing');
   };
   const render = (motion = 0): void => {
     if (layoutActive) {
-      frame.dataset.sidebarResizing = '';
-      frame.style.setProperty('--sidebar-resize-width', `${collapsed ? SIDEBAR_WIDTH.collapsed : Math.max(SIDEBAR_WIDTH.collapsed, position)}px`);
+      const nextWidth = collapsed && !projectPreview() ? SIDEBAR_WIDTH.collapsed : Math.max(SIDEBAR_WIDTH.collapsed, position);
+      if (layoutWidth === undefined) frame.dataset.sidebarResizing = '';
+      if (layoutWidth !== nextWidth) {
+        frame.style.setProperty('--sidebar-resize-width', `${nextWidth}px`);
+        layoutWidth = nextWidth;
+      }
     }
-    // A closed rail stays compact while its captured handle previews the pull.
-    handle.style.transform = collapsed && dragging ? `translateX(${position - SIDEBAR_WIDTH.collapsed}px)` : '';
+    // Outside a project, a closed rail previews the pull with the handle alone.
+    handle.style.transform = collapsed && dragging && !projectPreview() ? `translateX(${position - SIDEBAR_WIDTH.collapsed}px)` : '';
     const d = `M${40 + offset} ${80 - length / 2} Q${40 + offset + 2 * bend} 80 ${40 + offset} ${80 + length / 2}`;
     paths.forEach((path) => path.setAttribute('d', d));
     svg.setAttribute('opacity', String(reveal));
@@ -80,8 +88,10 @@ export const mountSidebarResize = (handle: HTMLElement, frame: HTMLElement, init
     }
     const alpha = 1 - Math.exp(-32 * dt);
     length += (nextLength - length) * alpha; thickness += (nextThickness - thickness) * alpha; reveal += (nextReveal - reveal) * alpha;
+    const positionSettled = Math.abs(position - target) < .01 && Math.abs(velocity) < .05;
+    if (!dragging && positionSettled) clearLayout();
     render(motion);
-    const settled = (dragging || Math.abs(position - target) < .01 && Math.abs(velocity) < .05)
+    const settled = (dragging || positionSettled)
       && Math.abs(bend - nextBend) < .01 && Math.abs(bendVelocity) < .03
       && Math.abs(offset - nextOffset) < .01 && Math.abs(offsetVelocity) < .03
       && Math.abs(length - nextLength) < .01 && Math.abs(thickness - nextThickness) < .01 && Math.abs(reveal - nextReveal) < .001;
@@ -112,7 +122,7 @@ export const mountSidebarResize = (handle: HTMLElement, frame: HTMLElement, init
     else if (!collapsed) options.onWidthChange(width);
     target = collapsed ? SIDEBAR_WIDTH.collapsed : width;
     velocity = speed = excess = 0;
-    if (collapsed) {
+    if (collapsed && !projectPreview()) {
       position = target;
       bend = bendVelocity = offset = offsetVelocity = 0;
       clearLayout();

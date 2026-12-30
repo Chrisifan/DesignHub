@@ -4,6 +4,7 @@ import type { DesktopApi } from '../../platform/contracts';
 import type { TaskHealthReport } from '../../features/tasks/health';
 import { Badge, Button, Icon, Modal, t } from './ui';
 import { taskErrorCodeMessage } from './task-errors';
+import { LoadingIndicator, useOverlayClosing } from './overlay';
 
 type TaskRepairDialogProps = {
   locale: Locale;
@@ -25,6 +26,7 @@ export const TaskRepairDialog = ({ locale, libraryId, readOnly = false, repairTa
   const [error, setError] = useState<'library' | 'unavailable' | 'scan' | 'repair' | null>(null);
   const requestSequence = useRef(0);
   const running = useRef(false);
+  const closing = useOverlayClosing();
   const onRepairedRef = useRef(onRepaired);
   onRepairedRef.current = onRepaired;
 
@@ -61,10 +63,11 @@ export const TaskRepairDialog = ({ locale, libraryId, readOnly = false, repairTa
   };
 
   useEffect(() => {
+    if (closing) return;
     void perform();
     return () => { requestSequence.current += 1; running.current = false; };
     // The dialog is keyed by library in Studio, so an old response cannot cross libraries.
-  }, [libraryId, repairTasks]);
+  }, [libraryId, repairTasks, closing]);
 
   const errorMessage = error === 'library'
     ? t(locale, '请先打开项目库，再检查任务状态。', 'Open a project library before checking tasks.')
@@ -74,7 +77,7 @@ export const TaskRepairDialog = ({ locale, libraryId, readOnly = false, repairTa
         ? t(locale, '修复未能确认保存成功。请检查磁盘空间和写入权限后重新检查；远端任务可能仍在执行。', 'Repair could not confirm that changes were saved. Check disk space and permissions, then scan again; remote tasks may still be running.')
         : t(locale, '检查失败。请确认项目库可访问后重新检查；若任务历史格式异常，请保留原文件并导出诊断。', 'The check failed. Verify access to the project library and scan again. If task history is invalid, preserve the original file and export diagnostics.');
 
-  return <Modal title={copy.taskRepairTitle} locale={locale} onClose={onClose} footer={
+  return <Modal title={copy.taskRepairTitle} locale={locale} onClose={onClose} wide preserveContentScroll footer={
     <div className="dialog-actions">
       {onEnvironment && <Button disabled={Boolean(busy)} onClick={onEnvironment}>{t(locale, '运行环境检查', 'Environment checks')}</Button>}
       {onViewTasks && <Button disabled={Boolean(busy) || Boolean(deleteIds)} onClick={onViewTasks}>{t(locale, '查看模型任务', 'View model tasks')}</Button>}
@@ -94,11 +97,13 @@ export const TaskRepairDialog = ({ locale, libraryId, readOnly = false, repairTa
     </div>
   }>
     <div className="task-repair" aria-busy={Boolean(busy)}>
-      <p className="task-repair__intro">{copy.taskRepairDescription}</p>
-      <div className="task-repair__policy"><Icon name="circle-help" size={18} /><p>{copy.taskRepairPolicy}</p></div>
-      {readOnly && <p className="muted">{t(locale, '当前项目库为只读模式，仅可检查。', 'This project library is read-only. Inspection is available; repair is disabled.')}</p>}
+      {!busy && <>
+        <p className="task-repair__intro">{copy.taskRepairDescription}</p>
+        <div className="task-repair__policy"><Icon name="circle-help" size={18} /><p>{copy.taskRepairPolicy}</p></div>
+        {readOnly && <p className="muted">{t(locale, '当前项目库为只读模式，仅可检查。', 'This project library is read-only. Inspection is available; repair is disabled.')}</p>}
+      </>}
       {error && <p role="alert" className="task-repair__error">{errorMessage}</p>}
-      {busy && <p role="status">{busy === 'scan' ? t(locale, '正在检查任务状态…', 'Checking task status…') : t(locale, '正在保存修复结果…', 'Saving repair results…')}</p>}
+      {busy && <LoadingIndicator centered>{busy === 'scan' ? t(locale, '正在检查任务状态…', 'Checking task status…') : t(locale, '正在保存修复结果…', 'Saving repair results…')}</LoadingIndicator>}
       {!busy && report && <>
         {report.repairedTaskIds.length > 0 && <p role="status" className="task-repair__success">{t(locale,
           '已校正 ' + report.repairedTaskIds.length + ' 个异常任务状态，阻塞已解除。',

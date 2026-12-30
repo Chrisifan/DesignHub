@@ -1,6 +1,7 @@
 import type { ComponentProps } from "react";
 import type { Locale } from "../../app/i18n";
 import { Button, EmptyState, Select, t } from "../../app/studio/ui";
+import { OverlayPresence } from "../../app/studio/overlay";
 import type { BatchImageTool, ImageToolJob, ImageToolItem } from "./jobs";
 import { imageToolPreviewSource } from "./view-model";
 import { ImageToolJobList } from "./ImageToolJobList";
@@ -119,7 +120,7 @@ export const ImageToolsShell = ({
       </main>
     </div>
     <ImageToolConfigurator {...configurator} />
-    {selectedJob && (
+    <OverlayPresence>{selectedJob && (
       <ImageToolItemDetails
         locale={locale}
         job={selectedJob.job}
@@ -142,6 +143,6 @@ export const ImageToolsShell = ({
           if (selectedItem?.resultPath) void commands.importResult(selectedItem.resultPath, selectedJob.job.id);
         }}
       />
-    )}
+    )}</OverlayPresence>
   </section>
 );

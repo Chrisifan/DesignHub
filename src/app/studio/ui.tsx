@@ -11,6 +11,7 @@ import { createPortal } from 'react-dom';
 import type { Locale } from '../i18n';
 import type { Artwork } from './types';
 import { Tooltip, type TooltipPlacement } from './Tooltip';
+import { LoadingIndicator, overlayAttributes, useOverlayClosing, useOverlayPresence } from './overlay';
 
 export const t = (locale: Locale, zh: string, en: string): string =>
   locale === 'zh-CN' ? zh : en;
@@ -31,17 +32,20 @@ export const Button = ({
   icon,
   variant = 'secondary',
   className = '',
+  busy = false,
   ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
   icon?: string;
+  busy?: boolean;
   variant?: 'primary' | 'secondary' | 'ghost' | 'ai';
 }) => (
   <button
     type="button"
     className={`ui-button ui-button--${variant} ${className}`}
+    aria-busy={busy || undefined}
     {...props}
   >
-    {icon && <Icon name={icon} size={16} />}
+    {busy ? <LoadingIndicator /> : icon && <Icon name={icon} size={16} />}
     {children}
   </button>
 );
@@ -140,7 +144,8 @@ export const Select = ({
   const [activeIndex, setActiveIndex] = useState(() => Math.max(0, options.findIndex((option) => option.value === value)));
   const rootRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const usePortalMenu = Boolean(menuPosition && typeof menuRef.current?.showPopover === 'function');
+  const { content: visibleMenu, closing: menuClosing } = useOverlayPresence(open ? true : null);
+  const usePortalMenu = Boolean(menuPosition && typeof HTMLElement.prototype.showPopover === 'function');
   const selected = options.find((option) => option.value === value) ?? options[0];
 
   useEffect(() => {
@@ -156,9 +161,8 @@ export const Select = ({
 
   useLayoutEffect(() => {
     if (!open) {
-      if (!menuPosition) return undefined;
-      const closeTimer = window.setTimeout(() => setMenuPosition(null), 160);
-      return () => window.clearTimeout(closeTimer);
+      if (!visibleMenu) setMenuPosition(null);
+      return;
     }
     const updatePosition = (): void => {
       const trigger = rootRef.current?.getBoundingClientRect();
@@ -184,20 +188,12 @@ export const Select = ({
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };
-  }, [open, menuWidth]);
+  }, [open, menuWidth, visibleMenu]);
 
   useLayoutEffect(() => {
     const menuElement = menuRef.current;
-    if (!usePortalMenu || !menuPosition || !menuElement) return undefined;
-    if (open) {
-      menuElement.showPopover();
-      return undefined;
-    }
-    const closeTimer = window.setTimeout(() => {
-      if (menuElement.matches(':popover-open')) menuElement.hidePopover();
-    }, 160);
-    return () => window.clearTimeout(closeTimer);
-  }, [open, menuPosition, usePortalMenu]);
+    if (usePortalMenu && visibleMenu && menuElement && !menuElement.matches(':popover-open')) menuElement.showPopover();
+  }, [usePortalMenu, visibleMenu]);
 
   const choose = (option: SelectOption): void => {
     if (option.disabled) return;
@@ -216,11 +212,11 @@ export const Select = ({
     }
   };
 
-  const menu = <div
+  const menu = visibleMenu && <div
     ref={menuRef}
-    className={`ui-menu-surface ui-menu-surface--animated ui-select__menu ${open ? 'is-open' : 'is-closed'} ${usePortalMenu ? 'ui-select__menu--portal' : ''} ${menuPosition?.placement === 'above' && usePortalMenu ? 'is-above' : ''} ${menuClassName}`.trim()}
+    className={`ui-menu-surface ui-select__menu ${usePortalMenu ? 'ui-select__menu--portal' : ''} ${menuPosition?.placement === 'above' && usePortalMenu ? 'is-above' : ''} ${menuClassName}`.trim()}
     popover={usePortalMenu ? 'manual' : undefined}
-    aria-hidden={open ? undefined : true}
+    {...overlayAttributes(menuClosing)}
     role="listbox"
     style={usePortalMenu && menuPosition ? { left: menuPosition.left, top: menuPosition.top, width: menuPosition.width, maxHeight: menuPosition.maxHeight } : undefined}
   >
@@ -263,7 +259,7 @@ export const Select = ({
           if (next !== value && options.some((option) => option.value === next)) onChange(next);
         }}
         onKeyDown={(event) => {
-          if (event.key === 'Escape') setOpen(false);
+          if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); }
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault();
             if (!open) {
@@ -285,7 +281,7 @@ export const Select = ({
       <span className="ui-select__value" aria-hidden="true">{renderValue ? renderValue(selected) : selected?.label}</span>
       <Icon name="chevron-down" size={15} />
       {/* Keep popovers in the active modal's subtree so native dialog inertness allows interaction. */}
-      {usePortalMenu ? createPortal(menu, rootRef.current?.closest('dialog[open]') ?? document.body) : menu}
+      {menu && (usePortalMenu ? createPortal(menu, rootRef.current?.closest('dialog[open]') ?? document.body) : menu)}
     </div>
   );
 };
@@ -334,6 +330,8 @@ export const Modal = ({
   wide = false,
   footer,
   initialFocusSelector,
+  preserveContentScroll = false,
+  size,
   className = '',
 }: {
   title: string;
@@ -343,10 +341,13 @@ export const Modal = ({
   wide?: boolean;
   footer?: ReactNode;
   initialFocusSelector?: string;
+  preserveContentScroll?: boolean;
+  size?: 'compact' | 'large';
   className?: string;
 }) => {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const closing = useOverlayClosing();
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
@@ -377,9 +378,11 @@ export const Modal = ({
       tabIndex={-1}
       autoFocus
       className={`ui-dialog ${wide ? 'ui-dialog--wide' : ''} ${footer ? 'ui-dialog--with-footer' : ''} ${className}`.trim()}
+      data-dialog-size={size}
+      {...overlayAttributes(closing)}
       aria-labelledby={titleId}
       onFocusCapture={() => {
-        if (className.split(' ').includes('settings-dialog')) return;
+        if (preserveContentScroll || className.split(' ').includes('settings-dialog')) return;
         const content = ref.current?.querySelector<HTMLElement>('.dialog-content');
         if (!content) return;
         content.scrollTop = 0;
@@ -389,10 +392,10 @@ export const Modal = ({
       }}
       onCancel={(event) => {
         event.preventDefault();
-        onClose();
+        if (!closing) onClose();
       }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) {
+        if (!closing && event.target === event.currentTarget) {
           const bounds = event.currentTarget.getBoundingClientRect();
           if (
             event.clientX < bounds.left ||

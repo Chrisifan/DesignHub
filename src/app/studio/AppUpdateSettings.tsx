@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { AppUpdateDialog } from '../updates/AppUpdateDialog';
+import { OverlayPresence } from './overlay';
 import { useAppUpdate } from '../updates/use-app-update';
 import { updateStatusLabel, updateErrorLabel } from '../updates/update-copy';
 import type { Locale } from '../i18n';
@@ -32,6 +33,6 @@ export const AppUpdateSettings = ({ locale }: { locale: Locale }) => {
     {status?.error && <p role="alert">{updateErrorLabel(locale, status.error)}</p>}
     {status?.state === 'downloading' && status.progress !== undefined && <progress max={100} value={status.progress} aria-label={t(locale, '更新下载进度', 'Update download progress')} />}
   </section>
-    {opened && status && <AppUpdateDialog locale={locale} status={status} busy={busy} onClose={() => setOpened(false)} onDownload={() => { setOpened(false); void act('download', true); }} onInstall={() => { void act('install'); }} />}
+    <OverlayPresence>{opened && status && <AppUpdateDialog locale={locale} status={status} busy={busy} onClose={() => setOpened(false)} onDownload={() => { setOpened(false); void act('download', true); }} onInstall={() => { void act('install'); }} />}</OverlayPresence>
   </>;
 };

@@ -1,6 +1,7 @@
 import type { UpdateStatus } from '../../features/updates/model';
 import type { Locale } from '../i18n';
 import { Button, Modal, t } from '../studio/ui';
+import { LoadingIndicator } from '../studio/overlay';
 import { updateErrorLabel, updateStatusLabel } from './update-copy';
 
 export const AppUpdateDialog = ({ locale, status, busy, onClose, onDownload, onInstall }: {
@@ -21,7 +22,7 @@ export const AppUpdateDialog = ({ locale, status, busy, onClose, onDownload, onI
     </>}>
       <div className="app-update-dialog">
         <div className="app-update-dialog__version"><span>Formelier</span><strong>{status.currentVersion}<span aria-hidden="true"> → </span>{status.version}</strong></div>
-        <p role="status">{label}</p>
+        {transferring || verifying || busy || status.state === 'installing' ? <LoadingIndicator>{label}</LoadingIndicator> : <p role="status">{label}</p>}
         {status.notes && <p className="app-update-dialog__notes">{status.notes}</p>}
         {transferring && status.total !== undefined && status.transferred !== undefined && <div className="app-update-dialog__transfer"><progress max={status.total} value={status.transferred} aria-label={t(locale, '已下载字节', 'Downloaded bytes')} /><span>{(status.transferred / 1024 ** 2).toFixed(1)} / {(status.total / 1024 ** 2).toFixed(1)} MB</span></div>}
         {canDownload && <p className="app-update-dialog__hint">{t(locale, '确认后开始下载，验证完成将自动保存并重启安装。当前任务未结束时会暂缓重启。', 'After confirmation, the update will download, verify, save your work and restart. Active tasks will defer the restart.')}</p>}

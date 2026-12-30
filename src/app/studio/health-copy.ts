@@ -1,5 +1,5 @@
 import type { Locale } from '../i18n';
-import type { HealthFinding, HealthGroup } from '../../features/health/model';
+import type { HealthFinding } from '../../features/health/model';
 import { t } from './ui';
 const labels: Record<string, [string, string]> = {
   EXPORT_DIRECTORY_CHECK_ON_USE: ['导出前检查已保存的目录', 'Saved export folder is checked before export'],
@@ -21,10 +21,6 @@ const labels: Record<string, [string, string]> = {
 export const healthTitle = (locale: Locale, finding: HealthFinding): string => {
   const pair = labels[finding.code]; return pair ? t(locale, ...pair) : t(locale, '检查项异常', 'Check needs attention');
 };
-export const healthGroupTitle = (locale: Locale, group: HealthGroup): string => {
-  const pairs: Record<HealthGroup, [string, string]> = { library: ['项目库与读写权限', 'Library and access'], projects: ['项目、废纸篓与资源', 'Projects, trash and assets'], tasks: ['任务与恢复', 'Tasks and recovery'], agent: ['Agent 设置与状态', 'Agent settings and state'], providers: ['模型、凭据与搜索', 'Models, credentials and search'], dependencies: ['本机处理与导出', 'Local processing and export'] };
-  return t(locale, ...pairs[group]);
-};
 export const healthRepairImpact = (locale: Locale, finding: HealthFinding): string => {
   if (finding.repair === 'recover-tasks') return t(locale, '备份完整任务历史，仅保留可独立校验且身份不重复的记录；损坏或冲突记录留在备份中。完全不可解析时，新任务列表将为空。不会重发模型请求。', 'Back up the full task history and retain independently valid records with unique identities. Invalid or conflicting records remain in the backup. An unreadable history becomes an empty task list. No model requests are resubmitted.');
   if (finding.repair === 'pause-run') return t(locale, '备份原记录，将遗留运行恢复为暂停。付费步骤结果未知时保留未知标记，不会重发请求；继续前仍需核对结果。', 'Back up the run and pause it. Uncertain paid steps remain unknown. No requests are resubmitted; verify results before resuming.');
@@ -34,10 +30,8 @@ export const healthRepairImpact = (locale: Locale, finding: HealthFinding): stri
   return t(locale, '保留原配置备份并重置此配置。模型地址、模型名或搜索选项可能需要重新填写；密钥保持在凭据库中。', 'Back up and reset this configuration. Model endpoints, names or search options may need re-entry. Credentials stay in their store.');
 };
 export const healthAdvice = (locale: Locale, finding: HealthFinding): string => {
-  if (finding.repair) return healthRepairImpact(locale, finding);
-  if (finding.code === 'TASK_STATE_REPAIR_REQUIRED') return t(locale, '打开“任务状态修复”校正异常任务；不会重发模型请求。', 'Open Task state repair to correct abnormal tasks without resubmitting requests.');
-  if (finding.group === 'providers') return t(locale, '到模型连接补充配置并运行连接测试；搜索配置请打开对话与搜索设置。', 'Configure and test models in Model connections. Configure search in Conversation and search.');
-  if (finding.status === 'error') return t(locale, '请保留项目库原件，检查文件访问或从备份恢复；此项无法无损自动重建。', 'Preserve the library and check access or restore from a backup. This item cannot be reconstructed automatically without data loss.');
-  if (finding.group === 'dependencies' && finding.status === 'unverified') return t(locale, '在设置中选择导出目录；也可以在对话中快捷设置。目录会保存，导出前会检查可用性。', 'Choose an export folder in Settings or from a conversation. The folder is saved and checked before export.');
+  if (finding.code === 'TASK_STATE_REPAIR_REQUIRED') return t(locale, '打开“任务状态修复”选择要校正的任务。', 'Open Task state repair to select tasks to correct.');
+  if (finding.group === 'projects') return t(locale, '检查项目库的文件访问权限，必要时从备份恢复。', 'Check file access in the project library. Restore from a backup if needed.');
+  if (finding.status === 'error' && !['dependencies', 'providers'].includes(finding.group)) return t(locale, '检查相关文件的访问权限，必要时从备份恢复。', 'Check access to the affected files. Restore from a backup if needed.');
   return '';
 };

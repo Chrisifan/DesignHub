@@ -48,6 +48,36 @@ test('OneLoop sidebar keeps project actions reachable and adapts its material to
   await page.screenshot({ path: '/tmp/designhub-user-menu-deduplicated.png', animations: 'disabled' });
 });
 
+test('the project directory scrolls its cards while its controls stay fixed', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 720 });
+  await gotoTestWorkspace(page, null, { projectCount: 40 });
+  const sidebar = page.getByRole('navigation', { name: '项目导航' });
+  await sidebar.getByRole('button', { name: '项目', exact: true }).click();
+
+  const directory = page.locator('.project-directory');
+  const filters = directory.getByRole('group', { name: '项目视图' });
+  const search = directory.getByRole('searchbox', { name: '搜索项目' });
+  const controls = [directory.locator('header'), filters, search];
+  const cards = directory.locator('.studio-home-project-row');
+  await expect(cards).toHaveCount(40);
+
+  for (const view of ['全部项目', '按分类']) {
+    await filters.getByRole('button', { name: view }).click();
+    await expect(cards.first()).toBeInViewport({ ratio: 1 });
+    await expect(cards.last()).not.toBeInViewport();
+    const positions = await Promise.all(controls.map((control) => control.boundingBox()));
+    const [, filterBox, searchBox] = positions;
+    expect(filterBox!.x).toBeGreaterThan(searchBox!.x + searchBox!.width);
+    expect(searchBox!.y + searchBox!.height / 2).toBeCloseTo(filterBox!.y + filterBox!.height / 2);
+
+    await cards.first().hover();
+    await page.mouse.wheel(0, 5000);
+    await expect(cards.last()).toBeInViewport({ ratio: 1 });
+    await expect(cards.first()).not.toBeInViewport();
+    expect(await Promise.all(controls.map((control) => control.boundingBox()))).toEqual(positions);
+  }
+});
+
 test('OneLoop dialogs keep fixed headings, scrollable content, and keyboard dismissal in both themes', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 720 });
   await gotoTestWorkspace(page);

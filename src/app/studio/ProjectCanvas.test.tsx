@@ -4,11 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ProjectCanvas, generationDesignNodeIds, getAnalysisHistory, getLatestConversationTask, getPendingCanvasDesigns, imageToolDesignAnchors } from './ProjectCanvas';
 import { updatePreparation } from '../updates/preparation';
-import type { ConversationImageAttachment } from '../../features/agent/task-service';
 import { defaultAgentBudgetLimits, type AgentRun } from '../../features/agent/run-model';
 import type { ProjectCanvasLayout, ProjectDesign } from '../../features/projects/metadata';
-import type { ProjectGenerationRatio } from '../../features/projects/size';
 import type { TaskRecord } from '../../features/tasks/state';
+import type { AgentMessageInput } from '../../platform/agent-contracts';
 import type { ExportProjectDesignInput } from '../../platform/contracts';
 import { imageTools, type ImageTool, type ToolParams } from '../../features/image-tools/target';
 
@@ -74,7 +73,7 @@ it.each([true, false])('prepares queued canvas saves for update installation and
     listProjectDesigns: async () => [design], loadProjectCanvasLayout: async () => layout, listTasks: async () => [],
     saveProjectCanvasLayout: async (input) => success ? input.layout : null,
   };
-  const view = render(<ProjectCanvas locale="zh-CN" project={{ id: 'project-1', libraryId: 'workspace-1', name: '项目', enName: 'Project', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [design], canvasLayout: layout }} libraryId="workspace-1" readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitConversation={async () => null} onSubmitDesignGeneration={async () => null} />);
+  const view = render(<ProjectCanvas locale="zh-CN" project={{ id: 'project-1', libraryId: 'workspace-1', name: '项目', enName: 'Project', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [design], canvasLayout: layout }} libraryId="workspace-1" readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} />);
   await act(async () => { await Promise.resolve(); });
   fireEvent.click(screen.getByRole('button', { name: '设计稿 升级前保存' }));
   await act(async () => {
@@ -111,17 +110,22 @@ const conversation = (input: Partial<TaskRecord> & Pick<TaskRecord, 'id' | 'crea
   createdAt: input.createdAt,
 });
 
-type SubmitConversation = (message: string, attachments: ConversationImageAttachment[], context?: { analysisThreadId?: string; conversationParentTaskId?: string; referencedAssetIds?: string[] }) => Promise<TaskRecord | null>;
-type SubmitDesignGeneration = (conversationTaskId: string, generationRatio: ProjectGenerationRatio, count: 1 | 3) => Promise<TaskRecord | null>;
+const conversationRun = (input: AgentMessageInput): AgentRun => ({
+  version: 1, id: 'project-run', libraryId: input.libraryId, projectId: input.projectId, goal: input.message,
+  state: 'running', planningComplete: false, revision: 0, steps: [], artifacts: [], approvals: [],
+  acceptance: { status: 'unverified', checks: [] },
+  budget: { limits: defaultAgentBudgetLimits, used: { toolExecutions: 0, imageCalls: 0, reasoningCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null },
+  createdAt: '2026-12-05T00:00:00Z', updatedAt: '2026-12-05T00:00:00Z',
+});
 
 const renderProjectCanvasWithTasks = (
   taskRecords: TaskRecord[] | (() => TaskRecord[]),
-  onSubmitConversation: SubmitConversation = vi.fn(async () => null),
-  onSubmitDesignGeneration: SubmitDesignGeneration = vi.fn(async () => null),
+  sendAgentMessage?: NonNullable<typeof window.designhub>['sendAgentMessage'],
 ) => {
   window.designhub = {
     listProjectDesigns: vi.fn(async () => []),
     loadProjectCanvasLayout: vi.fn(async () => null),
+    sendAgentMessage, listAgentRuns: async () => [],
     listTasks: vi.fn(async () => typeof taskRecords === 'function' ? taskRecords() : taskRecords),
   };
   return render(
@@ -135,8 +139,6 @@ const renderProjectCanvasWithTasks = (
       notify={vi.fn()}
       onBack={vi.fn()}
       onConnections={vi.fn()}
-      onSubmitConversation={onSubmitConversation}
-      onSubmitDesignGeneration={onSubmitDesignGeneration}
     />,
   );
 };
@@ -152,7 +154,7 @@ it('updates the project draft without rendering the canvas and submits the lates
   expect(textarea).toHaveValue('blue poster');
   expect(stageRendered).not.toHaveBeenCalled();
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '发送' })); });
-  expect(submit).toHaveBeenCalledExactlyOnceWith('blue poster', [], { defaultImageCount: 1 });
+  expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'blue poster', assetIds: [], preferences: { imageCount: 1, generationRatio: 'original' } }));
   expect(textarea).toHaveValue('blue poster');
 });
 
@@ -163,7 +165,7 @@ it('loads designs and selection together without two project metadata reads', as
   const listProjectDesigns = vi.fn(async () => [design]);
   const loadProjectCanvasLayout = vi.fn(async () => canvasLayout);
   window.designhub = { getProjectMetadata, listProjectDesigns, loadProjectCanvasLayout, listTasks: async () => [] };
-  render(<ProjectCanvas locale="en" libraryId="library" project={{ id: 'project', name: 'Project', enName: 'Project', description: '', enDescription: '', designers: [], artwork: 'blank' }} readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitConversation={vi.fn()} />);
+  render(<ProjectCanvas locale="en" libraryId="library" project={{ id: 'project', name: 'Project', enName: 'Project', description: '', enDescription: '', designers: [], artwork: 'blank' }} readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} />);
   expect(await screen.findByRole('button', { name: '设计稿 Poster' })).toHaveAttribute('aria-pressed', 'true');
   expect(getProjectMetadata).toHaveBeenCalledExactlyOnceWith('library', 'project');
   expect(listProjectDesigns).not.toHaveBeenCalled();
@@ -175,7 +177,7 @@ it('leaves the canvas idle while polling returns unchanged tool activity', async
   const entry = { id: 'copy', projectId: 'project', designId: 'poster', title: 'Poster', tool: 'copy-image' as const, state: 'completed' as const, createdAt: '', updatedAt: '' };
   const listToolActivities = vi.fn(async () => [{ ...entry }]);
   window.designhub = { listToolActivities };
-  render(<ProjectCanvas locale="en" libraryId="library" project={{ id: 'project', name: 'Project', enName: 'Project', description: '', enDescription: '', designers: [], artwork: 'blank' }} readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitConversation={vi.fn()} />);
+  render(<ProjectCanvas locale="en" libraryId="library" project={{ id: 'project', name: 'Project', enName: 'Project', description: '', enDescription: '', designers: [], artwork: 'blank' }} readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} />);
   await act(async () => {});
   stageRendered.mockClear();
   await act(async () => { await vi.advanceTimersByTimeAsync(700); });
@@ -198,14 +200,14 @@ it('loads completed image slots with the fast task poll before removing their ca
   expect(screen.queryByLabelText('正在处理图片 generation-primary')).not.toBeInTheDocument();
 });
 
-it('releases the composer when polling observes that its active conversation was deleted', async () => {
+it('keeps new Agent messages available while older tasks appear in history', async () => {
   vi.useFakeTimers();
   const running = { ...conversation({ id: 'deleted-analysis', createdAt: '2026-10-27T00:00:00.000Z', state: 'running' }), source: { kind: 'project' as const, id: 'project-1' } };
   let records: TaskRecord[] = [running];
-  renderProjectCanvasWithTasks(() => records);
+  renderProjectCanvasWithTasks(() => records, async () => null);
   await act(async () => { await Promise.resolve(); });
   fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: 'new request' } });
-  expect(screen.getByRole('button', { name: '发送' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '发送' })).toBeEnabled();
   records = [];
   await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
   expect(screen.getByRole('button', { name: '发送' })).toBeEnabled();
@@ -226,8 +228,6 @@ it('keeps the project menu open while the compact category panel opens beside it
       notify={vi.fn()}
       onBack={vi.fn()}
       onConnections={vi.fn()}
-      onSubmitConversation={vi.fn(async () => null)}
-      onSubmitDesignGeneration={vi.fn(async () => null)}
     />,
   );
 
@@ -481,8 +481,6 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
 
@@ -519,8 +517,6 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
     await act(async () => { await Promise.resolve(); });
@@ -569,8 +565,6 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
     await act(async () => { await Promise.resolve(); });
@@ -616,8 +610,6 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
 
@@ -672,8 +664,6 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
     await act(async () => { await Promise.resolve(); });
@@ -728,8 +718,6 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
     await act(async () => { await Promise.resolve(); });
@@ -770,8 +758,6 @@ describe('ProjectCanvas design references', () => {
       notify: vi.fn(),
       onBack: vi.fn(),
       onConnections: vi.fn(),
-      onSubmitConversation: vi.fn(async () => null),
-      onSubmitDesignGeneration: vi.fn(async () => null),
     };
     const view = render(
       <ProjectCanvas {...props} project={{ id: 'project-1', libraryId: 'workspace-1', name: '原名称', enName: 'Original', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [design], canvasLayout: layout }} />,
@@ -816,8 +802,6 @@ describe('ProjectCanvas design references', () => {
       notify: vi.fn(),
       onBack: vi.fn(),
       onConnections: vi.fn(),
-      onSubmitConversation: vi.fn(async () => null),
-      onSubmitDesignGeneration: vi.fn(async () => null),
     };
     const view = render(
       <ProjectCanvas {...props} project={{ id: 'project-a', libraryId: 'workspace-1', name: '项目 A', enName: 'A', description: '', enDescription: '', designers: [], artwork: 'blank', designs: designsA, canvasLayout: layoutA }} />,
@@ -872,8 +856,6 @@ describe('ProjectCanvas design references', () => {
       notify: vi.fn(),
       onBack: vi.fn(),
       onConnections: vi.fn(),
-      onSubmitConversation: vi.fn(async () => null),
-      onSubmitDesignGeneration: vi.fn(async () => null),
     };
     const view = render(
       <ProjectCanvas {...props} project={{ id: 'project-a', libraryId: 'workspace-1', name: '项目 A', enName: 'A', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [designA], canvasLayout: layoutA }} />,
@@ -914,8 +896,6 @@ describe('ProjectCanvas design references', () => {
       notify: vi.fn(),
       onBack: vi.fn(),
       onConnections: vi.fn(),
-      onSubmitConversation: vi.fn(async () => null),
-      onSubmitDesignGeneration: vi.fn(async () => null),
     };
     const view = render(
       <ProjectCanvas {...props} project={{ id: 'project-a', libraryId: 'workspace-1', name: '项目 A', enName: 'A', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [designA], canvasLayout: layoutA }} />,
@@ -953,8 +933,6 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
     const image = new File(['png'], 'pasted.png', { type: 'image/png' });
@@ -1000,8 +978,6 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
     const image = new File(['png'], 'dropped.png', { type: 'image/png' });
@@ -1042,8 +1018,6 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
 
@@ -1076,8 +1050,6 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
     await act(async () => { await Promise.resolve(); });
@@ -1090,13 +1062,23 @@ describe('ProjectCanvas design references', () => {
     expect(screen.getByRole('button', { name: '设计稿 轮询新增图片' })).toBeVisible();
   });
 
-  it('keeps images pasted into the conversation input out of the canvas import path', async () => {
-    const importAssets = vi.fn(async () => [{ status: 'success' as const, asset: { id: 'asset-unexpected', name: 'reference.png', format: 'PNG' as const, mimeType: 'image/png', contentHash: 'a'.repeat(64), managed: true } }]);
-    const addProjectDesigns = vi.fn(async () => []);
+  it('saves pasted images on the canvas and sends only the images mentioned in the draft', async () => {
+    const importAssets = vi.fn(async () => [{ status: 'success' as const, asset: { id: 'asset-reference', name: 'reference.png', format: 'PNG' as const, mimeType: 'image/png', contentHash: 'a'.repeat(64), managed: true, decode: { width: 400, height: 300 } } }]);
+    let storedDesigns: ProjectDesign[] = [];
+    const addProjectDesigns = vi.fn(async ({ designs }: { designs: ProjectDesign[] }) => {
+      storedDesigns = designs;
+      return storedDesigns;
+    });
+    const sendAgentMessage = vi.fn(async (input: AgentMessageInput): Promise<AgentRun> => ({
+      ...conversationRun(input),
+      messages: [{ id: 'message-reference', role: 'user', text: input.message, assetIds: input.assetIds, createdAt: '2026-12-05T00:00:00Z' }],
+    }));
     window.designhub = {
-      listProjectDesigns: vi.fn(async () => []),
+      listProjectDesigns: vi.fn(async () => storedDesigns),
       loadProjectCanvasLayout: vi.fn(async () => null),
       listTasks: vi.fn(async () => []),
+      listAgentRuns: async () => [],
+      sendAgentMessage,
       importAssets,
       addProjectDesigns,
     };
@@ -1111,18 +1093,39 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
     const image = new File([new Uint8Array([1, 2, 3])], 'reference.png', { type: 'image/png' });
     Object.defineProperty(image, 'arrayBuffer', { value: async () => new Uint8Array([1, 2, 3]).buffer });
 
-    fireEvent.paste(screen.getByRole('textbox', { name: '设计需求' }), { clipboardData: { files: [image] } });
+    const input = screen.getByRole('textbox', { name: '设计需求' });
+    fireEvent.paste(input, { clipboardData: { files: [image] } });
+    await waitFor(() => expect(input).toHaveValue('@[reference.png] '));
+    expect(await screen.findByRole('button', { name: '设计稿 reference.png' })).toBeVisible();
+    expect(addProjectDesigns).toHaveBeenCalledWith(expect.objectContaining({
+      designs: [expect.objectContaining({ assetId: 'asset-reference', kind: 'reference', width: 400, height: 300 })],
+    }));
 
-    expect(await screen.findByRole('button', { name: '预览 reference.png' })).toBeVisible();
-    expect(importAssets).not.toHaveBeenCalled();
-    expect(addProjectDesigns).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: '参考 @ref', selectionEnd: 7 } });
+    expect(screen.getByRole('option', { name: /reference.png/u })).toBeVisible();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(input).toHaveValue('参考 @[reference.png] ');
+    expect(sendAgentMessage).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: '参考 @[reference.png] 画一张海报' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+      message: '参考 @[reference.png] 画一张海报', assetIds: ['asset-reference'],
+    })));
+    await waitFor(() => expect(input).toHaveValue(''));
+    fireEvent.click(screen.getByRole('button', { name: '@reference.png' }));
+    expect(screen.getByRole('button', { name: '设计稿 reference.png' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('img', { name: '参考图片 1' })).toBeNull();
+
+    fireEvent.doubleClick(screen.getByRole('button', { name: '设计稿 reference.png' }));
+    fireEvent.change(input, { target: { value: '重新画一张海报' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(sendAgentMessage).toHaveBeenLastCalledWith(expect.objectContaining({ assetIds: [] })));
+    expect(screen.getByRole('button', { name: '设计稿 reference.png' })).toBeVisible();
   });
 
   it('keeps images pasted inside a dialog out of the canvas import path', async () => {
@@ -1146,8 +1149,6 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
     const dialog = document.createElement('div');
@@ -1193,8 +1194,6 @@ describe('ProjectCanvas design references', () => {
         notify={notify}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
 
@@ -1235,8 +1234,6 @@ describe('ProjectCanvas design references', () => {
         onBack={vi.fn()}
         onConnections={vi.fn()}
         onSubmitImageTask={onSubmitImageTask}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
 
@@ -1272,8 +1269,6 @@ describe('ProjectCanvas design references', () => {
         onBack={vi.fn()}
         onConnections={vi.fn()}
         onSubmitImageTask={onSubmitImageTask}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
 
@@ -1340,8 +1335,6 @@ describe('ProjectCanvas design references', () => {
         onBack={vi.fn()}
         onConnections={vi.fn()}
         onSubmitImageTask={onSubmitImageTask}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
 
@@ -1395,8 +1388,6 @@ describe('ProjectCanvas design references', () => {
         onBack={vi.fn()}
         onConnections={vi.fn()}
         onSubmitImageTask={onSubmitImageTask}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
 
@@ -1433,8 +1424,6 @@ describe('ProjectCanvas design references', () => {
         onBack={vi.fn()}
         onConnections={vi.fn()}
         onSubmitImageTask={vi.fn(async () => undefined)}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
 
@@ -1480,34 +1469,34 @@ describe('ProjectCanvas design references', () => {
   });
 
   it('clears project drafts and ignores a previous project submission after switching projects', async () => {
-    const pending = deferred<TaskRecord | null>();
-    const submit = vi.fn<SubmitConversation>().mockImplementationOnce(() => pending.promise).mockResolvedValue(null);
+    const pending = deferred<AgentRun | null>();
+    const submit = vi.fn<(input: AgentMessageInput) => Promise<AgentRun | null>>().mockImplementationOnce(() => pending.promise).mockResolvedValue(null);
     const design: ProjectDesign = { id: 'reference-a', projectId: 'project-1', assetId: 'asset-a', sourceTaskId: 'generation-a', width: 100, height: 100, title: 'A reference', createdAt: '' };
     window.designhub = {
       listProjectDesigns: async ({ projectId }) => projectId === 'project-1' ? [design] : [],
       loadProjectCanvasLayout: async () => null, listTasks: async () => [],
       readAsset: async () => new Uint8Array([1]),
+      sendAgentMessage: submit, listAgentRuns: async () => [],
     };
     const props = {
       locale: 'zh-CN' as const, libraryId: 'workspace-1', readOnly: false, conversationConnected: true,
       designer: null, notify: vi.fn(), onBack: vi.fn(), onConnections: vi.fn(),
-      onSubmitConversation: submit, onSubmitDesignGeneration: vi.fn(async () => null),
     };
     const project = { id: 'project-1', name: '项目一', enName: 'One', description: '', enDescription: '', designers: [], artwork: 'blank' as const, designs: [design] };
     const view = render(<ProjectCanvas {...props} project={project} />);
+    await act(async () => {});
     fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: 'A pending request' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     fireEvent.doubleClick(await screen.findByRole('button', { name: '设计稿 A reference' }));
-    await screen.findByRole('button', { name: '预览 A reference' });
+    expect(screen.getByRole('textbox', { name: '设计需求' })).toHaveValue('A pending request @[A reference] ');
     fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: 'A unsent draft' } });
     view.rerender(<ProjectCanvas {...props} project={{ ...project, id: 'project-2', name: '项目二', designs: [] }} />);
     expect(screen.getByRole('textbox', { name: '设计需求' })).toHaveValue('');
-    expect(screen.queryByRole('button', { name: '预览 A reference' })).not.toBeInTheDocument();
-    await act(async () => { pending.resolve({ ...conversation({ id: 'stale-a', createdAt: '' }), state: 'running', result: { text: 'A stale response' } }); });
+    await act(async () => { pending.resolve(conversationRun({ libraryId: 'workspace-1', projectId: 'project-1', message: 'A stale response' })); });
     expect(screen.queryByText('A stale response')).not.toBeInTheDocument();
     fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: 'B request' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(submit).toHaveBeenLastCalledWith('B request', [], { defaultImageCount: 1 }));
+    await waitFor(() => expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: 'project-2', message: 'B request', assetIds: [] })));
   });
 
   it('removes the analysis toolbar action and exposes background removal for one selected design', async () => {
@@ -1534,8 +1523,6 @@ describe('ProjectCanvas design references', () => {
         onBack={vi.fn()}
         onConnections={vi.fn()}
         onSubmitImageTask={onSubmitImageTask}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
 
@@ -1579,8 +1566,6 @@ describe('ProjectCanvas design references', () => {
         onBack={vi.fn()}
         onConnections={vi.fn()}
         onDesignsChange={onDesignsChange}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
 
@@ -1617,8 +1602,6 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
 
@@ -1626,11 +1609,11 @@ describe('ProjectCanvas design references', () => {
     fireEvent.click(draft);
     await Promise.resolve();
     expect(readAsset).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: '预览 春日海报' })).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '设计需求' })).toHaveValue('');
 
     fireEvent.doubleClick(draft);
-    await waitFor(() => expect(readAsset).toHaveBeenCalledWith({ libraryId: 'workspace-1', projectId: 'project-1', assetId: 'asset-1' }));
-    expect(await screen.findByRole('button', { name: '预览 春日海报' })).toBeVisible();
+    expect(screen.getByRole('textbox', { name: '设计需求' })).toHaveValue('@[春日海报] ');
+    expect(readAsset).not.toHaveBeenCalled();
   });
 
   it('selects a result from the conversation without attaching it', async () => {
@@ -1661,8 +1644,6 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
 
@@ -1698,8 +1679,6 @@ describe('ProjectCanvas design references', () => {
         notify={vi.fn()}
         onBack={vi.fn()}
         onConnections={vi.fn()}
-        onSubmitConversation={vi.fn(async () => null)}
-        onSubmitDesignGeneration={vi.fn(async () => null)}
       />,
     );
 
@@ -1713,35 +1692,78 @@ describe('ProjectCanvas design references', () => {
     expect(within(screen.getByRole('log', { name: '对话记录' })).getByRole('link', { name: 'PNG 图片' })).toBeVisible();
   });
 
-  it('shows a quiet ready status before the first analysis', async () => {
+  it('keeps the chat header focused on the conversation label', async () => {
     renderProjectCanvasWithTasks([]);
 
-    const presence = await screen.findByRole('status', { name: '等待输入' });
-    expect(presence).toBeVisible();
-    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'idle');
-    expect(screen.getByTestId('project-canvas')).toHaveAttribute('data-analysis-dock-view', 'presence');
+    const header = screen.getByRole('region', { name: '项目对话' }).querySelector('header')!;
+    expect(within(header).getByText('对话')).toBeVisible();
+    expect(within(header).queryByRole('status')).not.toBeInTheDocument();
+    expect(await within(screen.getByRole('log')).findByText('从一个想法开始')).toBeVisible();
     expect(screen.queryByLabelText('分析历史列表')).not.toBeInTheDocument();
   });
 
+  it('shows context compaction on its own turn even when the process is collapsed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-05T00:00:33Z'));
+    const run = conversationRun({ libraryId: 'workspace-1', projectId: 'project-1', message: '继续调整海报', assetIds: [] });
+    run.messages = Array.from({ length: 5 }, (_, index) => ({ id: `message-${index}`, role: 'user', text: `海报要求 ${index + 1}`, createdAt: run.createdAt }));
+    const startedAt = '2026-12-05T00:00:10Z';
+    const compaction = { id: 'compaction', status: 'running' as const, messageIds: ['message-0'], beforeTokens: 12000, startedAt };
+    let receiveRun!: (value: AgentRun) => void;
+    window.designhub = {
+      sendAgentMessage: async () => run, listAgentRuns: async () => [run],
+      onAgentRunChanged: (receive) => { receiveRun = receive; return () => undefined; },
+      listProjectDesigns: async () => [], listTasks: async () => [],
+    };
+    render(<ProjectCanvas locale="zh-CN" libraryId={run.libraryId} project={{ id: run.projectId, name: '海报项目', enName: 'Poster', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [] }} readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} />);
+
+    const log = screen.getByRole('log', { name: '对话记录' });
+    const process = await within(log).findByText('正在规划处理步骤');
+    fireEvent.click(process);
+    act(() => { receiveRun({ ...run, updatedAt: startedAt, contextCompactions: [compaction] }); });
+
+    const header = screen.getByRole('region', { name: '项目对话' }).querySelector('header')!;
+    const status = await within(log).findByText('正在压缩上下文');
+    const processSummary = status.closest('summary')!;
+    const turn = status.closest('.project-chat-turn') as HTMLElement;
+    expect(turn).toHaveTextContent('海报要求 5');
+    expect(status).toBeVisible();
+    expect(processSummary.closest('details')).not.toHaveAttribute('open');
+    expect(within(processSummary).getByRole('timer', { name: '已运行 23秒' })).toBeVisible();
+    expect(within(header).queryByRole('status')).not.toBeInTheDocument();
+
+    const finishedAt = '2026-12-05T00:00:33Z';
+    const compacted: AgentRun = { ...run, updatedAt: finishedAt, contextCompactions: [{ ...compaction, status: 'completed', afterTokens: 6000, summary: '保留蓝色背景。', finishedAt }] };
+    act(() => { receiveRun(compacted); });
+    await within(turn).findByText('正在规划处理步骤');
+    expect(within(processSummary).getByRole('timer', { name: '已运行 33秒' })).toBeVisible();
+
+    const nextAt = '2026-12-05T00:00:34Z';
+    act(() => { receiveRun({ ...compacted, updatedAt: nextAt, messages: [...run.messages!, { id: 'message-next', role: 'user', text: '继续调整', createdAt: nextAt }] }); });
+    await within(log).findByText('继续调整');
+    fireEvent.click(within(turn).getByText('处理过程'));
+    expect(within(turn).getByText('已压缩较早对话')).toBeVisible();
+    fireEvent.click(within(turn).getByText('查看保留的摘要'));
+    expect(within(turn).getByText('保留蓝色背景。')).toBeVisible();
+  });
+
   it('keeps earlier turns visible while the active analysis streams in the conversation', async () => {
-    const running = { ...conversation({ id: 'analysis-running', createdAt: '2026-09-21T12:00:00.000Z', requestText: '新需求', state: 'running' }), source: { kind: 'project' as const, id: 'project-1' } };
-    const submitConversation = vi.fn(async () => running);
+    const sendAgentMessage = vi.fn(async (input: AgentMessageInput) => conversationRun(input));
     renderProjectCanvasWithTasks([
       { ...conversation({ id: 'analysis-1', createdAt: '2026-09-21T10:00:00.000Z' }), source: { kind: 'project' as const, id: 'project-1' }, result: { text: '第一轮结果' } },
-    ], submitConversation);
+    ], sendAgentMessage);
 
     await screen.findByText('第一轮结果');
     fireEvent.change(screen.getByLabelText('设计需求'), { target: { value: '新需求' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
 
-    expect(submitConversation).toHaveBeenCalledOnce();
+    await waitFor(() => expect(sendAgentMessage).toHaveBeenCalledOnce());
     expect(screen.queryByLabelText('分析历史列表')).not.toBeInTheDocument();
-    expect(await screen.findByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'thinking');
-    expect(screen.getByRole('log', { name: '对话记录' })).toBeInTheDocument();
+    expect(await within(screen.getByRole('log', { name: '对话记录' })).findByText('正在规划处理步骤')).toBeVisible();
     expect(screen.getByText('第一轮结果')).toBeInTheDocument();
   });
 
-  it.each(['design-generation', 'image-editing', 'local-transform'] as const)('shows the entity working for %s tasks', async (capability) => {
+  it.each(['image-editing', 'local-transform'] as const)('shows working status in the conversation for %s tasks', async (capability) => {
     const analysis = { ...conversation({ id: 'analysis-1', createdAt: '2026-10-19T10:00:00.000Z' }), source: { kind: 'project' as const, id: 'project-1' }, result: { text: '分析结果' } };
     const work = {
       ...conversation({ id: 'work-1', createdAt: '2026-10-19T10:01:00.000Z', state: 'running' }),
@@ -1752,36 +1774,10 @@ describe('ProjectCanvas design references', () => {
 
     renderProjectCanvasWithTasks([analysis, work]);
 
-    expect(await screen.findByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'working');
-    expect(screen.getByTestId('project-canvas-analysis-presence')).not.toHaveClass('project-canvas-analysis-presence--thinking');
+    expect(await within(screen.getByRole('log')).findByRole('status')).toHaveTextContent('处理中…');
   });
 
-  it.each(['completed', 'failed'] as const)('does not replay terminal feedback for an initially %s task', async (state) => {
-    const terminal = { ...conversation({ id: 'terminal-1', createdAt: '2026-10-19T10:00:00.000Z', state }), source: { kind: 'project' as const, id: 'project-1' }, result: state === 'completed' ? { text: '已完成' } : undefined };
-
-    renderProjectCanvasWithTasks([terminal]);
-
-    expect(await screen.findByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'idle');
-  });
-
-  it('plays one success feedback when the observed analysis task completes', async () => {
-    vi.useFakeTimers();
-    const running = { ...conversation({ id: 'analysis-running', createdAt: '2026-10-19T10:00:00.000Z', state: 'running' }), source: { kind: 'project' as const, id: 'project-1' } };
-    let records: TaskRecord[] = [running];
-
-    renderProjectCanvasWithTasks(() => records);
-    await act(async () => { await Promise.resolve(); });
-    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'thinking');
-
-    records = [{ ...running, state: 'completed', result: { text: '完成的分析结果' } }];
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
-    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'success');
-
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
-    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'idle');
-  });
-
-  it('shows failure feedback for a failed work task and then returns to idle', async () => {
+  it('replaces a running image task’s progress with its failure in the conversation', async () => {
     vi.useFakeTimers();
     const analysis = {
       ...conversation({ id: 'analysis-context', createdAt: '2026-10-19T09:00:00.000Z', state: 'completed' }),
@@ -1790,7 +1786,7 @@ describe('ProjectCanvas design references', () => {
     };
     const running = {
       ...conversation({ id: 'work-running', createdAt: '2026-10-19T10:00:00.000Z', state: 'running' }),
-      capability: 'design-generation' as const,
+      capability: 'image-editing' as const,
       source: { kind: 'project' as const, id: 'project-1' },
       analysisThreadId: 'thread-1',
     };
@@ -1798,14 +1794,13 @@ describe('ProjectCanvas design references', () => {
 
     renderProjectCanvasWithTasks(() => records);
     await act(async () => { await Promise.resolve(); });
-    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'working');
+    const log = within(screen.getByRole('log'));
+    expect(log.getByRole('status')).toHaveTextContent('处理中…');
 
     records = [analysis, { ...running, state: 'failed' }];
     await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
-    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'failure');
-
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
-    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'idle');
+    expect(log.getByRole('alert')).toBeVisible();
+    expect(log.queryByRole('status')).not.toBeInTheDocument();
   });
 
   it('keeps the streamed result mounted when processing completes and canvas is focused', async () => {
@@ -1818,7 +1813,7 @@ describe('ProjectCanvas design references', () => {
     records = [{ ...running, state: 'completed', result: { text: '完成的分析结果' } }];
     await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
     expect(screen.getByRole('log', { name: '对话记录' })).toBe(panel);
-    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'success');
+    expect(within(panel).getByText('完成的分析结果')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '画布空白' }));
     expect(screen.getByRole('log', { name: '对话记录' })).toBe(panel);
     expect(panel).toBeVisible();
@@ -1842,7 +1837,7 @@ it('offers image operations for references and removes only the chosen canvas re
   const updateProjectMetadata = vi.fn(async ({ patch }) => ({ projectId: 'project', workspaceId: 'workspace', name: 'Test', createdAt: reference.createdAt, updatedAt: reference.createdAt, ...patch }));
   const readAsset = vi.fn();
   window.designhub = { updateProjectMetadata, readAsset };
-  render(<ProjectCanvas locale="zh-CN" project={{ id: 'project', name: 'Test', enName: 'Test', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [reference] }} libraryId="workspace" readOnly={false} conversationConnected={false} designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onCanvasLayoutChange={onCanvasLayoutChange} onDesignsChange={onDesignsChange} onSubmitConversation={vi.fn(async () => null)} onSubmitDesignGeneration={vi.fn(async () => null)} />);
+  render(<ProjectCanvas locale="zh-CN" project={{ id: 'project', name: 'Test', enName: 'Test', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [reference] }} libraryId="workspace" readOnly={false} conversationConnected={false} designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onCanvasLayoutChange={onCanvasLayoutChange} onDesignsChange={onDesignsChange} />);
   fireEvent.click(screen.getByRole('button', { name: '设计稿 Reference' }));
   expect(onCanvasLayoutChange).toHaveBeenLastCalledWith(expect.objectContaining({ selectedDesignIds: ['reference'] }));
   openImageMenu();
@@ -1862,7 +1857,7 @@ describe('canvas automatic watermark removal', () => {
   const mount = (onDetectWatermarks: NonNullable<Parameters<typeof ProjectCanvas>[0]['onDetectWatermarks']>, onSubmitImageTask = vi.fn<NonNullable<Parameters<typeof ProjectCanvas>[0]['onSubmitImageTask']>>(async () => ({ id: 'watermark-task', requestId: 'watermark-request', state: 'running', capability: 'image-editing', tool: 'remove-watermark', source: { kind: 'project', id: 'project-1' }, sourceAssetId: source.assetId, sourceDesignId: source.id, cancelRequested: false, attempt: 1 } as TaskRecord))) => {
     let submittedTask: TaskRecord | null = null;
     window.designhub = { listProjectDesigns: vi.fn(async () => [source]), loadProjectCanvasLayout: vi.fn(async () => null), listTasks: vi.fn(async () => submittedTask ? [submittedTask] : []), readAsset: vi.fn(async () => new Uint8Array([1, 2])), listAssets: vi.fn(async () => []) };
-    const view = render(<ProjectCanvas locale="en" project={{ id: 'project-1', libraryId: 'workspace-1', name: 'Poster', enName: 'Poster', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [source] }} libraryId="workspace-1" readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onDetectWatermarks={onDetectWatermarks} onSubmitImageTask={async (input) => { submittedTask = await onSubmitImageTask(input) ?? null; return submittedTask; }} onSubmitConversation={vi.fn(async () => null)} onSubmitDesignGeneration={vi.fn(async () => null)} />);
+    const view = render(<ProjectCanvas locale="en" project={{ id: 'project-1', libraryId: 'workspace-1', name: 'Poster', enName: 'Poster', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [source] }} libraryId="workspace-1" readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onDetectWatermarks={onDetectWatermarks} onSubmitImageTask={async (input) => { submittedTask = await onSubmitImageTask(input) ?? null; return submittedTask; }} />);
     fireEvent.click(screen.getByRole('button', { name: '设计稿 Watermarked image' }));
     clickImageAction(/^Remove watermark$/);
     return { submit: onSubmitImageTask, ...view };
@@ -1892,7 +1887,6 @@ describe('canvas automatic watermark removal', () => {
     const placeholder = screen.getByLabelText(/正在处理图片/).getAttribute('aria-label');
     expect(screen.queryByRole('dialog', { name: 'Remove watermark' })).not.toBeInTheDocument();
     expect(await screen.findByLabelText(/Detecting watermarks/)).toBeInTheDocument();
-    expect(screen.getByTestId('project-canvas-analysis-presence')).toHaveAttribute('data-mode', 'working');
     await act(async () => detection.resolve([{ x: 0.1, y: 0.2, width: 0.3, height: 0.1 }]));
     await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({ tool: 'remove-watermark', targetLayerId: source.id, region: { x: 80, y: 120, width: 240, height: 60 }, regions: [{ x: 80, y: 120, width: 240, height: 60 }] })));
     expect(submit.mock.calls[0]?.[0]).not.toHaveProperty('commitToCanvas');
@@ -1978,14 +1972,11 @@ it('keeps conversation and canvas in independent panels and preserves the compos
   renderProjectCanvasWithTasks([]);
   const chat = await screen.findByRole('region', { name: '项目对话' });
   const canvas = screen.getByRole('region', { name: '图片画布' });
+  expect(screen.queryByRole('group', { name: '工作区布局' })).not.toBeInTheDocument();
+  expect(canvas).toBeVisible();
   expect(within(chat).getByRole('textbox', { name: '设计需求' })).toBeVisible();
   fireEvent.change(within(chat).getByRole('textbox', { name: '设计需求' }), { target: { value: '保留产品，换成夏日背景' } });
   fireEvent.click(within(canvas).getByTestId('project-canvas-stage'));
-  expect(within(chat).getByRole('textbox', { name: '设计需求' })).toHaveValue('保留产品，换成夏日背景');
-  fireEvent.click(screen.getByRole('button', { name: '仅画布' }));
-  expect(chat).not.toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: '对话与画布' }));
-  expect(chat).toBeVisible();
   expect(within(chat).getByRole('textbox', { name: '设计需求' })).toHaveValue('保留产品，换成夏日背景');
 });
 
@@ -1994,7 +1985,7 @@ it('opens image tools by right-click and applies the clicked image even when ano
   const first: ProjectDesign = { id: 'first', assetId: 'asset-first', sourceTaskId: 'task-first', title: 'First', width: 800, height: 600, createdAt: '' };
   const second = { ...first, id: 'second', assetId: 'asset-second', title: 'Second' };
   const submit = vi.fn(async () => null);
-  render(<ProjectCanvas locale="zh-CN" project={{ id: 'p', name: 'Test', enName: 'Test', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [first, second] }} libraryId="library" readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitImageTask={submit} onSubmitConversation={vi.fn(async () => null)} />);
+  render(<ProjectCanvas locale="zh-CN" project={{ id: 'p', name: 'Test', enName: 'Test', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [first, second] }} libraryId="library" readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitImageTask={submit} />);
   fireEvent.click(screen.getByRole('button', { name: '设计稿 First' }));
   expect(screen.queryByRole('toolbar', { name: '图片工具' })).toBeNull();
   fireEvent.contextMenu(screen.getByRole('button', { name: '设计稿 Second' }), { clientX: 500, clientY: 300 });
@@ -2007,7 +1998,7 @@ it('opens image tools by right-click and applies the clicked image even when ano
 
 it('keeps export available but disables editing and reference removal in a read-only project', () => {
   const reference: ProjectDesign = { id: 'ref', kind: 'reference', assetId: 'asset', sourceTaskId: 'task', title: 'Reference readonly', width: 400, height: 300, createdAt: '' };
-  render(<ProjectCanvas locale="zh-CN" project={{ id: 'p', name: 'Test', enName: 'Test', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [reference] }} libraryId="library" readOnly conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitConversation={vi.fn(async () => null)} />);
+  render(<ProjectCanvas locale="zh-CN" project={{ id: 'p', name: 'Test', enName: 'Test', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [reference] }} libraryId="library" readOnly conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} />);
   fireEvent.contextMenu(screen.getByRole('button', { name: '设计稿 Reference readonly' }));
   expect(screen.getByRole('menuitem', { name: '导出图片' })).toBeEnabled();
   expect(screen.getByRole('menuitem', { name: '去除背景' })).toBeDisabled();
@@ -2036,7 +2027,7 @@ it.each([['Approve', 'approve'], ['Decline', 'reject']] as const)('handles %s fr
     listAgentRuns: vi.fn(async () => [resolved]).mockResolvedValueOnce([run]),
     listProjectDesigns: async () => [], listTasks: async () => [],
   };
-  render(<ProjectCanvas locale="en" libraryId={run.libraryId} project={{ id: run.projectId, name: 'Poster', enName: 'Poster', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [] }} readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitConversation={vi.fn()} />);
+  render(<ProjectCanvas locale="en" libraryId={run.libraryId} project={{ id: run.projectId, name: 'Poster', enName: 'Poster', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [] }} readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} />);
   const tray = await screen.findByRole('region', { name: 'Actions awaiting approval' });
   expect(within(tray).getByText('Image requests · 8 → 9')).toBeVisible();
   expect(controlAgentRun).not.toHaveBeenCalled();
@@ -2050,9 +2041,9 @@ it('uses the existing composer for durable design messages without a separate ta
   const run: AgentRun = { version: 1, id: 'run', libraryId: 'workspace-1', projectId: 'project-1', goal: 'Make a blue poster', state: 'running', planningComplete: false, revision: 0, messages: [{ id: 'm', role: 'user', text: 'Make a blue poster', createdAt: '2026-12-05T00:00:00Z' }], steps: [], artifacts: [], approvals: [], acceptance: { status: 'unverified', checks: [] }, budget: { limits: { ...defaultAgentBudgetLimits }, used: { toolExecutions: 0, imageCalls: 0, reasoningCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null }, createdAt: '2026-12-05T00:00:00Z', updatedAt: '2026-12-05T00:00:00Z' };
   const sendAgentMessage = vi.fn(async () => run);
   const legacy = vi.fn(async () => null);
-  window.designhub = { sendAgentMessage, listAgentRuns: vi.fn(async () => []), listProjectDesigns: async () => [], listTasks: async () => [] };
+  window.designhub = { submitConversation: legacy, sendAgentMessage, listAgentRuns: vi.fn(async () => []), listProjectDesigns: async () => [], listTasks: async () => [] };
   try {
-    render(<ProjectCanvas locale="en" libraryId="workspace-1" project={{ id: 'project-1', name: 'Poster', enName: 'Poster', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [] }} readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} onSubmitConversation={legacy} />);
+    render(<ProjectCanvas locale="en" libraryId="workspace-1" project={{ id: 'project-1', name: 'Poster', enName: 'Poster', description: '', enDescription: '', designers: [], artwork: 'blank', designs: [] }} readOnly={false} conversationConnected designer={null} notify={vi.fn()} onBack={vi.fn()} onConnections={vi.fn()} />);
     const composer = screen.getByRole('textbox', { name: 'Design request' });
     fireEvent.change(composer, { target: { value: 'Make a blue poster' } });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());

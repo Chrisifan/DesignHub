@@ -90,16 +90,22 @@ it('does not append interruption copy to historical turns or a completed final r
 it('shows live thinking and tool calls in the existing process hierarchy with management tucked away', () => {
   const view = render(<ConversationRunMessage run={{ ...run, state: 'running', approvals: [] }} locale="en" readOnly={false} notify={vi.fn()} />);
   expect(screen.getByRole('status')).toHaveTextContent('Planning the steps');
+  const orb = view.container.querySelector('.agent-process-orb');
+  expect(orb).toHaveAttribute('aria-hidden', 'true');
+  expect(orb).toHaveAttribute('data-orb-mode', 'reason');
   expect(screen.queryByText(/Acceptance result/u)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Pause', hidden: true })).toBeNull();
   view.rerender(<ConversationRunMessage run={{ ...run, state: 'running', approvals: [], steps: [{ id: 'draw', tool: 'generate-image', params: {}, dependsOn: [], state: 'running', attempt: 1 }] }} locale="en" readOnly={false} notify={vi.fn()} />);
   expect(screen.getByText('Drawing')).toBeVisible();
+  expect(view.container.querySelector('.agent-process-orb')).toBe(orb);
+  expect(orb).toHaveAttribute('data-orb-mode', 'generate');
   expect(screen.getByText('Generate image')).toBeVisible();
   expect(screen.getByText('Generate image')).toHaveClass('agent-progress-text');
   view.rerender(<ConversationRunMessage run={{ ...run, state: 'completed', approvals: [], steps: [{ id: 'draw', tool: 'generate-image', params: {}, dependsOn: [], state: 'completed', attempt: 1 }, { id: 'reply', tool: 'discuss', params: {}, dependsOn: [], state: 'completed', attempt: 1, summary: 'Your blue poster is ready.' }] }} locale="en" readOnly={false} notify={vi.fn()} />);
   expect(screen.getByText('Your blue poster is ready.')).toBeVisible();
   expect(screen.getByText('Process').closest('details')).not.toHaveAttribute('open');
   expect(screen.getByText('Your blue poster is ready.').closest('details')).toBeNull();
+  expect(orb).not.toBeInTheDocument();
 });
 it('shows elapsed time only while the current run is active', () => {
   vi.useFakeTimers();
@@ -133,6 +139,7 @@ it('shows incremental text as progress until the final reply replaces it without
   const answer = screen.getByText('The poster is ready');
   expect(answer).toBeVisible();
   expect(screen.getByRole('status')).toHaveTextContent('Preparing a response');
+  expect(view.container.querySelector('.agent-process-orb')).toHaveAttribute('data-orb-mode', 'write');
   expect(answer.closest('.agent-turn-process')).toHaveAttribute('open');
   view.rerender(<ConversationRunMessage run={{ ...task, progress: { ...task.progress!, text: 'The poster is ready. I preserved the title.' } }} locale="en" readOnly={false} notify={vi.fn()} />);
   expect(await screen.findByText('The poster is ready. I preserved the title.')).toBeVisible();
@@ -155,16 +162,22 @@ it('keeps a finished answer out of the process even when an older run has a dupl
   expect(screen.getByText('Your poster is ready.').closest('.agent-turn-process')).toBeNull();
 });
 it('keeps an in-flight tool visible in its original message after new guidance arrives', () => {
-  render(<ConversationRunMessage run={{ ...run, state: 'running', approvals: [], steps: [{ id: 'draw', tool: 'edit-image', params: {}, dependsOn: [], state: 'running', attempt: 1 }] }} historical locale="en" readOnly={false} notify={vi.fn()} />);
+  const active: AgentRun = { ...run, state: 'running', approvals: [], steps: [{ id: 'draw', tool: 'edit-image', params: {}, dependsOn: [], state: 'running', attempt: 1 }] };
+  const view = render(<ConversationRunMessage run={active} historical locale="en" readOnly={false} notify={vi.fn()} />);
   expect(screen.getByText('Edit image')).toBeVisible();
   expect(screen.getByText('Edit image')).toHaveClass('agent-progress-text');
+  expect(view.container.querySelector('.agent-process-orb')).toHaveAttribute('data-orb-mode', 'generate');
+  view.rerender(<ConversationRunMessage run={{ ...active, state: 'stopped' }} historical locale="en" readOnly={false} notify={vi.fn()} />);
+  expect(view.container.querySelector('.agent-process-orb')).toBeNull();
+  expect(screen.getByText('Edit image')).not.toHaveClass('agent-progress-text');
 });
 it('shows the waiting status without duplicating the composer approval actions or a task form', () => {
-  render(<ConversationRunMessage run={run} locale="en" readOnly={false} notify={vi.fn()} />);
+  const { container } = render(<ConversationRunMessage run={run} locale="en" readOnly={false} notify={vi.fn()} />);
   expect(screen.queryByRole('textbox', { name: 'Task goal' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Start task' })).toBeNull();
   expect(screen.getByRole('status')).toHaveTextContent('Waiting for approval to continue');
   expect(screen.getByRole('status').closest('details')).toHaveAttribute('open');
+  expect(container.querySelector('.agent-process-orb')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
 });
 it('chooses an export folder inline then continues the waiting output', async () => {
@@ -258,15 +271,35 @@ it('introduces the multi-image checklist when work begins and shows when a resul
   expect(screen.getByText('正在取回结果图片')).toBeVisible();
 });
 
-it('shows when a completed inspection could not verify the quality of the saved image', () => {
-  const task: AgentRun = { ...run, state: 'completed', approvals: [], steps: [
+it.each([
+  ['passed', '质量检查通过'],
+  ['unverified', '已检查，部分要求仍无法确认'],
+] as const)('shows a %s output inspection verdict inside the process for an edited image', (status, verdict) => {
+  const acceptance = { status, checks: [] };
+  const task: AgentRun = { ...run, state: 'completed', approvals: [], acceptance, steps: [
     { id: 'edit', tool: 'edit-image', params: {}, dependsOn: [], state: 'completed', attempt: 1 },
-    { id: 'review', tool: 'inspect-image', params: { purpose: 'output', sourceStepId: 'edit' }, dependsOn: ['edit'], state: 'completed', attempt: 1, acceptance: { status: 'unverified', checks: [] } },
+    { id: 'review', tool: 'inspect-image', params: { purpose: 'output', sourceStepId: 'edit' }, dependsOn: ['edit'], state: 'completed', attempt: 1, acceptance },
   ], artifacts: [
     { id: 'output', projectId: 'project', kind: 'image', sourceStepId: 'edit', assetId: 'asset', title: 'Edited image' },
   ] };
   render(<ConversationRunMessage run={task} locale="zh-CN" readOnly={false} notify={vi.fn()} />);
-  expect(screen.getByText('已检查，部分要求仍无法确认')).toBeVisible();
+  const process = screen.getByText('处理过程');
+  expect(screen.getByText('已编辑图片，可在画布查看结果。')).toBeVisible();
+  expect(screen.getByText(verdict)).not.toBeVisible();
+  fireEvent.click(process);
+  expect(screen.getByText('检查生成结果')).toBeVisible();
+  expect(screen.getByText(verdict)).toBeVisible();
+});
+
+it('uses the verdict as the visible reply when inspecting an existing image without a written response', () => {
+  const acceptance = { status: 'passed' as const, checks: [] };
+  const task: AgentRun = { ...run, goal: 'Inspect the existing poster', state: 'completed', approvals: [], acceptance, steps: [
+    { id: 'review', tool: 'inspect-image', params: { sourceAssetId: 'poster' }, dependsOn: [], state: 'completed', attempt: 1, acceptance },
+  ] };
+  render(<ConversationRunMessage run={task} locale="zh-CN" readOnly={false} notify={vi.fn()} />);
+  const verdict = screen.getByText('质量检查通过');
+  expect(verdict).toBeVisible();
+  expect(verdict.closest('details')).toBeNull();
 });
 
 it('shows missing output quantity and recovered failures without hiding their history', () => {

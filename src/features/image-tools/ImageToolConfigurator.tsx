@@ -197,6 +197,7 @@ export const ImageToolConfigurator = ({
   outputLabel,
   resultFolderName,
   scan,
+  busy,
   connectionId,
   connections,
   width,
@@ -233,6 +234,7 @@ export const ImageToolConfigurator = ({
   outputLabel: string;
   resultFolderName: string;
   scan: ImageToolScanResult;
+  busy?: "scan" | "create";
   connectionId: string;
   connections: string[];
   width: number;
@@ -274,10 +276,11 @@ export const ImageToolConfigurator = ({
         <Button
           icon="play"
           variant="primary"
-          disabled={!canCreate}
+          busy={busy === "create"}
+          disabled={!canCreate || Boolean(busy)}
           onClick={onCreate}
         >
-          {t(locale, "创建作业", "Create job")}
+          {busy === "create" ? t(locale, "正在创建…", "Creating…") : t(locale, "创建作业", "Create job")}
         </Button>
       </div>
     }
@@ -389,10 +392,11 @@ export const ImageToolConfigurator = ({
       <Button
         icon="search"
         variant="secondary"
-        disabled={!sourcePath || !outputRoot}
+        busy={busy === "scan"}
+        disabled={!sourcePath || !outputRoot || Boolean(busy)}
         onClick={onScan}
       >
-        {t(locale, "扫描来源", "Scan source")}
+        {busy === "scan" ? t(locale, "正在扫描…", "Scanning…") : t(locale, "扫描来源", "Scan source")}
       </Button>
     </div>
   </Drawer>

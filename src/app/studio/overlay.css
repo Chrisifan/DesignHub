@@ -1,0 +1,80 @@
+[data-overlay-state] {
+  --overlay-duration: 160ms;
+  --overlay-offset: 4px;
+  opacity: 1;
+  translate: 0 0;
+  transition: opacity var(--overlay-duration) ease, translate var(--overlay-duration) ease;
+}
+.ui-dialog[data-overlay-state], .project-canvas-tool-panel[data-overlay-state] {
+  --overlay-offset: 8px;
+}
+.ui-drawer-root[data-overlay-state], .update-preparation[data-overlay-state] {
+  --overlay-offset: 0px;
+}
+.ui-tooltip[data-overlay-state] {
+  --overlay-offset: 0px;
+}
+.ui-drawer-root[data-overlay-state] > .ui-dialog {
+  translate: 0 0;
+  transition: translate var(--overlay-duration) ease;
+}
+.ui-dialog[data-overlay-state]::backdrop {
+  opacity: 1;
+  transition: opacity var(--overlay-duration) ease;
+}
+[data-overlay-state='closing'] {
+  opacity: 0;
+  translate: 0 var(--overlay-offset);
+  pointer-events: none;
+}
+.ui-dialog[data-overlay-state='closing']::backdrop {
+  opacity: 0;
+}
+.ui-drawer-root[data-overlay-state='closing'] > .ui-dialog {
+  translate: 0 8px;
+}
+@starting-style {
+  [data-overlay-state='open'] {
+    opacity: 0;
+    translate: 0 var(--overlay-offset);
+  }
+  .ui-dialog[data-overlay-state='open']::backdrop { opacity: 0; }
+  .ui-drawer-root[data-overlay-state='open'] > .ui-dialog { translate: 0 8px; }
+}
+.overlay-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.overlay-loading--centered {
+  display: flex;
+  justify-content: center;
+  min-block-size: 100%;
+  color: var(--on-surface-variant);
+}
+:is(.environment-health, .task-repair):has(> .overlay-loading--centered) {
+  display: grid;
+  min-block-size: 100%;
+}
+.overlay-spinner {
+  inline-size: 16px;
+  block-size: 16px;
+  flex: none;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: overlay-spin 800ms linear infinite;
+}
+@keyframes overlay-spin {
+  to { transform: rotate(1turn); }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-overlay-state], .ui-drawer-root[data-overlay-state] > .ui-dialog, .ui-dialog[data-overlay-state]::backdrop {
+    transition: none;
+    translate: none;
+  }
+  .overlay-spinner {
+    animation: none;
+    border-style: dotted;
+  }
+}

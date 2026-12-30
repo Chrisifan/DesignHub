@@ -1,12 +1,15 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
-import { Image as KonvaImage, Layer, Rect, Stage, Text } from 'react-konva';
+import { Arrow, Image as KonvaImage, Layer, Rect, Stage, Text } from 'react-konva';
 import type { ProjectDesign, ProjectCanvasLayout } from '../../features/projects/metadata';
 import type { TaskState } from '../../features/tasks/state';
 import { useCanvasImages } from './use-canvas-images';
+import { observePaneSize } from './use-pane-resize';
+import { SIDEBAR_WIDTH } from './sidebar-resize-runtime';
 import { imageFilesFromTransfer } from '../../features/assets/image-input';
 
 export type CanvasViewport = ProjectCanvasLayout['viewport'];
 export type CanvasSize = { width: number; height: number };
+export type CanvasConnection = { from: string; to: string };
 export type DesignDimensions = Pick<ProjectDesign, 'id' | 'width' | 'height'> & {
   sourceTaskId?: string;
   nodeId?: string;
@@ -100,9 +103,17 @@ export const layoutAnchoredCanvasNodes = (
   designs: readonly DesignDimensions[],
   pendingDesigns: readonly DesignDimensions[],
   currentNodes: Record<string, Point>,
+  connections: readonly CanvasConnection[] = [],
 ): Record<string, Point> => {
   const all = [...designs, ...pendingDesigns];
   const items = new Map(all.map((item) => [item.id, item]));
+  const inputsByTarget = new Map<string, Set<string>>();
+  for (const { from, to } of connections) {
+    if (from === to || !items.has(from) || !items.has(to)) continue;
+    const inputs = inputsByTarget.get(to) ?? new Set<string>();
+    inputs.add(from);
+    inputsByTarget.set(to, inputs);
+  }
   const pendingIds = new Set(pendingDesigns.map((item) => item.id));
   const fallback = layoutProjectDesigns(all, { centerRows: true });
   const positions: Record<string, Point> = {};
@@ -134,13 +145,38 @@ export const layoutAnchoredCanvasNodes = (
       : (item.nodeId ? currentNodes[item.nodeId] : undefined) ?? (item.sourceTaskId ? currentNodes[item.sourceTaskId] : undefined);
     if (reserved) positions[item.id] = freePosition(item, reserved, item.anchorId ? 'right' : 'down');
   }
-  for (const item of orderAnchoredDesigns(all)) {
-    if (positions[item.id]) continue;
-    const anchor = item.anchorId ? items.get(item.anchorId) : undefined;
-    const anchorPosition = anchor ? positions[anchor.id] : undefined;
-    if (anchor && anchorPosition) {
-      positions[item.id] = freePosition(item, { x: anchorPosition.x + anchor.width + canvasNodeGap(item, anchor), y: anchorPosition.y }, 'right');
-      continue;
+  const placing = new Set<string>();
+  const place = (item: DesignDimensions): void => {
+    if (positions[item.id] || placing.has(item.id)) return;
+    placing.add(item.id);
+    const sourceIds = new Set(inputsByTarget.get(item.id));
+    if (item.anchorId && item.anchorId !== item.id && items.has(item.anchorId)) sourceIds.add(item.anchorId);
+    const sources = [...sourceIds].flatMap((id) => {
+      const source = items.get(id)!;
+      place(source);
+      const position = positions[id];
+      return position ? [{ ...source, ...position }] : [];
+    });
+    placing.delete(item.id);
+    if (sources.length) {
+      const centerX = sources.reduce((sum, source) => sum + source.x + source.width / 2, 0) / sources.length;
+      const centerY = sources.reduce((sum, source) => sum + source.y + source.height / 2, 0) / sources.length;
+      const right = freePosition(item, {
+        x: Math.max(...sources.map((source) => source.x + source.width + canvasNodeGap(item, source))),
+        y: sources.length === 1 ? sources[0]!.y : centerY - item.height / 2,
+      }, 'right');
+      const below = freePosition(item, {
+        x: centerX - item.width / 2,
+        y: Math.max(...sources.map((source) => source.y + source.height + canvasNodeGap(item, source))),
+      }, 'down');
+      // Compare the total edge-to-edge distance after clearing existing artwork.
+      const distanceToSources = (point: Point): number => sources.reduce((sum, source) => {
+        const dx = Math.max(0, point.x - source.x - source.width, source.x - point.x - item.width);
+        const dy = Math.max(0, point.y - source.y - source.height, source.y - point.y - item.height);
+        return sum + Math.hypot(dx, dy);
+      }, 0);
+      positions[item.id] = distanceToSources(right) <= distanceToSources(below) ? right : below;
+      return;
     }
     const row = item.rowKey === undefined ? [] : Object.entries(positions).filter(([id]) => items.get(id)!.rowKey === item.rowKey);
     if (row.length) {
@@ -152,7 +188,8 @@ export const layoutAnchoredCanvasNodes = (
       const y = Math.max(...Object.entries(positions).map(([id, position]) => position.y + items.get(id)!.height + canvasNodeGap(item, items.get(id)!)));
       positions[item.id] = freePosition(item, { x: fallback[item.id]?.x ?? 0, y }, 'down');
     } else positions[item.id] = freePosition(item, fallback[item.id] ?? { x: 0, y: 0 }, 'down');
-  }
+  };
+  orderAnchoredDesigns(all).forEach(place);
   return positions;
 };
 
@@ -213,6 +250,7 @@ type ProjectCanvasStageProps = {
   designNodeIds?: Record<string, string>;
   selectedDesignIds?: readonly string[];
   pendingDesigns?: readonly DesignDimensions[];
+  connections?: readonly CanvasConnection[];
   readOnly?: boolean;
   onSelect: (designId: string | null) => void;
   onAddToConversation?: (designId: string) => void;
@@ -225,6 +263,29 @@ type ProjectCanvasStageProps = {
 };
 
 type Point = { x: number; y: number };
+type CanvasBounds = Point & CanvasSize;
+const imagePreloadMargin = 256;
+
+const connectionPoints = (from: CanvasBounds, to: CanvasBounds): number[] => {
+  const source = { x: from.x + from.width / 2, y: from.y + from.height / 2 };
+  const target = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
+  const dx = target.x - source.x;
+  const dy = target.y - source.y;
+  const horizontal = Math.abs(dx) - (from.width + to.width) / 2 >= Math.abs(dy) - (from.height + to.height) / 2;
+  if (horizontal) {
+    const direction = Math.sign(dx);
+    const start = source.x + direction * from.width / 2;
+    const end = target.x - direction * to.width / 2;
+    const bend = (end - start) * 0.5;
+    return [start, source.y, start + bend, source.y, end - bend, target.y, end, target.y];
+  }
+  const direction = Math.sign(dy);
+  const start = source.y + direction * from.height / 2;
+  const end = target.y - direction * to.height / 2;
+  const bend = (end - start) * 0.5;
+  return [source.x, start, source.x, start + bend, target.x, end - bend, target.x, end];
+};
+
 type StageEvent = { evt: { preventDefault?: () => void; deltaY?: number; button?: number }; target: { getStage?: () => { getPointerPosition?: () => Point } | undefined; getParent?: () => { className?: string }; getClassName?: () => string } };
 
 export const ProjectCanvasStage = ({
@@ -239,6 +300,7 @@ export const ProjectCanvasStage = ({
   designNodeIds,
   selectedDesignIds = [],
   pendingDesigns = [],
+  connections = [],
   readOnly = false,
   onSelect,
   onAddToConversation,
@@ -260,14 +322,15 @@ export const ProjectCanvasStage = ({
     initialLayoutDesigns,
     pendingDesigns,
     initialNodes ?? {},
+    connections,
   ));
   const [skeletonPhase, setSkeletonPhase] = useState(0);
+  const [draggingNode, setDraggingNode] = useState<{ id: string; position: Point }>();
   const dragRef = useRef<{ start: Point; viewport: CanvasViewport } | null>(null);
   const appliedInitialNodesKey = useRef<string | undefined>(undefined);
   const focusedDesignRef = useRef<string | undefined>(undefined);
   const previousPendingIdsRef = useRef(new Set<string>());
   const previousDesignCount = useRef(designs.length);
-  const images = useCanvasImages(libraryId, projectId, designs);
   const referenceDesigns = useMemo(() => designs.filter((design) => design.kind === 'reference'), [designs]);
   const contentDesigns = useMemo(() => designs.filter((design) => design.kind !== 'reference'), [designs]);
   const layoutDesigns = useMemo(() => designs.map((design) => ({ ...design, nodeId: designNodeIds?.[design.id], rowKey: designRowKeys?.[design.id] ?? design.sourceTaskId, anchorId: designAnchors?.[design.id] })), [designAnchors, designNodeIds, designRowKeys, designs]);
@@ -280,31 +343,31 @@ export const ProjectCanvasStage = ({
     const host = hostRef.current;
     if (!host) return;
     let measured: CanvasSize | undefined;
-    const update = (): void => {
-      const next = { width: Math.max(320, host.clientWidth), height: Math.max(360, host.clientHeight) };
+    const resize = (next: CanvasSize): void => {
       if (measured?.width === next.width && measured.height === next.height) return;
       measured = next;
       setSize(next);
       onReady?.(next);
     };
-    update();
-    if (typeof ResizeObserver === 'undefined') {
-      window.addEventListener('resize', update);
-      return () => window.removeEventListener('resize', update);
-    }
-    const observer = new ResizeObserver(update);
-    observer.observe(host);
-    return () => observer.disconnect();
+    return observePaneSize(host, () => {
+      resize({ width: Math.max(320, host.clientWidth), height: Math.max(360, host.clientHeight) });
+    }, (frame) => {
+      const visibleWidth = host.clientWidth;
+      if (!measured || visibleWidth <= measured.width) return;
+      const sidebarWidth = frame.querySelector('.studio-sidebar')?.clientWidth ?? SIDEBAR_WIDTH.collapsed;
+      // Reserve the remaining horizontal reveal in one allocation. The pane clips the extra pixels.
+      resize({ ...measured, width: visibleWidth + Math.max(0, sidebarWidth - SIDEBAR_WIDTH.collapsed) });
+    });
   }, [onReady]);
 
   useEffect(() => {
     setNodes((current) => {
-      const next = layoutAnchoredCanvasNodes(layoutDesigns, pendingDesigns, current);
+      const next = layoutAnchoredCanvasNodes(layoutDesigns, pendingDesigns, current, connections);
       const ids = Object.keys(next);
       if (ids.length === Object.keys(current).length && ids.every((id) => current[id]?.x === next[id]?.x && current[id]?.y === next[id]?.y)) return current;
       return next;
     });
-  }, [layoutDesigns, pendingDesigns]);
+  }, [connections, layoutDesigns, pendingDesigns]);
 
   useEffect(() => {
     if (pendingDesigns.length === 0) {
@@ -315,7 +378,26 @@ export const ProjectCanvasStage = ({
     return () => window.clearInterval(timer);
   }, [pendingDesigns.length]);
 
-  const displayNodes = useMemo(() => layoutAnchoredCanvasNodes(layoutDesigns, pendingDesigns, nodes), [layoutDesigns, nodes, pendingDesigns]);
+  const displayNodes = useMemo(() => layoutAnchoredCanvasNodes(layoutDesigns, pendingDesigns, nodes, connections), [connections, layoutDesigns, nodes, pendingDesigns]);
+  const nearbyDesigns = useMemo(() => {
+    return designs.filter((design) => {
+      const position = displayNodes[design.id] ?? { x: 0, y: 0 };
+      const left = position.x * viewport.zoom + viewport.offsetX;
+      const top = position.y * viewport.zoom + viewport.offsetY;
+      return left <= size.width + imagePreloadMargin
+        && top <= size.height + imagePreloadMargin
+        && left + design.width * viewport.zoom >= -imagePreloadMargin
+        && top + design.height * viewport.zoom >= -imagePreloadMargin;
+    });
+  }, [designs, displayNodes, size, viewport]);
+  const images = useCanvasImages(libraryId, projectId, nearbyDesigns);
+  const connectedNodes = new Map([...designs, ...pendingDesigns].flatMap((node) => {
+    const position = draggingNode?.id === node.id ? draggingNode.position : displayNodes[node.id];
+    return position ? [[node.id, { ...position, width: node.width, height: node.height }] as const] : [];
+  }));
+  const visibleConnections = [...new Map(connections
+    .filter(({ from, to }) => from !== to && connectedNodes.has(from) && connectedNodes.has(to))
+    .map((edge) => [`${edge.from}:${edge.to}`, edge])).values()];
   const activePendingDesigns = useMemo(() => pendingDesigns.filter((design) => !design.status || design.status === 'queued' || design.status === 'running'), [pendingDesigns]);
 
   useLayoutEffect(() => {
@@ -325,14 +407,23 @@ export const ProjectCanvasStage = ({
     if (!hasNewPlaceholder) return;
     const host = hostRef.current;
     if (!host) return;
-    const next = generationPlaceholderViewport(activePendingDesigns.map((design) => ({
+    const placeholders = activePendingDesigns.map((design) => ({
       ...design,
       ...(displayNodes[design.id] ?? { x: 0, y: 0 }),
-    })), { width: Math.max(320, host.clientWidth), height: Math.max(360, host.clientHeight) });
+    }));
+    const bounds = { width: Math.max(320, host.clientWidth), height: Math.max(360, host.clientHeight) };
+    const focused = generationPlaceholderViewport(placeholders, bounds);
+    const activeIds = new Set(placeholders.map((item) => item.id));
+    const sourceIds = new Set(connections.filter(({ to }) => activeIds.has(to)).map(({ from }) => from));
+    const sources = designs.flatMap((design) => sourceIds.has(design.id) && displayNodes[design.id]
+      ? [{ ...design, ...displayNodes[design.id] }]
+      : []);
+    const framed = sources.length ? generationPlaceholderViewport([...placeholders, ...sources], bounds) : focused;
+    const next = framed.zoom >= focused.zoom / 2 ? framed : focused;
     if (next.zoom === viewport.zoom && next.offsetX === viewport.offsetX && next.offsetY === viewport.offsetY) return;
     setViewport(next);
     notifyLayout(next, displayNodes);
-  }, [activePendingDesigns, displayNodes, notifyLayout, size.height, size.width, viewport]);
+  }, [activePendingDesigns, connections, designs, displayNodes, notifyLayout, size.height, size.width, viewport]);
 
   useEffect(() => {
     if (designs.length <= previousDesignCount.current || designs.length === 0) {
@@ -351,7 +442,11 @@ export const ProjectCanvasStage = ({
     const position = displayNodes[newest.id] ?? { x: 0, y: 0 };
     const host = hostRef.current;
     if (host) {
-      const next = centerNodeInViewport({ ...position, width: newest.width, height: newest.height }, { width: host.clientWidth || size.width, height: host.clientHeight || size.height }, viewport.zoom);
+      const bounds = { width: host.clientWidth || size.width, height: host.clientHeight || size.height };
+      const zoom = newest.kind === 'reference'
+        ? Math.min(viewport.zoom, Math.max(1, bounds.width - 80) / newest.width, Math.max(1, bounds.height - 80) / newest.height)
+        : viewport.zoom;
+      const next = centerNodeInViewport({ ...position, width: newest.width, height: newest.height }, bounds, zoom);
       setViewport(next);
       notifyLayout(next, displayNodes);
     }
@@ -375,8 +470,8 @@ export const ProjectCanvasStage = ({
     const key = Object.entries(initialNodes).sort(([left], [right]) => left.localeCompare(right)).map(([id, point]) => `${id}:${point.x},${point.y}`).join('|');
     if (key === appliedInitialNodesKey.current) return;
     appliedInitialNodesKey.current = key;
-    setNodes((current) => layoutAnchoredCanvasNodes(layoutDesigns, pendingDesigns, { ...current, ...initialNodes }));
-  }, [initialNodes, layoutDesigns, pendingDesigns]);
+    setNodes((current) => layoutAnchoredCanvasNodes(layoutDesigns, pendingDesigns, { ...current, ...initialNodes }, connections));
+  }, [connections, initialNodes, layoutDesigns, pendingDesigns]);
 
   const skeletonOpacity = 0.14 + ((Math.sin((skeletonPhase / 24) * Math.PI * 2) + 1) / 2) * 0.16;
 
@@ -423,6 +518,7 @@ export const ProjectCanvasStage = ({
   };
 
   const moveDesign = (design: ProjectDesign, position: Point): void => {
+    setDraggingNode(undefined);
     if (readOnly) return;
     const nodeId = designNodeIds?.[design.id];
     const nextNodes = { ...nodes, [design.id]: position, ...(nodeId ? { [nodeId]: position } : {}) };
@@ -455,7 +551,7 @@ export const ProjectCanvasStage = ({
             aria-pressed={selectedDesignIds.includes(design.id)}
             onContextMenu={(event) => { event.preventDefault(); onImageContextMenu?.(design.id, { x: event.clientX, y: event.clientY }); }}
             onClick={() => onSelect(design.id)}
-            onDoubleClick={() => { onSelect(design.id); if (design.kind !== 'reference') onAddToConversation?.(design.id); }}
+            onDoubleClick={() => { onSelect(design.id); if (!readOnly) onAddToConversation?.(design.id); }}
           >
             {design.title}
           </button>
@@ -477,9 +573,27 @@ export const ProjectCanvasStage = ({
         onTouchMove={handlePointerMove}
         onTouchEnd={handlePointerUp}
       >
+        {visibleConnections.length > 0 && <Layer listening={false}>
+          {visibleConnections.map(({ from, to }) => {
+            const selected = selectedDesignIds.includes(from) || selectedDesignIds.includes(to);
+            const color = selected ? '#3b82f6' : '#8796ab';
+            return <Arrow
+              key={`${from}:${to}`}
+              points={connectionPoints(connectedNodes.get(from)!, connectedNodes.get(to)!)}
+              bezier
+              stroke={color}
+              fill={color}
+              opacity={selected ? 0.95 : 0.65}
+              strokeWidth={(selected ? 2 : 1.5) / viewport.zoom}
+              pointerLength={7 / viewport.zoom}
+              pointerWidth={6 / viewport.zoom}
+            />;
+          })}
+        </Layer>}
         {referenceDesigns.length > 0 && <Layer>
           {referenceDesigns.map((design) => {
             const position = displayNodes[design.id] ?? { x: 0, y: 0 };
+            const labelPosition = draggingNode?.id === design.id ? draggingNode.position : position;
             const selected = selectedDesignIds.includes(design.id);
             return (
               <Fragment key={design.id}>
@@ -495,11 +609,12 @@ export const ProjectCanvasStage = ({
                   draggable={!readOnly}
                   onContextMenu={(event) => { event.evt.preventDefault(); event.cancelBubble = true; onImageContextMenu?.(design.id, { x: event.evt.clientX, y: event.evt.clientY }); }}
                   onClick={(event) => { if (event.evt?.button !== undefined && event.evt.button !== 0) return; event.cancelBubble = true; onSelect(design.id); }}
-                  onDblClick={(event) => { if (event.evt?.button !== undefined && event.evt.button !== 0) return; event.cancelBubble = true; onSelect(design.id); }}
+                  onDblClick={(event) => { if (event.evt?.button !== undefined && event.evt.button !== 0) return; event.cancelBubble = true; onSelect(design.id); if (!readOnly) onAddToConversation?.(design.id); }}
                   onTap={(event) => { event.cancelBubble = true; onSelect(design.id); }}
+                  onDragMove={(event) => setDraggingNode({ id: design.id, position: event.target.position() })}
                   onDragEnd={(event) => moveDesign(design, { x: event.target.x(), y: event.target.y() })}
                 />
-                <Text x={position.x + 8} y={position.y + 8} text="参考" fill="#334155" fontSize={14 / viewport.zoom} listening={false} />
+                <Text x={labelPosition.x + 8} y={labelPosition.y + 8} text="参考" fill="#334155" fontSize={14 / viewport.zoom} listening={false} />
               </Fragment>
             );
           })}
@@ -540,8 +655,9 @@ export const ProjectCanvasStage = ({
                 draggable={!readOnly}
                 onContextMenu={(event) => { event.evt.preventDefault(); event.cancelBubble = true; onImageContextMenu?.(design.id, { x: event.evt.clientX, y: event.evt.clientY }); }}
                 onClick={(event) => { if (event.evt?.button !== undefined && event.evt.button !== 0) return; event.cancelBubble = true; onSelect(design.id); }}
-                onDblClick={(event) => { if (event.evt?.button !== undefined && event.evt.button !== 0) return; event.cancelBubble = true; onSelect(design.id); onAddToConversation?.(design.id); }}
+                onDblClick={(event) => { if (event.evt?.button !== undefined && event.evt.button !== 0) return; event.cancelBubble = true; onSelect(design.id); if (!readOnly) onAddToConversation?.(design.id); }}
                 onTap={(event) => { event.cancelBubble = true; onSelect(design.id); }}
+                onDragMove={(event) => setDraggingNode({ id: design.id, position: event.target.position() })}
                 onDragEnd={(event) => moveDesign(design, { x: event.target.x(), y: event.target.y() })}
               />
             );

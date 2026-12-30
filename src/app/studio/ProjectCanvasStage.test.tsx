@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useImperativeHandle, useRef, type ReactNode, type Ref } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProjectCanvasStage, centerNodeInViewport, generationPlaceholderViewport, layoutAnchoredCanvasNodes, layoutProjectDesigns, panViewport, persistedCanvasNodes, zoomAroundPointer } from './ProjectCanvasStage';
+import { ProjectCoverImage } from './ProjectCoverImage';
 
 type KonvaMockProps = {
   ref?: Ref<{ getPointerPosition: () => { x: number; y: number } }>;
@@ -23,6 +24,8 @@ type KonvaMockProps = {
   height?: number;
   draggable?: boolean;
   scaleX?: number;
+  points?: number[];
+  onDragMove?: (event: { target: { position: () => { x: number; y: number } } }) => void;
   onWheel?: (event: { evt: { deltaY: number } }) => void;
 };
 
@@ -38,9 +41,10 @@ vi.mock('react-konva', () => ({
     >{children}</div>;
   },
   Layer: ({ children }: KonvaMockProps) => <div data-testid="konva-layer">{children}</div>,
+  Arrow: ({ points }: KonvaMockProps) => <div data-testid="canvas-connection" data-points={points?.join(',')} />,
   Rect: ({ x, y, id, width, height }: KonvaMockProps) => <div data-testid="pending-rect" data-id={id} data-x={x} data-y={y} data-width={width} data-height={height} />,
   Text: ({ x, y, fontSize, fontStyle }: KonvaMockProps) => <div data-testid="settled-label" data-x={x} data-y={y} data-font-size={fontSize} data-font-style={fontStyle} />,
-  Image: ({ onClick, onDblClick, stroke, id, x, y, width, height, opacity, image }: KonvaMockProps) => (
+  Image: ({ onClick, onDblClick, onDragMove, stroke, id, x, y, width, height, opacity, image }: KonvaMockProps) => (
     <button
       type="button"
       data-testid="design-image"
@@ -54,6 +58,7 @@ vi.mock('react-konva', () => ({
       data-image={(image as HTMLImageElement | undefined)?.src}
       onClick={() => onClick?.({ cancelBubble: false })}
       onDoubleClick={() => onDblClick?.({ cancelBubble: false })}
+      onMouseMove={(event) => onDragMove?.({ target: { position: () => ({ x: event.clientX, y: event.clientY }) } })}
     />
   ),
 }));
@@ -114,10 +119,44 @@ describe('canvas asset lifetime across polling snapshots', () => {
     return { images, readAsset, createObjectURL, revokeObjectURL, design, props };
   };
 
+  it('loads distant images when the canvas moves to them', async () => {
+    const { images, readAsset, props, design } = setup();
+    const distant = { ...design, id: 'distant', assetId: 'asset-distant' };
+    const distantProps = { ...props, designs: [design, distant], initialNodes: { a: { x: 0, y: 0 }, distant: { x: 8000, y: 0 } } };
+    const view = render(<ProjectCanvasStage {...distantProps} />);
+    await act(async () => {});
+    await act(async () => images[0]!.onload?.(new Event('load')));
+    expect(readAsset).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByTestId('design-image')[0]).toHaveAttribute('data-image', 'blob:canvas-0');
+
+    await act(async () => view.rerender(<ProjectCanvasStage {...distantProps} focusDesignId={distant.id} />));
+    await act(async () => images[1]!.onload?.(new Event('load')));
+    expect(readAsset).toHaveBeenLastCalledWith({ libraryId: 'library', projectId: 'project', assetId: distant.assetId });
+    expect(screen.getAllByTestId('design-image')[1]).toHaveAttribute('data-image', 'blob:canvas-1');
+  });
+
+  it('shares an asset read between the conversation preview and canvas', async () => {
+    const { images, readAsset, revokeObjectURL, design, props } = setup();
+    const canvas = render(<ProjectCanvasStage {...props} />);
+    const chat = render(<ProjectCoverImage libraryId={props.libraryId} projectId={props.projectId} coverAssetId={design.assetId} alt="Chat preview" />);
+    await act(async () => {});
+    await act(async () => images[0]!.onload?.(new Event('load')));
+
+    expect(readAsset).toHaveBeenCalledTimes(1);
+    const source = screen.getByRole('img', { name: 'Chat preview' }).getAttribute('src');
+    expect(source).toMatch(/^blob:/u);
+    expect(screen.getByTestId('design-image')).toHaveAttribute('data-image', source);
+    chat.unmount();
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    canvas.unmount();
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith(source);
+  });
+
   it('retains decoded artwork across identical snapshots, metadata changes and incremental outputs', async () => {
     const { images, readAsset, revokeObjectURL, design, props } = setup();
     const view = render(<ProjectCanvasStage {...props} />);
-    await act(async () => { await Promise.resolve(); images[0]!.onload?.(new Event('load')); });
+    await act(async () => {});
+    await act(async () => images[0]!.onload?.(new Event('load')));
     const imageUrl = screen.getByTestId('design-image').dataset.image;
     expect(imageUrl).toBe('blob:canvas-0');
     await act(async () => view.rerender(<ProjectCanvasStage {...props} designs={[{ ...design, title: 'Renamed' }]} initialNodes={{ a: { x: 300, y: 100 } }} />));
@@ -187,7 +226,8 @@ describe('canvas asset lifetime across polling snapshots', () => {
     const failed = { ...design, id: 'b', assetId: 'asset-b' };
     readAsset.mockResolvedValueOnce(new Uint8Array([1])).mockRejectedValueOnce(new Error('Temporary read failure'));
     const view = render(<ProjectCanvasStage {...props} designs={[design, failed]} />);
-    await act(async () => { await Promise.resolve(); images[0]!.onload?.(new Event('load')); });
+    await act(async () => {});
+    await act(async () => images[0]!.onload?.(new Event('load')));
     expect(screen.getAllByTestId('design-image')[0]).toHaveAttribute('data-image', 'blob:canvas-0');
     await act(async () => view.rerender(<ProjectCanvasStage {...props} designs={[{ ...design }, { ...failed }]} />));
     await act(async () => images[1]!.onload?.(new Event('load')));
@@ -311,7 +351,7 @@ describe('project canvas math', () => {
 
     expect(layoutAnchoredCanvasNodes(designs, pending, currentNodes)).toEqual({
       source: { x: 100, y: 20 },
-      pending: { x: 972, y: 20 },
+      pending: { x: 100, y: 768 },
       sibling: { x: 524, y: 20 },
       'other-row': { x: 100, y: 420 },
     });
@@ -330,7 +370,7 @@ describe('project canvas math', () => {
       { id: 'sibling', width: 400, height: 300, rowKey: 'source-row' },
     ], [{ id: 'pending', width: 400, height: 300, rowKey: 'source-row', anchorId: 'source', status: 'running' as const }], currentNodes)).toEqual({
       source: { x: 100, y: 20 },
-      pending: { x: 948, y: 20 },
+      pending: { x: 100, y: 344 },
       sibling: { x: 524, y: 20 },
     });
     expect(currentNodes).toEqual(snapshot);
@@ -469,13 +509,13 @@ describe('project canvas math', () => {
     await vi.waitFor(() => expect(onLayoutChange).toHaveBeenCalledWith(expect.objectContaining({
       nodes: {
         source: { x: 100, y: 20 },
-        result: { x: 972, y: 20 },
+        result: { x: 100, y: 368 },
         sibling: { x: 524, y: 20 },
       },
     })));
   });
 
-  it('persists a completed watermark result at its detection placeholder without another sibling shift', async () => {
+  it('persists a completed watermark result at its detection placeholder without shifting its sibling', async () => {
     const source = { id: 'source', width: 400, height: 300, sourceTaskId: 'generation', title: 'Source', assetId: 'source', createdAt: '2026-10-26T00:00:00Z' };
     const sibling = { ...source, id: 'sibling', assetId: 'sibling' };
     const result = { ...source, id: 'result', assetId: 'output', sourceTaskId: 'watermark-task' };
@@ -485,7 +525,7 @@ describe('project canvas math', () => {
     await act(async () => rerender(<ProjectCanvasStage {...base} designs={[source, sibling]} pendingDesigns={[{ id: 'detection', anchorId: 'source', width: 400, height: 300, status: 'running' }]} />));
     onLayoutChange.mockClear();
     await act(async () => rerender(<ProjectCanvasStage {...base} designs={[source, sibling, result]} designAnchors={{ result: 'source' }} designNodeIds={{ result: 'detection' }} />));
-    expect(onLayoutChange).toHaveBeenCalledWith(expect.objectContaining({ nodes: { source: { x: 100, y: 20 }, result: { x: 972, y: 20 }, sibling: { x: 524, y: 20 } } }));
+    expect(onLayoutChange).toHaveBeenCalledWith(expect.objectContaining({ nodes: { source: { x: 100, y: 20 }, result: { x: 100, y: 368 }, sibling: { x: 524, y: 20 } } }));
   });
 
   it('centers each automatic row within the layout width', () => {
@@ -534,7 +574,7 @@ describe('project canvas math', () => {
   });
 });
 
-it('keeps reference layers selectable but excludes them from conversation handoff', () => {
+it('allows referencing a canvas reference layer by double-clicking', () => {
   const onSelect = vi.fn();
   const onAddToConversation = vi.fn();
   render(
@@ -551,7 +591,24 @@ it('keeps reference layers selectable but excludes them from conversation handof
   fireEvent.doubleClick(reference);
 
   expect(onSelect).toHaveBeenCalledWith('reference-1');
-  expect(onAddToConversation).not.toHaveBeenCalled();
+  expect(onAddToConversation).toHaveBeenCalledWith('reference-1');
+});
+
+it('draws connections between image bounds and follows a dragged item', () => {
+  vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Chrome');
+  const source = { id: 'source', assetId: 'asset-source', sourceTaskId: 'old', width: 100, height: 100, title: 'Source', createdAt: '' };
+  const output = { ...source, id: 'output', assetId: 'asset-output' };
+  render(<ProjectCanvasStage
+    projectId="project"
+    designs={[source, output]}
+    initialNodes={{ source: { x: 0, y: 0 }, output: { x: 200, y: 0 } }}
+    connections={[{ from: 'source', to: 'output' }, { from: 'missing', to: 'output' }]}
+    onSelect={vi.fn()}
+  />);
+  const edge = screen.getByTestId('canvas-connection');
+  expect(edge).toHaveAttribute('data-points', '100,50,150,50,150,50,200,50');
+  fireEvent.mouseMove(screen.getAllByTestId('design-image')[0]!, { clientX: 20, clientY: 20 });
+  expect(edge).toHaveAttribute('data-points', '120,70,160,70,160,50,200,50');
 });
 
 describe('project canvas design interactions', () => {
@@ -696,14 +753,17 @@ describe('project canvas design interactions', () => {
       />,
     );
 
-    await vi.waitFor(() => expect(screen.getByTestId('pending-rect')).toHaveAttribute('data-x', '948'));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId('pending-rect')).toHaveAttribute('data-x', '100');
+      expect(screen.getByTestId('pending-rect')).toHaveAttribute('data-y', '344');
+    });
 
     await act(async () => {
       rerender(
         <ProjectCanvasStage
           projectId="project-1"
           designs={[source, sibling]}
-          initialNodes={{ source: { x: 300, y: 420 }, sibling: { x: 524, y: 20 } }}
+          initialNodes={{ source: { x: 300, y: 820 }, sibling: { x: 524, y: 20 } }}
           pendingDesigns={pending}
           onSelect={vi.fn()}
         />,
@@ -711,8 +771,8 @@ describe('project canvas design interactions', () => {
     });
 
     await vi.waitFor(() => {
-      expect(screen.getByTestId('pending-rect')).toHaveAttribute('data-x', '948');
-      expect(screen.getByTestId('pending-rect')).toHaveAttribute('data-y', '20');
+      expect(screen.getByTestId('pending-rect')).toHaveAttribute('data-x', '100');
+      expect(screen.getByTestId('pending-rect')).toHaveAttribute('data-y', '344');
       const siblingNode = screen.getAllByTestId('design-image')[1];
       expect(siblingNode).toHaveAttribute('data-x', '524');
       expect(siblingNode).toHaveAttribute('data-y', '20');
@@ -855,6 +915,71 @@ it.each([false, true])('centers an explicitly focused reference even with an act
 
 describe('new canvas output placement around moved artwork', () => {
   const separated = (left: { x: number; y: number; width: number; height: number }, right: { x: number; y: number; width: number; height: number }, gap: number) => left.x + left.width + gap <= right.x || right.x + right.width + gap <= left.x || left.y + left.height + gap <= right.y || right.y + right.height + gap <= left.y;
+  it('branches a revision below its source in the middle of an existing row', () => {
+    const size = { width: 768, height: 1024 };
+    const designs = ['base', 'source', 'sibling-a', 'sibling-b'].map((id) => ({ id, ...size }));
+    const saved = {
+      base: { x: 0, y: 0 },
+      source: { x: 891, y: 0 },
+      'sibling-a': { x: 1782, y: 0 },
+      'sibling-b': { x: 2673, y: 0 },
+    };
+    const pending = { id: 'pending', anchorId: 'source', ...size };
+    const connections = designs.slice(1).map(({ id }) => ({ from: 'base', to: id }));
+    const reserved = layoutAnchoredCanvasNodes(designs, [pending], saved, [...connections, { from: 'source', to: 'pending' }]);
+    expect(reserved).toEqual({ ...saved, pending: { x: 891, y: 1147 } });
+
+    const result = { ...pending, id: 'result', nodeId: 'pending' };
+    const resultConnections = [...connections, { from: 'source', to: 'result' }];
+    expect(layoutAnchoredCanvasNodes([...designs, result], [], reserved, resultConnections)).toEqual({ ...saved, result: reserved.pending });
+    expect(layoutAnchoredCanvasNodes([...designs, result], [], saved, resultConnections)).toEqual({ ...saved, result: reserved.pending });
+  });
+
+  it.each([
+    { second: { x: 300, y: 0 }, expected: { x: 150, y: 148 } },
+    { second: { x: 0, y: 300 }, expected: { x: 148, y: 150 } },
+  ])('places a result near both references and keeps its position when published ($second)', ({ second, expected }) => {
+    const first = { id: 'first', width: 100, height: 100 };
+    const sources = [first, { ...first, id: 'second' }];
+    const saved = { first: { x: 0, y: 0 }, second };
+    const pending = { ...first, id: 'pending', anchorId: 'first' };
+    const connections = [{ from: 'first', to: 'pending' }, { from: 'second', to: 'pending' }];
+    const reserved = layoutAnchoredCanvasNodes(sources, [pending], saved, connections);
+    expect(reserved).toEqual({ ...saved, pending: expected });
+    const result = { ...pending, id: 'result', nodeId: 'pending' };
+    const resultConnections = connections.map((edge) => ({ ...edge, to: 'result' }));
+    expect(layoutAnchoredCanvasNodes([...sources, result], [], reserved, resultConnections))
+      .toEqual({ ...saved, result: expected });
+  });
+
+  it('uses the other side of the reference group when nearby artwork blocks the preferred side', () => {
+    const first = { id: 'first', width: 100, height: 100 };
+    const second = { ...first, id: 'second' };
+    const blocker = { ...first, id: 'blocker', height: 300 };
+    const saved = { first: { x: 0, y: 0 }, second: { x: 300, y: 0 }, blocker: { x: 150, y: 148 } };
+    const result = { ...first, id: 'result' };
+    const connections = [{ from: 'first', to: 'result' }, { from: 'second', to: 'result' }];
+    expect(layoutAnchoredCanvasNodes([first, second, blocker, result], [], saved, connections))
+      .toEqual({ ...saved, result: { x: 448, y: 0 } });
+  });
+
+  it('uses the canvas connections to place a new placeholder near its sources', () => {
+    const userAgent = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Chrome');
+    const first = { id: 'first', assetId: 'asset-first', sourceTaskId: 'task-first', title: 'First', width: 100, height: 100, createdAt: '' };
+    const second = { ...first, id: 'second', assetId: 'asset-second' };
+    const props = { projectId: 'project', designs: [first, second], initialNodes: { first: { x: 0, y: 0 }, second: { x: 300, y: 0 } }, onSelect: vi.fn() };
+    const { rerender } = render(<ProjectCanvasStage {...props} />);
+    rerender(<ProjectCanvasStage
+      {...props}
+      pendingDesigns={[{ id: 'pending', anchorId: 'first', width: 100, height: 100 }]}
+      connections={[{ from: 'first', to: 'pending' }, { from: 'second', to: 'pending' }]}
+    />);
+    const placeholder = screen.getByTestId('pending-rect');
+    userAgent.mockRestore();
+    expect(placeholder).toHaveAttribute('data-x', '150');
+    expect(placeholder).toHaveAttribute('data-y', '148');
+  });
+
   it('starts a new task below actual moved bounds with visible spacing and preserves every existing position', () => {
     const existing = [{ id: 'a', width: 1080, height: 1440, rowKey: 'first' }, { id: 'b', width: 1080, height: 1440, rowKey: 'first' }];
     const current = { a: { x: -800, y: 1200 }, b: { x: 400, y: 1600 } };

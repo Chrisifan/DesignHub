@@ -25,6 +25,7 @@ export type ProjectMetadata = {
   workspaceId?: string;
   libraryId?: string;
   name: string;
+  automaticNamePending?: boolean;
   generationRatio?: ProjectGenerationRatio;
   brief?: string;
   activeDesignerVersionId?: string;
@@ -44,6 +45,7 @@ export type ProjectMetadataInput = {
   workspaceId?: string;
   libraryId?: string;
   name: string;
+  automaticNamePending?: boolean;
   generationRatio?: ProjectGenerationRatio;
   brief?: string;
   activeDesignerVersionId?: string;
@@ -150,6 +152,7 @@ export const createProjectMetadata = (input: ProjectMetadataInput): ProjectMetad
     projectId: input.projectId,
     workspaceId,
     name: input.name.trim(),
+    ...(typeof input.automaticNamePending === 'boolean' ? { automaticNamePending: input.automaticNamePending } : {}),
     generationRatio: input.generationRatio ?? 'original',
     ...(input.brief === undefined ? {} : { brief: input.brief }),
     ...(input.activeDesignerVersionId === undefined ? {} : { activeDesignerVersionId: input.activeDesignerVersionId }),
@@ -177,6 +180,7 @@ export const updateProjectMetadata = (metadata: ProjectMetadata, patch: ProjectM
   return {
     ...clone(metadata),
     ...(patch.name === undefined ? {} : { name: patch.name.trim() }),
+    ...(patch.name !== undefined && metadata.automaticNamePending ? { automaticNamePending: false } : {}),
     ...(patch.generationRatio === undefined ? {} : { generationRatio: patch.generationRatio }),
     ...(patch.brief === undefined ? {} : { brief: patch.brief }),
     ...(patch.activeDesignerVersionId === undefined ? {} : { activeDesignerVersionId: patch.activeDesignerVersionId.trim() }),

@@ -58,7 +58,8 @@ it('uses the expanded shared dock without prompt suggestions', () => {
   expect(screen.getByRole('form', { name: 'AI 操作坞' })).toHaveClass('conversation-dock--expanded');
   expect(screen.queryByLabelText('提示词建议')).toBeNull();
   expect(screen.queryByRole('button', { name: '模型任务' })).toBeNull();
-  expect(screen.getByText('未设置设计师')).toBeVisible();
+  expect(screen.getByRole('combobox', { name: '设计师' })).toHaveValue('');
+  expect(screen.getByRole('combobox', { name: '设计师' }).parentElement!.querySelector('.conversation-dock__designer-placeholder')).not.toBeNull();
 });
 
 it.each(['16:9', '4:3', '9:16'])('submits the selected generation ratio %s for the new project', async (ratio) => {

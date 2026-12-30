@@ -1,4 +1,4 @@
-import { canResumeGeneratedOutput, createDrawingGenerationSlots, drawingGenerationSlotIds, isImageOperation } from './state';
+import { canResumeGeneratedOutput, drawingGenerationSlotIds, isImageOperation } from './state';
 import {
   type DesignGenerationSlot,
   type DesignGenerationSlotId,
@@ -22,9 +22,6 @@ import { drawingResultText } from '../agent/drawing-result';
 export type TaskResult = { sceneAssetId?: string; assetIds?: string[]; text?: string; imageCount?: number; cost?: number | null; candidate?: TaskCandidate; candidates?: TaskCandidate[]; toolCandidate?: ToolCandidate };
 
 export type TaskRuntime = {
-  updateAgentPlan: (taskId: string, plan: import('../agent/drawing-quality').DrawingPlan) => TaskRecord | undefined;
-  updateAgentEventDetail: (taskId: string, index: number, detail: string) => void;
-  appendAgentEvent: (taskId: string, event: Omit<import('./state').AgentEvent, 'at'>) => void;
   get: (taskId: string) => TaskRecord | undefined;
   list: () => TaskRecord[];
   start: (task: Omit<TaskRecord, 'state' | 'cancelRequested' | 'attempt'>) => TaskRecord;
@@ -123,29 +120,6 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
   const get = (taskId: string): TaskRecord | undefined => {
     const task = tasks.get(taskId);
     return task ? structuredClone(task) : undefined;
-  };
-  const updateAgentPlan: TaskRuntime['updateAgentPlan'] = (taskId, plan) => {
-    const task = tasks.get(taskId);
-    if (!task || !['running', 'queued'].includes(task.state)) return undefined;
-    const outputs = plan.outputs ?? Array.from({ length: plan.outputCount ?? task.defaultImageCount ?? 1 }, () => ({ brief: plan.brief }));
-    const updated = { ...task, agentPlan: structuredClone(plan), contextAssetIds: plan.visualContext.items.map((item) => item.assetId), ...(plan.action === 'clarify' || plan.action === 'discuss' ? { generationSlots: undefined } : { count: outputs.length, generationSlots: task.agentPlan && task.generationSlots?.length ? task.generationSlots : createDrawingGenerationSlots(outputs) }), updatedAt: new Date().toISOString() };
-    tasks.set(taskId, updated);
-    schedulePersistence();
-    return structuredClone(updated);
-  };
-  const updateAgentEventDetail: TaskRuntime['updateAgentEventDetail'] = (taskId, index, detail) => {
-    const task = tasks.get(taskId);
-    if (!task?.agentTurn || !['queued', 'running'].includes(task.state) || !task.agentEvents?.[index]) return;
-    tasks.set(taskId, { ...task, agentEvents: task.agentEvents.map((event, eventIndex) => eventIndex === index ? { ...event, detail: detail.slice(0, 1200) } : event), updatedAt: new Date().toISOString() });
-    progressDirty = true;
-    scheduleProgressPersistence();
-  };
-  const appendAgentEvent: TaskRuntime['appendAgentEvent'] = (taskId, event) => {
-    const task = tasks.get(taskId);
-    if (!task?.agentTurn) return;
-    const at = new Date().toISOString();
-    tasks.set(taskId, { ...task, agentEvents: [...(task.agentEvents ?? []), { ...event, at }].slice(-200), updatedAt: at });
-    schedulePersistence();
   };
   const list = (): TaskRecord[] => snapshot();
   const start = (input: Omit<TaskRecord, 'state' | 'cancelRequested' | 'attempt'>): TaskRecord => {
@@ -410,5 +384,5 @@ export const createTaskRuntime = (options: TaskRuntimeOptions = {}): TaskRuntime
     }
     await persistence;
   };
-  return { updateAgentEventDetail, updateAgentPlan, appendAgentEvent, get, list, start, updatePreparation, run, cancel, complete, fail, updateProgress, updateRemoteMetadata, updateVisualContextPlan, updateDesignContext, updateGenerationSlot, retryGenerationSlot, settleGenerationBatch, retry, markUnknown, markStaleUnknown, repairState, remove, flush };
+  return { get, list, start, updatePreparation, run, cancel, complete, fail, updateProgress, updateRemoteMetadata, updateVisualContextPlan, updateDesignContext, updateGenerationSlot, retryGenerationSlot, settleGenerationBatch, retry, markUnknown, markStaleUnknown, repairState, remove, flush };
 };

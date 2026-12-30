@@ -2,6 +2,54 @@ import { expect, test } from 'playwright/test';
 import sharp from 'sharp';
 import { gotoTestWorkspace } from './test-workspace';
 
+test('macOS home titlebar joins the sidebar and page in both states', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Macintosh DesignHub UI test', configurable: true });
+    localStorage.setItem('designhub.ui.theme', 'dark');
+  });
+  await gotoTestWorkspace(page);
+  const sidebar = page.getByRole('navigation', { name: '项目导航' });
+  await expect(sidebar).toHaveAttribute('data-collapsed', 'false');
+  const screenshot = await page.screenshot({ scale: 'css', clip: { x: 120, y: 46, width: 1, height: 5 } });
+  const { data, info } = await sharp(screenshot).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const channelChanges = data.subarray(0, 3).map((channel, i) => Math.abs(channel - data[4 * info.channels + i]));
+  expect(Math.max(...channelChanges)).toBeLessThanOrEqual(3);
+
+  await sidebar.getByRole('button', { name: '收起侧栏', exact: true }).click();
+  await expect(sidebar).toHaveAttribute('data-collapsed', 'true');
+  await expect(sidebar).not.toHaveAttribute('data-sidebar-animating');
+  const titlebar = await page.screenshot({ scale: 'css', clip: { x: 28, y: 5, width: 53, height: 1 } });
+  const { data: titlebarPixels, info: titlebarInfo } = await sharp(titlebar).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const pageOffset = (titlebarInfo.width - 1) * titlebarInfo.channels;
+  expect([...titlebarPixels.subarray(0, 3)]).toEqual([...titlebarPixels.subarray(pageOffset, pageOffset + 3)]);
+
+  // Sample the handoff itself: both endpoints can look right while the window backing flashes through.
+  const sampleTitlebar = async () => {
+    const pixel = await page.screenshot({ scale: 'css', clip: { x: 28, y: 5, width: 1, height: 1 } });
+    return [...await sharp(pixel).removeAlpha().raw().toBuffer()];
+  };
+  const compact = await sampleTitlebar();
+  await sidebar.evaluate(async (element) => {
+    element.querySelector<HTMLButtonElement>('button[aria-label="展开侧栏"]')!.click();
+    await new Promise(requestAnimationFrame);
+    const animations = element.parentElement!.getAnimations({ subtree: true });
+    for (const animation of animations) {
+      animation.pause();
+      animation.currentTime = 100;
+    }
+  });
+  const midway = await sampleTitlebar();
+  await page.evaluate(() => {
+    for (const animation of document.getAnimations()) if (animation.playState === 'paused') animation.play();
+  });
+  await expect(sidebar).not.toHaveAttribute('data-sidebar-animating');
+  const expanded = await sampleTitlebar();
+  expect(midway).toHaveLength(3);
+  midway.forEach((value, channel) => {
+    expect(value).toBeGreaterThanOrEqual(Math.min(compact[channel], expanded[channel]) - 3);
+  });
+});
+
 for (const theme of ['dark', 'light'] as const) {
   test(`collapsed macOS surfaces join cleanly in ${theme} theme`, async ({ page }) => {
     await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Macintosh DesignHub UI test', configurable: true }));
@@ -10,27 +58,24 @@ for (const theme of ['dark', 'light'] as const) {
     await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
     const sidebar = page.getByRole('navigation', { name: '项目导航' });
     await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(56);
-    for (const layout of ['对话与画布', '仅对话', '仅画布']) {
-      await page.getByRole('button', { name: layout, exact: true }).click();
-      await page.mouse.move(900, 600);
-      const pane = page.locator('.workspace-pane:visible').first();
-      const bounds = (await pane.boundingBox())!;
-      const screenshot = await page.screenshot({ animations: 'disabled', path: `/tmp/designhub-sidebar-${theme}-${layout}.png` });
-      const { data, info } = await sharp(screenshot).removeAlpha().raw().toBuffer({ resolveWithObject: true });
-      const pixel = (x: number, y: number) => [...data.subarray((Math.floor(y) * info.width + Math.floor(x)) * info.channels, (Math.floor(y) * info.width + Math.floor(x)) * info.channels + 3)];
-      // Sample actual rendered pixels: the traffic-light strip must match the titlebar.
-      expect(pixel(28, 5)).toEqual(pixel(80, 5));
-      // A pane flush with the rail must not expose wedges of the titlebar underlay.
-      expect(pixel(bounds.x + 1, bounds.y + 1)).toEqual(pixel(bounds.x + 16, bounds.y + 1));
-      const corner = pixel(bounds.x + 1, bounds.y + bounds.height - 2);
-      const edge = pixel(bounds.x + 16, bounds.y + bounds.height - 2);
-      // The light composer casts a soft shadow near the bottom of the pane.
-      expect(Math.max(...corner.map((channel, index) => Math.abs(channel - edge[index])))).toBeLessThanOrEqual(3);
-      await expect(pane).toHaveCSS('border-bottom-left-radius', '0px');
-    }
+    await page.mouse.move(900, 600);
+    const pane = page.getByRole('region', { name: '项目对话', exact: true });
+    const bounds = (await pane.boundingBox())!;
+    const screenshot = await page.screenshot({ animations: 'disabled', path: `/tmp/designhub-sidebar-${theme}-project.png` });
+    const { data, info } = await sharp(screenshot).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const pixel = (x: number, y: number) => [...data.subarray((Math.floor(y) * info.width + Math.floor(x)) * info.channels, (Math.floor(y) * info.width + Math.floor(x)) * info.channels + 3)];
+    // Sample actual rendered pixels: the traffic-light strip must match the titlebar.
+    expect(pixel(28, 5)).toEqual(pixel(80, 5));
+    // A pane flush with the rail must not expose wedges of the titlebar underlay.
+    expect(pixel(bounds.x + 1, bounds.y + 1)).toEqual(pixel(bounds.x + 16, bounds.y + 1));
+    const corner = pixel(bounds.x + 1, bounds.y + bounds.height - 2);
+    const edge = pixel(bounds.x + 16, bounds.y + bounds.height - 2);
+    // The light composer casts a soft shadow near the bottom of the pane.
+    expect(Math.max(...corner.map((channel, index) => Math.abs(channel - edge[index])))).toBeLessThanOrEqual(3);
+    await expect(pane).toHaveCSS('border-bottom-left-radius', '0px');
     await page.getByRole('button', { name: '展开侧栏', exact: true }).click();
     await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(232);
-    await expect(page.locator('.workspace-pane:visible').first()).toHaveCSS('border-top-left-radius', '8px');
+    await expect(pane).toHaveCSS('border-top-left-radius', '8px');
     await sidebar.getByRole('group', { name: '主导航' }).getByRole('button', { name: '首页', exact: true }).click();
     await page.getByRole('button', { name: '收起侧栏', exact: true }).click();
     await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(56);

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 
 import type { Locale } from '../i18n';
 import { IconButton, t } from './ui';
+import { overlayAttributes, useOverlayClosing, useOverlayPresence } from './overlay';
 
 const focusableSelector = [
   'a[href]',
@@ -42,12 +43,15 @@ export const Drawer = ({
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const parentClosing = useOverlayClosing();
+  const { content, closing } = useOverlayPresence(open ? { title, children, footer } : null);
+  const active = open && !parentClosing;
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(() => (
     document.querySelector<HTMLElement>('[data-drawer-host]') ?? document.body
   ));
 
   useEffect(() => {
-    if (!open) {
+    if (!active) {
       const returnFocus = returnFocusRef.current;
       returnFocusRef.current = null;
       if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
@@ -68,6 +72,8 @@ export const Drawer = ({
       ?.focus({ preventScroll: true });
 
     const onKeyDown = (event: KeyboardEvent): void => {
+      const focusedDialog = document.activeElement?.closest('dialog[open]');
+      if (event.defaultPrevented || focusedDialog && focusedDialog !== panelRef.current) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         onCloseRef.current();
@@ -92,7 +98,7 @@ export const Drawer = ({
       document.body.style.overflow = previousOverflow;
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [initialFocusSelector, open, portalTarget]);
+  }, [initialFocusSelector, active, portalTarget]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -104,11 +110,11 @@ export const Drawer = ({
     if (open && contentRef.current) contentRef.current.scrollTop = 0;
   }, [contentScrollKey, open]);
 
-  if (!open) return null;
+  if (!content) return null;
   if (!portalTarget) return null;
 
   return createPortal(
-    <div className="ui-drawer-root">
+    <div className="ui-drawer-root" {...overlayAttributes(closing || parentClosing)}>
       <button
         type="button"
         className="ui-drawer__backdrop ui-dialog-backdrop"
@@ -126,11 +132,11 @@ export const Drawer = ({
         aria-labelledby={titleId}
       >
         <header className="ui-drawer__heading">
-          <h2 id={titleId}>{title}</h2>
+          <h2 id={titleId}>{content.title}</h2>
           <IconButton name="x" label={t(locale, '关闭', 'Close')} onClick={onClose} />
         </header>
-        <div ref={contentRef} className="ui-drawer__content">{children}</div>
-        {footer ? <div className="ui-drawer__footer">{footer}</div> : null}
+        <div ref={contentRef} className="ui-drawer__content">{content.children}</div>
+        {content.footer ? <div className="ui-drawer__footer">{content.footer}</div> : null}
       </dialog>
     </div>,
     portalTarget,

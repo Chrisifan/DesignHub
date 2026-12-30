@@ -2,14 +2,15 @@ import { evaluateDelivery, recordProgress } from './agent-plan';
 import { parseRequest } from './request-spec';
 import { agentCostPauseReason, reservedAgentCost } from './execution-budget';
 import { plannerRetryDelay, waitForProviderRetry } from './execution-policy';
-import { agentImageInput, agentMissingDeliverySlots, maxDeliveryItems, bindAgentDeliverySlot, producesAgentImage, resolvePlannedAgentDelivery, reviseAgentDelivery } from './run-delivery';
+import { agentDeliveryLocked, agentImageInput, agentMissingDeliverySlots, maxDeliveryItems, bindAgentDeliverySlot, failedIndependentCutoutSlots, invalidAgentDelivery, isAgentDeliveryValidationError, producesAgentImage, resolvePlannedAgentDelivery, reviseAgentDelivery } from './run-delivery';
 import { agentEffectiveStep, agentRecoveredStepIds, agentUnresolvedSteps } from './run-recovery';
 import { diagnosticError, type AgentDiagnostic, type TraceContext } from './diagnostics';
-import { agentRunActivity, agentRequestSteps, agentRequestUsage, agentBudgetKeys, defaultAgentBudgetLimits, isAcceptanceReport, isAgentArtifact, isAgentIdentifier, isAgentParams, isAgentRun, isAgentRunPreferences, isAgentCanvasContext, isAgentExecutionLimits, type AgentExecutionLimits, type AgentCanvasContext, type AcceptanceReport, type AgentBudgetCost, type AgentBudgetLimits, type AgentDelivery, type AgentRun, type AgentRunActivity, type AgentRunProgress, type AgentRunSubmitInput, type AgentRunPreferences, type AgentRunTool, type AgentStep, type AgentStepInput, type ApprovalRequest, type AgentContextCompaction, type AgentContextSummary, type AgentContextUsage } from './run-model';
+import { agentRunActivity, agentRequestSteps, agentRequestUsage, agentBudgetKeys, defaultAgentBudgetLimits, isAcceptanceReport, isAgentArtifact, isAgentIdentifier, isAgentParams, isAgentRun, isAgentRunPreferences, isAgentCanvasContext, isAgentExecutionLimits, isAgentRetryCommand, type AgentExecutionLimits, type AgentCanvasContext, type AcceptanceReport, type AgentBudgetCost, type AgentBudgetLimits, type AgentDelivery, type AgentRun, type AgentRunActivity, type AgentRunProgress, type AgentRunSubmitInput, type AgentRunPreferences, type AgentRunTool, type AgentStep, type AgentStepInput, type ApprovalRequest, type AgentContextCompaction, type AgentContextSummary, type AgentContextUsage } from './run-model';
 import { abortable } from '../tasks/cancellation';
 
 export type AgentPlannerResult =
   | { type: 'tool'; step: AgentStepInput; projectName?: string; delivery?: AgentDelivery }
+  | { type: 'delivery'; delivery: AgentDelivery; projectName?: string }
   | { type: 'final'; text: string; projectName?: string }
   | { type: 'complete'; projectName?: string }
   /** Compatibility for existing runtime integrations; DesignAgentService emits only one action. */
@@ -175,20 +176,32 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
   };
   const canonical = (value: unknown): unknown => typeof value === 'string' ? value.trim().replace(/\s+/gu, ' ')
     : Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, entry]) => [key, canonical(entry)])) : value;
-  const operationSignature = (step: AgentStepInput) => JSON.stringify([step.tool, canonical(Object.fromEntries(Object.entries(step.params).filter(([key]) => !['sourceAssetId', 'sourceArtifactId', 'sourceStepId', 'title'].includes(key))))]);
+  const operationSignature = (step: AgentStepInput, run?: AgentRun) => {
+    const params = Object.fromEntries(Object.entries(step.params).filter(([key]) => !['sourceAssetId', 'sourceArtifactId', 'sourceStepId', 'title'].includes(key)));
+    if (run && params.referenceAssetIds === undefined) {
+      const source = agentImageInput(run, step);
+      const references = run.delivery?.slots.find(entry => entry.id === step.deliverySlotId)?.referenceAssetIds?.filter(id => id !== source);
+      if (references?.length) params.referenceAssetIds = references;
+    }
+    return JSON.stringify([step.tool, canonical(params)]);
+  };
   const declinedHistoricalRetry = (run: AgentRun, step: AgentStep) => step.state === 'unknown'
     && !agentRequestSteps(run).includes(step)
     && [...run.approvals].reverse().find(entry => entry.kind === 'retry-unknown' && entry.stepId === step.id)?.state === 'rejected';
   const savedOutputToResume = (run: AgentRun) => {
-    const step = agentRequestSteps(run).at(-1);
-    return run.state === 'paused' && step?.state === 'failed' && step.errorCode === run.pauseReason
-      && options.canRecoverPaidStep?.(clone(step), clone(run)) ? step : undefined;
+    if (run.state !== 'paused') return undefined;
+    const steps = agentRequestSteps(run);
+    const last = steps.at(-1);
+    const cutout = run.pauseReason === 'AGENT_REPEATED_PLAN_FAILURE' ? steps.slice().reverse().find(step =>
+      step.tool === 'remove-background' && step.state === 'failed' && step.errorCode === 'RESULT_ASPECT_RATIO_INVALID') : undefined;
+    const step = cutout ?? (last?.errorCode === run.pauseReason ? last : undefined);
+    return step?.state === 'failed' && options.canRecoverPaidStep?.(clone(step), clone(run)) ? step : undefined;
   };
   const repeatedSuccessfulImageEdit = (run: AgentRun, candidate: AgentStepInput): AgentStep | undefined => {
     if (!tools.get(candidate.tool)?.imageEdit || candidate.correctionOf) return undefined;
     const lineage = imageEditLineage(run, candidate.params);
     return lineage ? agentRequestSteps(run).find((step) => step.state === 'completed' && !step.reusedFrom && tools.get(step.tool)?.imageEdit
-      && imageEditLineage(run, step.params) === lineage && operationSignature(step) === operationSignature(candidate)) : undefined;
+      && imageEditLineage(run, step.params) === lineage && operationSignature(step, run) === operationSignature(candidate, run)) : undefined;
   };
   const requestApproval = (run: AgentRun, kind: ApprovalRequest['kind'], step: Pick<AgentStep, 'id' | 'tool' | 'params'>, reason: string, requestedLimits?: Partial<AgentBudgetLimits>) => {
     const key = fingerprint(run, step);
@@ -337,7 +350,10 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
         await save(run); return false;
       }
       const report = evaluateDelivery(run);
-      if (report.complete) {
+      const failedCutouts = failedIndependentCutoutSlots(run);
+      const onlyFailedCutoutsRemain = report.missing.length > 0 && report.missing.every(id => failedCutouts.has(id))
+        && !report.unchecked.length && !report.unexported.length;
+      if (report.complete || onlyFailedCutoutsRemain) {
         const exportIds = run.plan?.items.flatMap(item => item.exportIds) ?? [];
         if (options.verifyExport) {
           for (const exportId of exportIds) {
@@ -455,30 +471,46 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
             const planningStartedAt = Date.now();
             let proposed: AgentStepInput[];
             let projectName: string | undefined;
+            let plannedDelivery = false;
             try {
               if (run.pendingGuidance || controller.signal.aborted) continue;
               await emit(run, 'planner.started', {}, planningContext);
               const result = await inContext(planningContext, () => abortable(planningController.signal, () => options.planner!(clone(run), planningController.signal, publishProgress, updateContext, reserveReasoningCall, planningContext.callId!)));
               plannerTransportRetries = 0;
               const plannerResult = Array.isArray(result) ? 'tool' : 'type' in result ? result.type : result.steps.length ? 'tool' : 'complete';
-              await emit(run, 'planner.completed', { durationMs: Date.now() - planningStartedAt, stepCount: Array.isArray(result) ? result.length : 'type' in result && result.type === 'tool' ? 1 : 'steps' in result ? result.steps.length : 0, plannerResult, tool: !Array.isArray(result) && 'type' in result && result.type === 'tool' ? result.step.tool : undefined }, planningContext);
               if (Array.isArray(result)) { proposed = result; if (!result.length) run.planningComplete = true; }
               else if ('steps' in result) { proposed = result.steps; projectName = result.projectName; }
               else if (result.type === 'tool') {
                 if (result.delivery) {
-                  if (result.delivery.messageId !== run.messages?.at(-1)?.id || !producesAgentImage(result.step.tool)) throw new Error('AGENT_DELIVERY_INVALID');
+                  if (result.delivery.messageId !== run.messages?.at(-1)?.id || !producesAgentImage(result.step.tool)) throw invalidAgentDelivery('delivery-scope', 'Declare _meta.delivery for the current request on an image-producing tool call.');
                   const next = resolvePlannedAgentDelivery(run, result.delivery);
-                  const dispatched = Boolean(run.delivery?.revisionTargetId || run.delivery?.slots.some(slot => slot.retainedArtifactId)) ||
-                    agentRequestSteps(run).some((step) => producesAgentImage(step.tool) && step.attempt > 0);
-                  if (dispatched && JSON.stringify(canonical({ expectedImageCount: next.expectedImageCount, slots: next.slots })) !== JSON.stringify(canonical({ expectedImageCount: run.delivery?.expectedImageCount, slots: run.delivery?.slots }))) throw new Error('AGENT_DELIVERY_INVALID');
+                  const dispatched = agentDeliveryLocked(run);
+                  if (dispatched && JSON.stringify(canonical({ expectedImageCount: next.expectedImageCount, slots: next.slots })) !== JSON.stringify(canonical({ expectedImageCount: run.delivery?.expectedImageCount, slots: run.delivery?.slots }))) {
+                    throw invalidAgentDelivery('delivery-locked', 'Keep the existing output plan after the first image operation. Omit _meta.delivery and use an existing _meta.deliverySlotId.');
+                  }
                   if (!dispatched) run.delivery = next;
                 }
                 proposed = [result.step]; projectName = result.projectName;
               }
+              else if (result.type === 'delivery') {
+                if (run.pendingGuidance || run.revision !== planningRevision || planningController.signal.aborted) continue;
+                if (agentDeliveryLocked(run)) throw invalidAgentDelivery('delivery-locked', 'Continue the saved delivery plan.');
+                if (result.delivery.messageId !== messageId || result.delivery.planned !== true || !isAgentRun({ ...run, delivery: result.delivery })) {
+                  throw invalidAgentDelivery('delivery-scope', 'Provide a valid delivery plan for the current request.');
+                }
+                run.delivery = result.delivery;
+                run.consecutivePlanFailures = 0;
+                run.progress = undefined;
+                plannedDelivery = true;
+                proposed = [];
+                projectName = result.projectName;
+              }
               else if (result.type === 'final') { proposed = [{ id: `reply-${crypto.randomUUID()}`, tool: 'discuss', params: { purpose: 'reply', message: result.text } }]; projectName = result.projectName; }
               else { proposed = []; run.planningComplete = true; projectName = result.projectName; }
+              await emit(run, 'planner.completed', { durationMs: Date.now() - planningStartedAt, stepCount: Array.isArray(result) ? result.length : 'type' in result && result.type === 'tool' ? 1 : 'steps' in result ? result.steps.length : 0, plannerResult, tool: !Array.isArray(result) && 'type' in result && result.type === 'tool' ? result.step.tool : undefined }, planningContext);
             } catch (error) {
-              await emit(run, planningController.signal.aborted ? 'planner.cancelled' : 'planner.failed', { durationMs: Date.now() - planningStartedAt, error: diagnosticError(error) }, planningContext);
+              const deliveryFailure = isAgentDeliveryValidationError(error) ? error : undefined;
+              await emit(run, planningController.signal.aborted ? 'planner.cancelled' : 'planner.failed', { durationMs: Date.now() - planningStartedAt, error: diagnosticError(error), reason: deliveryFailure?.reason }, planningContext);
               if (planningController.signal.aborted && run.pendingGuidance && !controller.signal.aborted) continue;
               if (required(id).state !== 'running') { await save(run); break; }
               const retryDelay = plannerRetryDelay(error, plannerTransportRetries);
@@ -498,7 +530,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
               }
               if (['AGENT_PLANNER_MULTIPLE_TOOLS', 'AGENT_TOOL_ARGUMENTS_INVALID', 'AGENT_PLANNER_RESPONSE_EMPTY', 'AGENT_DELIVERY_INVALID'].includes(code)) {
                 if (run.steps.length >= 512) throw new Error('AGENT_PLAN_LIMIT');
-                const rejected: AgentStep = { id: `rejected-${crypto.randomUUID()}`, tool: 'planner', params: {}, dependsOn: [], messageId, state: 'failed', attempt: 0, errorCode: code };
+                const rejected: AgentStep = { id: `rejected-${crypto.randomUUID()}`, tool: 'planner', params: {}, dependsOn: [], messageId, state: 'failed', attempt: 0, errorCode: code, ...(deliveryFailure ? { summary: deliveryFailure.feedback } : {}) };
                 run.steps.push(rejected);
                 await rejectPlan(rejected);
                 await save(run);
@@ -511,7 +543,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
             }
             if (controller.signal.aborted || run.state !== 'running') break;
             if (run.pendingGuidance) continue;
-            if ((!proposed.length || proposed.length === 1 && proposed[0]!.tool === 'discuss' && proposed[0]!.params.purpose === 'reply') && !await allowFinalization()) { if (run.state !== 'running') break; continue; }
+            if (!plannedDelivery && (!proposed.length || proposed.length === 1 && proposed[0]!.tool === 'discuss' && proposed[0]!.params.purpose === 'reply') && !await allowFinalization()) { if (run.state !== 'running') break; continue; }
             const stopReason = proposed.length === 1 ? options.getStepStopReason?.(clone(run), clone(proposed[0]!)) : undefined;
             if (stopReason) {
               if (!isAgentIdentifier(stopReason)) throw new Error('AGENT_PLAN_INVALID');
@@ -584,7 +616,11 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
         ensureDelivery(step.tool);
         if (run.delivery && (run.delivery.expectedImageCount < 1 || run.delivery.expectedImageCount > maxDeliveryItems)) { await allowFinalization(); break; }
         try { bindAgentDeliverySlot(run, step); }
-        catch (error) { step.state = 'failed'; step.errorCode = errorCode(error); await rejectPlan(step); await save(run); continue; }
+        catch (error) {
+          step.state = 'failed'; step.errorCode = errorCode(error);
+          if (run.delivery?.planned) step.summary = 'Use an unfinished output slot with its saved source and references, or edit the actual result in its current slot. Skip slots with a definitive cutout failure.';
+          await rejectPlan(step); await save(run); continue;
+        }
         const cost = typeof tool.budget === 'function' ? tool.budget(clone(step), clone(run)) : tool.budget ?? {};
         // A fresh plan must not silently recreate a paid request whose retry was declined.
         if ((tool.paid || cost.imageCalls) && run.steps.some(previous => declinedHistoricalRetry(run, previous)
@@ -657,7 +693,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
           const definitiveProviderRefusal = step.errorCode === 'PROVIDER_CONTENT_POLICY_VIOLATION';
           step.state = (required(id).state === 'waiting-approval' || executionPauses.has(step.errorCode)) && safeToRetry ? 'pending' : definitiveProviderRefusal ? 'failed' : step.paid && !safeToRetry ? 'unknown' : controller.signal.aborted ? 'pending' : 'failed';
           if (definitiveProviderRefusal) { run.state = 'paused'; run.pauseReason = step.errorCode; }
-          else if (pauseRun) {
+          else if (pauseRun && !(step.deliverySlotId && failedIndependentCutoutSlots(run).has(step.deliverySlotId))) {
             run.state = 'paused'; run.pauseReason = step.errorCode;
             await emit(run, 'agent.loop-guard.triggered', { tool: step.tool, reason: 'AGENT_CHILD_RECOVERY_EXHAUSTED' }, toolContext);
           }
@@ -734,9 +770,10 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
       if (preferences !== undefined && !isAgentRunPreferences(preferences)) throw new Error('AGENT_RUN_INPUT_INVALID');
       await initialization;
       // A bare continuation must retain the original message, delivery slots and child task IDs.
-      if (!assetIds?.length && /^(?:继续|continue)$/iu.test(text.trim())) {
+      if (!assetIds?.length && (isAgentRetryCommand(text) || /^(?:继续|continue)[。.!！]?$/iu.test(text.trim()))) {
         const run = required(id);
-        if (run.state === 'paused' && (plannerInterruptions.has(run.pauseReason ?? '') || executionPauses.has(run.pauseReason ?? '') || savedOutputToResume(run))) return runtime.resume(id);
+        const deliveryPause = run.pauseReason === 'AGENT_REPEATED_PLAN_FAILURE' && (run.delivery?.planned || agentRequestSteps(run).at(-1)?.errorCode === 'AGENT_DELIVERY_INVALID');
+        if (run.state === 'paused' && (deliveryPause || plannerInterruptions.has(run.pauseReason ?? '') || executionPauses.has(run.pauseReason ?? '') || savedOutputToResume(run))) return runtime.resume(id);
       }
       await mutateActive(id, async () => {
         const run = required(id);
@@ -799,6 +836,7 @@ export const createAgentRunRuntime = (options: AgentRunRuntimeOptions): AgentRun
           if (['waiting-input', 'failed', 'blocked'].includes(step.state)) { step.state = 'pending'; step.errorCode = undefined; }
         }
         for (const step of run.steps) if (step.state === 'pending' && step.correctionOf && run.steps.some((entry) => entry.id === step.correctionOf) && !step.dependsOn.includes(step.correctionOf)) step.dependsOn.push(step.correctionOf);
+        if (run.pauseReason === 'AGENT_REPEATED_PLAN_FAILURE') run.consecutivePlanFailures = 0;
         run.state = 'running'; run.pauseReason = undefined; await saveControl(run, previous);
       });
       schedule(id); return clone(run);

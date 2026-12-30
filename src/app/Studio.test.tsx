@@ -1,10 +1,10 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Studio } from './studio/Studio';
 import { HomeProjectPanel } from './studio/HomeProjectPanel';
 import { personaProfiles } from '../../tests/fixtures/personas';
 import { exampleProjects } from '../../tests/fixtures/examples';
-import { createProjectMetadata, type ProjectMetadata } from '../features/projects/metadata';
+import { createProjectMetadata, type ProjectDesign, type ProjectMetadata } from '../features/projects/metadata';
 import type { UpdateProjectMetadataInput } from '../features/workspace/project-store';
 import { previewAssets } from '../../tests/fixtures/libraries';
 
@@ -330,7 +330,7 @@ it('hydrates persisted workspace projects and creates through the desktop API', 
   await waitFor(() => expect(screen.getByRole('button', { name: '打开项目 Persisted project' })).toBeInTheDocument());
   expect(listActiveProjects).toHaveBeenCalledWith('workspace-1');
   fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
-  await waitFor(() => expect(createProjectContainer).toHaveBeenCalledWith(expect.objectContaining({ libraryId: 'workspace-1', name: '未命名项目' })));
+  await waitFor(() => expect(createProjectContainer).toHaveBeenCalledWith(expect.objectContaining({ libraryId: 'workspace-1', name: '未命名项目', automaticNamePending: true })));
   expect(screen.getByTestId('project-canvas')).toBeInTheDocument();
 });
 
@@ -468,33 +468,36 @@ it('renames, categorizes and duplicates a persisted project from its detail view
   await waitFor(() => expect(updateProjectMetadata).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: 'project-1', patch: { category: null } })));
 });
 
-it('submits project conversation through the desktop task bridge', async () => {
+it('submits project conversation through the project Agent bridge', async () => {
   const listActiveProjects = vi.fn(async () => [{ projectId: 'project-1', name: 'Persisted project', designs: [] }]);
-  const submitConversation = vi.fn(async () => ({ id: 'task-1', requestId: 'request-1', state: 'running' as const, cancelRequested: false, attempt: 1 }));
+  const sendAgentMessage = vi.fn(async () => null);
   const hasCredential = vi.fn(async (account: string) => account === 'openai-compatible:image');
-  window.designhub = { listActiveProjects, submitConversation, hasCredential };
+  window.designhub = { listActiveProjects, sendAgentMessage, listAgentRuns: async () => [], hasCredential };
   render(<Studio locale="zh-CN" theme="system" library={{ libraryId: 'workspace-1', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: 'writable' }} onLocaleChange={() => undefined} onThemeChange={() => undefined} onExit={() => undefined} />);
   await waitFor(() => expect(screen.getByRole('button', { name: '打开项目 Persisted project' })).toBeInTheDocument());
   fireEvent.click(screen.getByRole('button', { name: '打开项目 Persisted project' }));
+  await act(async () => {});
   fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: '调整标题' } });
   fireEvent.click(screen.getByRole('button', { name: '发送' }));
-  await waitFor(() => expect(submitConversation).toHaveBeenCalledWith(expect.objectContaining({ libraryId: 'workspace-1', projectId: 'project-1', connectionId: 'openai-compatible', message: '调整标题' })));
+  await waitFor(() => expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ libraryId: 'workspace-1', projectId: 'project-1', message: '调整标题' })));
 });
 
-it('explains a task-state submission failure instead of blaming a healthy model connection', async () => {
+it('keeps the project draft when Agent message submission fails', async () => {
   const listActiveProjects = vi.fn(async () => [{ projectId: 'project-1', name: 'Persisted project', designs: [] }]);
-  const submitConversation = vi.fn(async () => {
-    throw new Error("Error invoking remote method 'agent:conversation-submit': Error: INVALID_TASK_STATE");
+  const sendAgentMessage = vi.fn(async () => {
+    throw new Error('INVALID_TASK_STATE');
   });
   const hasCredential = vi.fn(async (account: string) => account === 'openai-compatible:image');
-  window.designhub = { listActiveProjects, submitConversation, hasCredential };
+  window.designhub = { listActiveProjects, sendAgentMessage, listAgentRuns: async () => [], hasCredential };
   render(<Studio locale="zh-CN" theme="system" library={{ libraryId: 'workspace-1', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: 'writable' }} onLocaleChange={() => undefined} onThemeChange={() => undefined} onExit={() => undefined} />);
 
   fireEvent.click(await screen.findByRole('button', { name: '打开项目 Persisted project' }));
+  await act(async () => {});
   fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: '调整标题' } });
   fireEvent.click(screen.getByRole('button', { name: '发送' }));
 
-  expect(await screen.findByText('任务历史格式异常（INVALID_TASK_STATE），本次请求尚未发送到模型。')).toHaveTextContent('任务历史格式异常（INVALID_TASK_STATE），本次请求尚未发送到模型。');
+  expect(await screen.findByText(/消息未发送，请重试/)).toBeVisible();
+  expect(screen.getByRole('textbox', { name: '设计需求' })).toHaveValue('调整标题');
 });
 
 it('runs background removal from a project image', async () => {
@@ -711,24 +714,21 @@ it('keeps conversation and direct project creation on home', async () => {
   expect(screen.queryByRole('menuitem', { name: '新建项目' })).not.toBeInTheDocument();
 });
 
-it('creates a localized project and opens its workbench from the first home prompt', async () => {
+it('creates a localized project and places the first home prompt’s attachments on its canvas', async () => {
   const listActiveProjects = vi.fn(async () => []);
   const createProjectContainer = vi.fn(async (input: unknown) => { void input; return { projectId: 'project-home' }; });
-  const submitConversation = vi.fn(async () => ({
-    id: 'conversation-home',
-    requestId: 'request-home',
-    state: 'queued' as const,
-    cancelRequested: false,
-    attempt: 1,
-    capability: 'conversation' as const,
-    source: { kind: 'project' as const, id: 'project-home' },
-  }));
+  const sendAgentMessage = vi.fn(async () => ({ id: 'project-run' }) as never);
   const hasCredential = vi.fn(async (account: string) => account === 'openai-compatible:image');
-  window.designhub = { listActiveProjects, createProjectContainer, submitConversation, hasCredential };
+  const importAssets = vi.fn(async () => [{ status: 'success' as const, asset: { id: 'asset-home-reference', name: '海报参考.png', format: 'PNG' as const, mimeType: 'image/png', contentHash: 'a'.repeat(64), managed: true } }]);
+  const addProjectDesigns = vi.fn(async ({ designs }: { designs: ProjectDesign[] }) => designs);
+  window.designhub = { listActiveProjects, createProjectContainer, sendAgentMessage, hasCredential, importAssets, addProjectDesigns };
   render(<Studio locale="zh-CN" theme="system" library={{ libraryId: 'workspace-1', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: 'writable' }} onLocaleChange={vi.fn()} onThemeChange={vi.fn()} onExit={vi.fn()} />);
 
   await waitFor(() => expect(window.designhub!.hasCredential).toHaveBeenCalledWith('openai-compatible:conversation'));
-  fireEvent.change(await screen.findByRole('textbox', { name: '设计需求' }), { target: { value: '设计一张发布海报' } });
+  const input = await screen.findByRole('textbox', { name: '设计需求' });
+  fireEvent.change(input, { target: { value: '设计一张发布海报' } });
+  fireEvent.paste(input, { clipboardData: { files: [new File(['png'], '海报参考.png', { type: 'image/png' })] } });
+  await screen.findByRole('button', { name: '预览 海报参考.png' });
   fireEvent.click(screen.getByRole('button', { name: '发送并创建项目' }));
 
   await waitFor(() => expect(createProjectContainer).toHaveBeenCalledWith(expect.objectContaining({
@@ -739,7 +739,13 @@ it('creates a localized project and opens its workbench from the first home prom
   const automaticInput = createProjectContainer.mock.calls[0]![0];
   expect(automaticInput).not.toHaveProperty('activeDesignerVersionId');
   expect(automaticInput).not.toHaveProperty('designerSnapshot');
-  await waitFor(() => expect(submitConversation).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'project-home', message: '设计一张发布海报' })));
+  await waitFor(() => expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+    projectId: 'project-home', message: '设计一张发布海报 @[海报参考.png]', assetIds: ['asset-home-reference'],
+  })));
+  expect(addProjectDesigns).toHaveBeenCalledWith(expect.objectContaining({
+    projectId: 'project-home', designs: [expect.objectContaining({ kind: 'reference', assetId: 'asset-home-reference' })],
+  }));
+  expect(addProjectDesigns.mock.invocationCallOrder[0]).toBeLessThan(sendAgentMessage.mock.invocationCallOrder[0]!);
   expect(screen.getByRole('region', { name: '设计画布' })).toBeInTheDocument();
 });
 
@@ -751,18 +757,11 @@ it('submits with configured credentials even when the latest connection test fai
     },
   };
   const createProjectContainer = vi.fn(async () => ({ projectId: 'project-retry' }));
-  const submitConversation = vi.fn(async () => ({
-    id: 'conversation-retry',
-    requestId: 'request-retry',
-    state: 'queued' as const,
-    cancelRequested: false,
-    attempt: 1,
-    capability: 'conversation' as const,
-  }));
+  const sendAgentMessage = vi.fn(async () => ({ id: 'project-run' }) as never);
   window.designhub = {
     listActiveProjects: vi.fn(async () => []),
     createProjectContainer,
-    submitConversation,
+    sendAgentMessage,
     loadProviderConfigs: async () => providerConfigs,
     loadProviderConnectionStatuses: async () => ({
       'openai-compatible': {
@@ -781,10 +780,8 @@ it('submits with configured credentials even when the latest connection test fai
   fireEvent.click(screen.getByRole('button', { name: '发送并创建项目' }));
 
   await waitFor(() => expect(createProjectContainer).toHaveBeenCalledOnce());
-  await waitFor(() => expect(submitConversation).toHaveBeenCalledWith(expect.objectContaining({
+  await waitFor(() => expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
     projectId: 'project-retry',
-    connectionId: 'openai-compatible',
-    execution: 'drawing-agent',
     message: '重新尝试模型请求',
   })));
 });
@@ -796,7 +793,7 @@ it('uses the first free localized suffix for automatic projects', async () => {
   ]);
   const createProjectContainer = vi.fn(async (input: unknown) => { void input; return { projectId: 'project-home-en' }; });
   const hasCredential = vi.fn(async (account: string) => account === 'openai-compatible:image');
-  window.designhub = { listActiveProjects, createProjectContainer, hasCredential };
+  window.designhub = { listActiveProjects, createProjectContainer, hasCredential, sendAgentMessage: async () => ({ id: 'project-run' }) as never };
   render(<Studio locale="en" theme="system" library={{ libraryId: 'workspace-1', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: 'writable' }} onLocaleChange={vi.fn()} onThemeChange={vi.fn()} onExit={vi.fn()} />);
 
   await waitFor(() => expect(hasCredential).toHaveBeenCalledWith('openai-compatible:conversation'));
@@ -810,17 +807,11 @@ it('keeps project-library identity fixed during automatic project creation', asy
   const createProjectContainer = vi.fn(() => new Promise<{ projectId: string }>((resolve) => {
     resolveCreation = resolve;
   }));
-  const submitConversation = vi.fn(async () => ({
-    id: 'conversation-delayed',
-    requestId: 'request-delayed',
-    state: 'queued' as const,
-    cancelRequested: false,
-    attempt: 1,
-  }));
+  const sendAgentMessage = vi.fn(async () => ({ id: 'project-run' }) as never);
   window.designhub = {
     listActiveProjects: vi.fn(async () => []),
     createProjectContainer,
-    submitConversation,
+    sendAgentMessage,
     hasCredential: vi.fn(async (account: string) => account === 'openai-compatible:image'),
   };
   const workspaceA = { libraryId: 'workspace-a', name: 'A', directory: '/tmp/a', formatVersion: 1, openMode: 'writable' as const };
@@ -831,7 +822,7 @@ it('keeps project-library identity fixed during automatic project creation', asy
   fireEvent.click(screen.getByRole('button', { name: '发送并创建项目' }));
   await waitFor(() => expect(createProjectContainer).toHaveBeenCalledOnce());
   resolveCreation?.({ projectId: 'project-from-a' });
-  await waitFor(() => expect(submitConversation).toHaveBeenCalledWith(expect.objectContaining({
+  await waitFor(() => expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
     libraryId: 'workspace-a',
     projectId: 'project-from-a',
     message: '工作区切换测试',
@@ -841,7 +832,7 @@ it('keeps project-library identity fixed during automatic project creation', asy
   expect(screen.getByRole('region', { name: '设计画布' })).toBeInTheDocument();
 });
 
-it('does not create a project when the image model is not configured', async () => {
+it('does not create a project when the project Agent bridge is unavailable', async () => {
   const createProjectContainer = vi.fn();
   window.designhub = {
     listActiveProjects: vi.fn(async () => []),
@@ -852,7 +843,7 @@ it('does not create a project when the image model is not configured', async () 
 
   fireEvent.change(await screen.findByRole('textbox', { name: '设计需求' }), { target: { value: '不会创建' } });
   fireEvent.click(screen.getByRole('button', { name: '发送并创建项目' }));
-  expect(await screen.findByText('请先配置生图模型连接。')).toBeInTheDocument();
+  expect(await screen.findByText('项目对话暂不可用。')).toBeInTheDocument();
   expect(createProjectContainer).not.toHaveBeenCalled();
 });
 
@@ -860,6 +851,7 @@ it('persists a selected designer snapshot on the next automatic project', async 
   const createProjectContainer = vi.fn(async (input: unknown) => { void input; return { projectId: 'project-styled' }; });
   window.designhub = {
     listActiveProjects: vi.fn(async () => []),
+    sendAgentMessage: async () => ({ id: 'project-run' }) as never,
     loadDesignerState: vi.fn(async () => ({ profiles: persistedProfiles, defaultId: '', drafts: {} })),
     createProjectContainer,
     hasCredential: vi.fn(async (account: string) => account === 'openai-compatible:image'),
@@ -886,6 +878,7 @@ it('retains the home draft when automatic project creation fails', async () => {
   window.designhub = {
     listActiveProjects: vi.fn(async () => []),
     createProjectContainer,
+    sendAgentMessage: async () => null,
     hasCredential: vi.fn(async (account: string) => account === 'openai-compatible:image'),
   };
   render(<Studio locale="zh-CN" theme="system" library={{ libraryId: 'workspace-1', name: 'Local', directory: '/tmp/local', formatVersion: 1, openMode: 'writable' }} onLocaleChange={vi.fn()} onThemeChange={vi.fn()} onExit={vi.fn()} />);

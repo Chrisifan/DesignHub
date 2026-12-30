@@ -28,7 +28,6 @@ type AgentRequest = { sender: AgentSender; senderFrame: { url: string } | null }
 type AgentWindow = { webContents: AgentSender };
 
 export type ConversationInput = {
-  execution?: 'drawing-agent';
   defaultImageCount?: DrawingImageCount;
   generationRatio?: import('../../features/projects/size').ProjectGenerationRatio;
   projectId?: string;
@@ -75,9 +74,8 @@ const isConversationInput = (value: unknown): value is ConversationBridgeInput =
   const projectValid = input.projectId === undefined || isNonEmpty(input.projectId);
   const hasBinding = isNonEmpty(input.projectId) || isTaskSource(input.source);
   return (input.defaultImageCount === undefined || isDrawingImageCount(input.defaultImageCount))
-    && (input.execution === undefined || input.execution === 'drawing-agent')
+    && input.execution === undefined
     && (input.generationRatio === undefined || isProjectGenerationRatio(input.generationRatio))
-    && (input.execution !== 'drawing-agent' || isNonEmpty(input.projectId))
     && isNonEmpty(input.libraryId) && hasBinding && sourceValid && projectValid && isNonEmpty(input.connectionId) && isNonEmpty(input.message)
     && (input.analysisThreadId === undefined || isNonEmpty(input.analysisThreadId))
     && (input.conversationParentTaskId === undefined || isNonEmpty(input.conversationParentTaskId))
@@ -221,7 +219,7 @@ export const createConversationHandler = (
 ) => async (event: AgentRequest, input: unknown): Promise<TaskRecord | null> => {
   if (!isTrustedProjectLibraryRequest(event, window, trustedUrl) || !isConversationInput(input)) return null;
   const workspace = getLibrary();
-  if (!workspace || workspace.library.libraryId !== input.libraryId || input.execution === 'drawing-agent' && workspace.library.openMode !== 'writable') return null;
+  if (!workspace || workspace.library.libraryId !== input.libraryId) return null;
   return submit(workspace, input);
 };
 

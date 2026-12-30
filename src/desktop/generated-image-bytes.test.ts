@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import sharp from 'sharp';
 
 import { generatedImageBytes } from './generated-image-bytes';
 
@@ -21,6 +22,17 @@ it('reports successful non-image URL responses distinctly', async () => {
   }));
 
   await expect(generatedImageBytes({ url: 'https://images.example/generated' }, fetcher)).rejects.toThrow('GENERATED_IMAGE_URL_NOT_IMAGE');
+});
+
+it('decodes a PNG served as a generic binary download', async () => {
+  const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).png().toBuffer();
+  const fetcher = vi.fn(async () => new Response(new Uint8Array(png), { headers: { 'content-type': 'application/octet-stream' } }));
+  await expect(generatedImageBytes({ url: 'https://images.example/result' }, fetcher)).resolves.toEqual({ bytes: new Uint8Array(png), mimeType: 'image/png' });
+});
+
+it('rejects a generic binary response whose body is an error page', async () => {
+  const fetcher = vi.fn(async () => new Response('<html>expired</html>', { headers: { 'content-type': 'application/octet-stream' } }));
+  await expect(generatedImageBytes({ url: 'https://images.example/result' }, fetcher)).rejects.toThrow('GENERATED_IMAGE_URL_NOT_IMAGE');
 });
 
 it('retains the HTTP status when a generated image URL cannot be downloaded', async () => {

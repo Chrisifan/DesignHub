@@ -98,6 +98,7 @@ export const ImageToolsPage = ({
   const [connectionId, setConnectionId] = useState("");
   const [connections, setConnections] = useState<string[]>([]);
   const [scan, setScan] = useState<ImageToolScanResult>(null);
+  const [composerBusy, setComposerBusy] = useState<"scan" | "create">();
   const [composerError, setComposerError] = useState("");
   const [filter, setFilter] = useState<ImageToolJobFilter>("all");
   const [jobQuery, setJobQuery] = useState("");
@@ -180,20 +181,25 @@ export const ImageToolsPage = ({
     }
   };
   const runScan = async (): Promise<void> => {
-    if (!sourcePath || !outputRoot) return;
+    if (!sourcePath || !outputRoot || composerBusy) return;
+    setComposerBusy("scan");
     setComposerError("");
     try {
       const result = await commands.scan({ tool, params, sourcePath, outputRoot, resultFolderName });
       setScan(result);
       if (!result) setComposerError(t(locale, "扫描失败，请确认来源和输出位置仍然可访问。", "Scan failed. Check that the source and output locations are available."));
     } catch (error) { setScan(null); setComposerError(composerErrorMessage(locale, error)); }
+    finally { setComposerBusy(undefined); }
   };
   const createJob = async (): Promise<void> => {
+    if (composerBusy) return;
+    setComposerBusy("create");
     setComposerError("");
     try {
       await commands.create({ tool, params, sourcePath, outputRoot, resultFolderName, ...(connectionId.trim() ? { connectionId: connectionId.trim() } : {}) });
       setComposerOpen(false);
     } catch (error) { setComposerError(composerErrorMessage(locale, error)); }
+    finally { setComposerBusy(undefined); }
   };
   const changeJobFilter = (nextFilter: ImageToolJobFilter): void => {
     setFilter(nextFilter);
@@ -210,6 +216,7 @@ export const ImageToolsPage = ({
     outputLabel,
     resultFolderName,
     scan,
+    busy: composerBusy,
     connectionId,
     connections,
     width,

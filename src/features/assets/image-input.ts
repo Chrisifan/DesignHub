@@ -15,10 +15,15 @@ const readBytes = (file: File): Promise<ArrayBuffer> => typeof file.arrayBuffer 
     reader.readAsArrayBuffer(file);
   });
 
-export const readImageFile = async (file: File): Promise<ReadImage> => {
+export const readImageAttachment = async (file: File): Promise<Pick<ReadImage, 'name' | 'mimeType' | 'bytes'>> => {
   const mimeType = file.type || 'image/png';
   const bytes = new Uint8Array(await readBytes(file));
-  return { file, name: file.name || `image-${Date.now()}.png`, mimeType, bytes, previewUrl: toDataUrl(mimeType, bytes) };
+  return { name: file.name || `image-${Date.now()}.png`, mimeType, bytes };
+};
+
+export const readImageFile = async (file: File): Promise<ReadImage> => {
+  const image = await readImageAttachment(file);
+  return { ...image, file, previewUrl: toDataUrl(image.mimeType, image.bytes) };
 };
 
 export const imageFilesFromTransfer = (transfer: DataTransfer): File[] => Array.from(transfer.files).filter((file) => file.type.startsWith('image/'));

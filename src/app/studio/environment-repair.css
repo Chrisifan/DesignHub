@@ -1,16 +1,81 @@
-.environment-health { color: var(--on-surface); font: 13px/1.6 var(--font-ui); }
-.environment-health > p { margin: 0 0 14px; }
-.environment-health__links { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-.environment-health__toggle { display: flex; align-items: center; gap: 8px; margin-block: 16px; }
-.environment-health h3 { margin: 20px 0 10px; font-size: 14px; font-weight: 600; }
-.environment-checks { list-style: none; margin: 0; padding: 0; }
-.environment-check { padding: 14px 0; border-bottom: 1px solid var(--border-subtle); }
-.environment-check__heading { display: flex; align-items: center; gap: 8px; }
-.environment-check__heading strong { flex: 1; font-weight: 500; }
-.environment-check__heading > span:last-child { color: var(--on-surface-variant); font-size: 12px; }
-.environment-check[data-status='error'] .environment-check__heading > span:last-child { color: var(--error); }
-.environment-check p { margin: 6px 0; color: var(--on-surface-variant); }
-.environment-check small, .environment-check code { display: block; color: var(--on-surface-variant); font-size: 11px; overflow-wrap: anywhere; }
-.environment-actions { flex-wrap: wrap; }
-.environment-preview { padding: 14px; background: var(--surface-container-low); border-radius: 4px; }
-.environment-preview ul { padding-left: 20px; }
+.environment-health {
+  color: var(--on-surface);
+  font: 13px/1.6 var(--font-ui);
+  min-block-size: 100%;
+}
+.environment-health > p {
+  margin: 0 0 14px;
+}
+.environment-health > section + section {
+  margin-top: 24px;
+}
+.environment-health h3 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.environment-health__empty {
+  margin: 0;
+  padding: 14px;
+  background: var(--surface-container-low);
+  color: var(--on-surface-variant);
+  border-radius: 6px;
+}
+.environment-checks {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.environment-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.environment-check--selectable {
+  cursor: pointer;
+  background: var(--surface-container-low);
+}
+.environment-check--selectable:not(:has(input:disabled)):hover,
+.environment-check--selectable[data-selected='true'] {
+  border-color: var(--primary);
+}
+.environment-check--selectable:has(input:disabled) {
+  cursor: default;
+}
+.environment-check > input,
+.environment-check > .ui-icon {
+  flex: 0 0 auto;
+  margin: 3px 0 0;
+}
+.environment-check > input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+}
+.environment-check strong {
+  font-weight: 600;
+}
+.environment-check p,
+.environment-check small {
+  display: block;
+  margin: 0;
+  color: var(--on-surface-variant);
+  font-size: 12px;
+}
+.environment-check p {
+  margin-top: 4px;
+}
+.environment-check--preview {
+  display: block;
+  background: var(--surface-container-low);
+}
+.environment-actions {
+  flex-wrap: wrap;
+}

@@ -19,7 +19,6 @@
   width: min(520px, calc(100vw - 36px)); max-height: calc(100dvh - 36px);
   border: 1px solid var(--loop-border); border-radius: 6px;
   background: var(--loop-muted); color: var(--loop-text); box-shadow: var(--shadow-overlay);
-  animation: oneloop-dialog-in 120ms ease-out;
 }
 .ui-dialog--wide { width: min(720px, calc(100vw - 36px)); }
 /* OneLoop SettingsDialog geometry; Appearance is a separate first-level section. */
@@ -79,7 +78,6 @@
 .provider-connection-dialog .connection-dialog-content { padding: 0 24px 24px; }
 .provider-connection-dialog .connection-profile-switcher { background: var(--loop-sidebar); border-color: var(--loop-border-subtle); }
 .provider-connection-dialog .connection-profile-switcher__button.is-selected { background: var(--loop-selected); }
-@keyframes oneloop-dialog-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 @media (max-width: 520px) {
  .settings-dialog .settings-hub { grid-template-columns: 120px minmax(0, 1fr); }
  .settings-hub-nav { padding-inline: 8px; }

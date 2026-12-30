@@ -1,5 +1,3 @@
-import { extractDrawingSummary } from './drawing-progress';
-import { drawingPlanningInstruction, hasHistoricalImageInstruction, parseDrawingPlan, parseDrawingReview, type DrawingReview } from './drawing-quality';
 import type { ChatRequest, ChatResponse, GeneratedImage, ImageResponse, VisionRequest } from '../providers/adapter';
 import type { ResolveImageOperations } from '../providers/image-capabilities';
 import {
@@ -41,10 +39,8 @@ import { createImageTaskRecord } from './task-record-factory';
 import { createTaskRecovery } from './task-recovery';
 import { createTaskRuntimeAdapter } from './task-runtime-adapter';
 import { resizeScene } from '../image-tools/local-transform';
-import { prepareDrawingTurn, drawingTurnPrompt, drawingIntentPrompt, drawingAncestors, type DrawingTurnInput } from './drawing-turn';
 
 export type ConversationInput = {
-  execution?: 'drawing-agent';
   libraryId?: string;
   projectId?: string;
   analysisThreadId?: string;
@@ -250,7 +246,6 @@ const buildToolCandidateScene = (scene: DesignScene, sourceAssetId: string, resu
 export type AgentTaskService = {
   hasActiveWork: () => boolean;
   shutdown: () => Promise<void>;
-  submitDrawingTurn: (input: DrawingTurnInput) => Promise<TaskRecord>;
   getTask: (taskId: string) => TaskRecord | undefined;
   listTasks: () => TaskRecord[];
   repairTasks: (taskIds?: readonly string[], options?: TaskHealthOptions, action?: TaskRepairAction) => Promise<TaskHealthReport>;
@@ -274,10 +269,7 @@ export type AgentTaskServiceOptions = {
   saveCheckpoint?: (id: string, value: unknown) => Promise<void>;
   loadCheckpoint?: (id: string) => Promise<unknown>;
   providerTimeoutMs?: number;
-  reviewTimeoutMs?: number;
   resolveAdapter: (connectionId: string) => Promise<ConversationAdapter>;
-  resolveDrawingReasoner?: (connectionId: string) => Promise<Pick<ConversationAdapter, 'chat' | 'streamChat' | 'analyzeVision'>>;
-  generatedImageForReview?: (image: GeneratedImage, signal?: AbortSignal) => Promise<{ base64: string; mimeType: string }>;
   imageRetryDelayMs?: number;
   persistGeneratedImages?: (input: { projectId: string; images: GeneratedImage[] }, signal?: AbortSignal) => Promise<string[]>;
   persistProjectDesigns?: (input: { projectId: string; designs: ProjectDesign[] }, signal?: AbortSignal) => Promise<void>;
@@ -385,7 +377,6 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
       for (const slot of task.generationSlots) if (['running', 'queued'].includes(slot.state)) options.runtime.updateGenerationSlot(id, slot.id, { state: 'cancelled', errorCode: 'CANCELLED' });
       await options.runtime.settleGenerationBatch(id);
     } else await options.runtime.complete(id);
-    if (task.agentTurn) options.runtime.appendAgentEvent(id, { kind: 'cancelled' });
   };
   const resolveAdapter = async (connectionId: string, signal?: AbortSignal): Promise<ConversationAdapter> => {
     const adapter = await abortable(signal, () => options.resolveAdapter(connectionId));
@@ -987,131 +978,6 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
       visualManifest: buildGenerationVisualManifest(items),
     };
   };
-  const requestDrawingPlan = async (task: TaskRecord, reasoner: Pick<ConversationAdapter, 'chat' | 'streamChat'>, request: ChatRequest, signal: AbortSignal): Promise<string> => {
-    signal.throwIfAborted();
-    options.runtime.appendAgentEvent(task.id, { kind: 'planning' });
-    const eventIndex = options.runtime.get(task.id)!.agentEvents!.length - 1;
-    let text = '';
-    let lastPublishedAt = 0;
-    let published = '';
-    const publish = (force = false) => {
-      signal.throwIfAborted();
-      const summary = extractDrawingSummary(text);
-      if (!summary || summary === published || !force && lastPublishedAt && Date.now() - lastPublishedAt < streamedProgressIntervalMs) return;
-      options.runtime.updateAgentEventDetail(task.id, eventIndex, summary);
-      lastPublishedAt = Date.now(); published = summary;
-    };
-    if (reasoner.streamChat) {
-      const iterator = reasoner.streamChat(request, signal)[Symbol.asyncIterator]();
-      try {
-        while (true) {
-          const entry = await abortable(signal, () => iterator.next());
-          if (entry.done) break;
-          const chunk = entry.value;
-          signal.throwIfAborted();
-          text += chunk.text;
-          if (text.length > 256_000) throw new Error('DRAWING_PLAN_INVALID');
-          publish();
-        }
-      } finally { void iterator.return?.().catch(() => undefined); }
-    } else {
-      text = (await abortable(signal, () => reasoner.chat(request, signal))).text;
-    }
-    publish(true);
-    return text;
-  };
-  const planDrawing = async (task: TaskRecord, signal: AbortSignal): Promise<TaskRecord> => {
-    if (!options.resolveDrawingReasoner || task.agentPlan) return task;
-    const reasoner = await abortable(signal, () => options.resolveDrawingReasoner!(task.providerId!));
-    signal.throwIfAborted();
-    const knownIds = task.intentAssetIds ?? task.contextAssetIds ?? [];
-    const intentPrompt = drawingIntentPrompt(task, options.runtime.list());
-    const response = await requestDrawingPlan(task, reasoner, { messages: [{ role: 'system', content: drawingPlanningInstruction }, { role: 'user', content: intentPrompt }] }, signal);
-    signal.throwIfAborted();
-    let plan = parseDrawingPlan(response, knownIds, true);
-    const ancestors = drawingAncestors(options.runtime.get(task.conversationParentTaskId ?? ''), options.runtime.list(), task.source!.id, task.designContext?.libraryId);
-    const explicitIds = task.explicitAssetIds ?? task.contextAssetIds ?? [];
-    const parent = ancestors[0];
-    const clarificationIds = parent?.agentPlan?.action === 'clarify' && task.conversationParentTaskId === parent.id ? parent.contextAssetIds ?? [] : [];
-    const currentIds = new Set([...explicitIds, ...clarificationIds]);
-    const permittedReferences = (proposed: typeof plan): boolean => proposed.visualContext.items.every((item) => currentIds.has(item.assetId)) || hasHistoricalImageInstruction(proposed, task.requestText ?? '');
-    if (!permittedReferences(plan)) {
-      options.runtime.appendAgentEvent(task.id, { kind: 'context', detail: '本轮未要求引用历史图片，重新整理为独立作图。' });
-      const revised = await requestDrawingPlan(task, reasoner, { messages: [
-        { role: 'system', content: drawingPlanningInstruction },
-        { role: 'user', content: `${intentPrompt}\nCorrection: The current user did not request historical image reuse. Rebuild the complete plan, brief, outputs and public summary from the user intent without importing old image appearance, style or layout. Allowed visualContext image IDs: ${JSON.stringify([...currentIds])}. If empty, visualContext.items must be [] and omit sizeReferenceAssetId. Do not claim any image was selected by the user.` },
-      ] }, signal);
-      signal.throwIfAborted();
-      plan = parseDrawingPlan(revised, knownIds, true);
-      if (!plan.visualContext.items.every((item) => currentIds.has(item.assetId))) throw new Error('DRAWING_PLAN_INVALID');
-    }
-    if (plan.relatedTaskId && !ancestors.some((entry) => entry.id === plan.relatedTaskId)) throw new Error('DRAWING_PLAN_INVALID');
-    const resolvePlan = (proposed: typeof plan) => {
-      const outputCount = proposed.outputCount ?? task.defaultImageCount ?? 1;
-      const contextMode = proposed.contextMode ?? (proposed.action === 'edit' ? 'continue' : 'new');
-      return { ...proposed, contextMode, outputCount, outputs: proposed.outputs ?? Array.from({ length: outputCount }, () => ({ brief: proposed.brief })) };
-    };
-    plan = resolvePlan(plan);
-    if (plan.visualContext.items.length && plan.action !== 'clarify') {
-      options.runtime.appendAgentEvent(task.id, { kind: 'context', detail: `读取本轮选定的 ${plan.visualContext.items.length} 张图片，确认用途。` });
-      const selectedIds = plan.visualContext.items.map((item) => item.assetId);
-      const parts: import('../providers/adapter').ChatContentPart[] = [{ type: 'text', text: `Visual planning pass. Confirm the selected images against the current intent. Keep output count and contextMode. Do not add assets outside this selected set. Return the same JSON plan schema.\n${intentPrompt}\nInitial plan: ${JSON.stringify(plan)}` }];
-      for (const item of plan.visualContext.items) {
-        const image = await abortable(signal, async () => options.loadContextImage?.({ projectId: task.source!.id, assetId: item.assetId }, signal));
-        if (!image) throw new Error('CONTEXT_ASSET_MISSING');
-        const dimensions = await abortable(signal, async () => options.loadImageDimensions?.({ projectId: task.source!.id, assetId: item.assetId }, signal));
-        signal.throwIfAborted();
-        parts.push({ type: 'text', text: `Image assetId=${item.assetId}; roles=${item.roles.join(',')}; original pixels=${dimensions ? `${dimensions.width}x${dimensions.height}` : 'unknown'}` }, { type: 'image_url', image_url: { url: `data:${image.mimeType};base64,${Buffer.from(image.bytes).toString('base64')}` } });
-      }
-      const visualResponse = await requestDrawingPlan(task, reasoner, { messages: [{ role: 'system', content: drawingPlanningInstruction }, { role: 'user', content: parts }] }, signal);
-      signal.throwIfAborted();
-      const visualPlan = parseDrawingPlan(visualResponse, selectedIds, true);
-      if (!permittedReferences(visualPlan)) throw new Error('DRAWING_PLAN_INVALID');
-      if (visualPlan.outputCount !== undefined && visualPlan.outputCount !== plan.outputCount || visualPlan.contextMode !== undefined && visualPlan.contextMode !== plan.contextMode) throw new Error('DRAWING_PLAN_INVALID');
-      plan = resolvePlan({ ...visualPlan, outputCount: plan.outputCount, contextMode: plan.contextMode, relatedTaskId: plan.relatedTaskId, outputs: visualPlan.outputs ?? plan.outputs });
-    }
-    let context = task.designContext!;
-    if (['generate', 'edit'].includes(plan.action) && context.generationRatio === 'original' && plan.visualContext.items.length && !plan.visualContext.sizeReferenceAssetId) throw new Error('SIZE_REFERENCE_UNRESOLVED');
-    if (['generate', 'edit'].includes(plan.action) && context.generationRatio === 'original' && plan.visualContext.sizeReferenceAssetId) {
-      const dimensions = await abortable(signal, async () => options.loadImageDimensions?.({ projectId: task.source!.id, assetId: plan.visualContext.sizeReferenceAssetId! }, signal));
-      if (!dimensions) throw new Error('SIZE_REFERENCE_UNRESOLVED');
-      context = { ...context, canvas: { ...context.canvas, ...resolveGenerationRatioSize('original', dimensions) } };
-    }
-    signal.throwIfAborted();
-    options.runtime.updateAgentPlan(task.id, plan);
-    options.runtime.updateVisualContextPlan(task.id, plan.visualContext);
-    options.runtime.updateDesignContext(task.id, { ...context, assistantBrief: plan.brief });
-    if (['generate', 'edit'].includes(plan.action)) options.runtime.appendAgentEvent(task.id, { kind: 'context', detail: `${context.generationRatio === 'original' && plan.visualContext.sizeReferenceAssetId ? '沿用原图尺寸' : '输出尺寸'}：${context.canvas.width} × ${context.canvas.height}` });
-    options.runtime.appendAgentEvent(task.id, { kind: plan.action === 'clarify' ? 'clarification' : plan.action === 'discuss' ? 'discussion' : 'planning', detail: `${plan.action === 'generate' ? '新建图片' : plan.action === 'edit' ? '修改指定图片' : plan.action === 'discuss' ? '文字回复' : '等待澄清'}${['generate', 'edit'].includes(plan.action) ? ` · ${plan.outputCount} 张独立图片 · 使用 ${plan.visualContext.items.length} 张参考图片` : ''}` });
-    if (plan.action === 'clarify' || plan.action === 'discuss') await options.runtime.complete(task.id, { text: plan.message! });
-    await options.runtime.flush();
-    return options.runtime.get(task.id)!;
-  };
-  const inspectDrawing = async (task: TaskRecord, image: GeneratedImage, signal: AbortSignal, outputBrief?: string): Promise<DrawingReview> => {
-    try {
-      const reasoner = await abortable(signal, () => options.resolveDrawingReasoner!(task.providerId!));
-      if (!reasoner.analyzeVision || !options.generatedImageForReview) throw new Error('DRAWING_REVIEW_UNAVAILABLE');
-      const generated = await abortable(signal, () => options.generatedImageForReview!(image, signal));
-      signal.throwIfAborted();
-      const references = await Promise.all((task.visualContextPlan?.items ?? []).slice(0, 8).map(async (item) => {
-        const image = await abortable(signal, async () => options.loadContextImage?.({ projectId: task.source!.id, assetId: item.assetId }, signal));
-        if (!image) throw new Error('CONTEXT_ASSET_MISSING');
-        return { base64: Buffer.from(image.bytes).toString('base64'), mimeType: image.mimeType };
-      }));
-      signal.throwIfAborted();
-      options.runtime.appendAgentEvent(task.id, { kind: 'checking' });
-      const response = await reasoner.analyzeVision({ images: [generated, ...references], prompt: `Review one independent image file only, not the entire batch. This output must implement: ${outputBrief ?? task.agentPlan!.brief}. Do not demand that it contain the other requested output files. Image 1 is the generated output; subsequent images are references in manifest order: ${JSON.stringify(task.visualContextPlan?.items.slice(0, 8) ?? [])}. Check the actual generated image against the user's request and acceptance checks. Return JSON only: {verdict:"passed"|"needs-review"|"unverified",summary:string,resultDescription:string,issues:string[]}. resultDescription is the final user-facing description of this actual output, separate from the quality check summary. In 1-2 concise sentences (at most 240 characters), describe the visible subject, composition and styling; for edits describe the observable change versus the supplied edit-target and what was retained. Describe only what is visible, including imperfections; do not repeat plans, process, checklists, asset IDs or claim the request is fully satisfied. Do not expose private reasoning. Report visible concrete mismatches; never claim certainty about identity or facts you cannot verify. Use unverified if uncertain. Match the user's language.\nUser request: ${task.requestText}\nBrief: ${task.agentPlan!.brief}\nChecks: ${task.agentPlan!.checks.join('; ')}` }, signal);
-      signal.throwIfAborted();
-      return parseDrawingReview(response.text);
-    } catch {
-      signal.throwIfAborted();
-      return { verdict: 'unverified', summary: '图片已生成，但视觉检查未能完成。', issues: [] };
-    }
-  };
-  const reviewDrawing = async (task: TaskRecord, image: GeneratedImage, signal: AbortSignal, outputBrief?: string): Promise<DrawingReview> => {
-    try { return await withDeadline(signal, options.reviewTimeoutMs ?? 90_000, 'REVIEW_TIMEOUT', (child) => inspectDrawing(task, image, child, outputBrief)); }
-    catch (error) { signal.throwIfAborted(); return { verdict: 'unverified', summary: error instanceof Error && error.message === 'REVIEW_TIMEOUT' ? '视觉检查超时，已保留生成图片。' : '视觉检查未完成，已保留生成图片。', issues: [] }; }
-  };
   const executeDesignGeneration = async (task: TaskRecord, onlySlots?: readonly DesignGenerationSlotId[]): Promise<void> => {
     const controllersForTask = new Map<DesignGenerationSlotId, AbortController>();
     const planningController = controllerFor(task);
@@ -1122,19 +988,16 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
     };
     const execution = (async (): Promise<void> => {
       if (!isTaskActive(task.id)) return;
-      let slotIds = onlySlots ?? task.generationSlots?.map((slot) => slot.id) ?? [];
+      const slotIds = onlySlots ?? task.generationSlots?.map((slot) => slot.id) ?? [];
       let prepared: Awaited<ReturnType<typeof prepareDesignGeneration>>;
       try {
-        if (task.agentTurn) task = await withDeadline(planningController.signal, options.providerTimeoutMs ?? 120_000, 'PROVIDER_STAGE_TIMEOUT', (signal) => planDrawing(task, signal));
         if (!currentAttempt() || !isTaskActive(task.id)) return;
-        slotIds = onlySlots ?? task.generationSlots?.map((slot) => slot.id) ?? [];
         prepared = await abortable(planningController.signal, () => prepareDesignGeneration(task, planningController.signal, slotIds));
       } catch (error) {
         if (!currentAttempt() || !isTaskActive(task.id)) return;
         const failure = providerFailure(error);
         if (!slotIds.length) {
           await options.runtime.fail(task.id, classifyTaskErrorCode(error), failure);
-          if (task.agentTurn) options.runtime.appendAgentEvent(task.id, { kind: 'failed' });
           return;
         }
         for (const slotId of slotIds) options.runtime.updateGenerationSlot(task.id, slotId, {
@@ -1143,7 +1006,6 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
           ...(failure ? { providerFailure: failure } : {}),
         });
         await options.runtime.settleGenerationBatch(task.id);
-        if (task.agentTurn) options.runtime.appendAgentEvent(task.id, { kind: 'failed' });
         return;
       }
       if (!currentAttempt() || !isTaskActive(task.id)) return;
@@ -1154,12 +1016,10 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
           providerFailure: { kind: 'cancelled' },
         });
         await options.runtime.settleGenerationBatch(task.id);
-        if (task.agentTurn) options.runtime.appendAgentEvent(task.id, { kind: 'cancelled' });
         return;
       }
       generationControllers.set(task.id, controllersForTask);
       for (const slotId of slotIds) options.runtime.updateGenerationSlot(task.id, slotId, { state: 'running' });
-      if (task.agentTurn) options.runtime.appendAgentEvent(task.id, { kind: 'generation' });
       const requests = slotIds.map(async (slotId) => {
         if (!isTaskActive(task.id)) return;
         const slot = options.runtime.get(task.id)?.generationSlots?.find((candidate) => candidate.id === slotId);
@@ -1169,7 +1029,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
         const failureStage: { value: 'provider' | 'asset-persistence' | 'design-persistence' } = { value: 'provider' };
         let remoteRequestId: string | undefined;
         try {
-          const prompt = `${task.agentTurn ? drawingTurnPrompt(task, options.runtime.list()) : task.requestText ?? generationPrompt(prepared.context, prepared.context.assistantBrief)}\n\n${prepared.visualManifest}\n\n${task.agentTurn ? `Independent output ${(task.generationSlots?.findIndex((entry) => entry.id === slot.id) ?? 0) + 1} of ${task.count}. Return only this one file, not a collage.\nOutput-specific brief` : 'Candidate direction'}\n${slot.direction}`;
+          const prompt = `${task.requestText ?? generationPrompt(prepared.context, prepared.context.assistantBrief)}\n\n${prepared.visualManifest}\n\nCandidate direction\n${slot.direction}`;
           const size = `${prepared.context.canvas.width}x${prepared.context.canvas.height}`;
           const editInput: ImageEditInput | undefined = prepared.editTarget ? {
             projectId: task.source!.id, connectionId: task.providerId!, prompt, image: prepared.editTarget.image,
@@ -1179,7 +1039,6 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
           controller.signal.throwIfAborted();
           if (!currentAttempt() || !isTaskActive(task.id)) return;
           let checkpoint = slot.checkpoint;
-          let review = checkpoint?.review;
           let cost = checkpoint?.cost ?? null;
           if (!checkpoint) {
             const edit = Boolean(prepared.editTarget && prepared.adapter.editImage);
@@ -1204,53 +1063,14 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
           cost = checkpoint.cost;
           if (checkpoint.stage === 'generated') {
             const image = await options.loadCheckpoint!(checkpoint.id) as GeneratedImage;
-            let normalizedImage = options.normalizeDesignGenerationResult
+            const normalizedImage = options.normalizeDesignGenerationResult
               ? await abortable(controller.signal, () => options.normalizeDesignGenerationResult!(prepared.context.canvas, image, providerEdit?.providerCanvas, controller.signal))
               : image;
             controller.signal.throwIfAborted();
             if (!currentAttempt() || !isTaskActive(task.id)) return;
-            if (task.agentPlan && options.resolveDrawingReasoner) {
-              review = await abortable(controller.signal, () => reviewDrawing(task, normalizedImage, controller.signal, slot.direction));
-              if (!checkpoint.correctionAttempted && review.verdict === 'needs-review' && prepared.adapter.editImage && options.generatedImageForReview) {
-                options.runtime.appendAgentEvent(task.id, { kind: 'correcting', detail: `修正图片 ${(task.generationSlots?.findIndex((entry) => entry.id === slot.id) ?? 0) + 1} 的检查问题` });
-                try {
-                  const source = await abortable(controller.signal, () => options.generatedImageForReview!(normalizedImage, controller.signal));
-                  controller.signal.throwIfAborted();
-                  const correctionInput: ImageEditInput = { projectId: task.source!.id, connectionId: task.providerId!, prompt: `${prompt}\nCorrect these visible issues only, preserving all correct details: ${review.issues.join('; ')}`, image: new Blob([Uint8Array.from(atob(source.base64), (char) => char.charCodeAt(0))], { type: source.mimeType }), ...(prepared.generationReferenceImages.length ? { referenceImages: prepared.generationReferenceImages } : {}), size, ...(task.model ? { model: task.model } : {}) };
-                  const providerCorrection = options.prepareImageEdit ? await abortable(controller.signal, () => options.prepareImageEdit!(correctionInput, controller.signal)) : correctionInput;
-                  controller.signal.throwIfAborted();
-                  checkpoint = { ...checkpoint, correctionAttempted: true, review };
-                  options.runtime.updateGenerationSlot(task.id, slotId, { checkpoint });
-                  await options.runtime.flush();
-                  const corrected = await runtimeAdapter.requestImage({
-                    taskId: task.id, operationId: slotId, model: task.model, signal: controller.signal, resolve: prepared.adapter.resolveImageOperations,
-                    capability: 'image-editing', correction: true,
-                    send: (metadata) => prepared.adapter.editImage!({ ...providerCorrection, ...metadata }, controller.signal),
-                  });
-                  remoteRequestId = corrected.remoteRequestId ?? remoteRequestId;
-                  cost = cost === null || corrected.cost === null ? null : cost + corrected.cost;
-                  if (!corrected.images[0]) throw new Error('IMAGE_RESULT_EMPTY');
-                  const correctionId = `output-${crypto.randomUUID()}`;
-                  await options.saveCheckpoint!(correctionId, corrected.images[0]);
-                  checkpoint = { ...checkpoint, id: correctionId, cost };
-                  options.runtime.updateGenerationSlot(task.id, slotId, { checkpoint });
-                  await options.runtime.flush();
-                  const correctedImage = options.normalizeDesignGenerationResult ? await abortable(controller.signal, () => options.normalizeDesignGenerationResult!(prepared.context.canvas, corrected.images[0]!, providerCorrection.providerCanvas, controller.signal)) : corrected.images[0];
-                  controller.signal.throwIfAborted();
-                  normalizedImage = correctedImage;
-                  review = await abortable(controller.signal, () => reviewDrawing(task, normalizedImage, controller.signal, slot.direction));
-                } catch {
-                  controller.signal.throwIfAborted();
-                  cost = null;
-                  review = { ...review, summary: `${review.summary} 自动修正未完成，保留当前图片。` };
-                }
-              }
-              if (!currentAttempt() || !isTaskActive(task.id)) return;
-              options.runtime.appendAgentEvent(task.id, { kind: 'checking', detail: `图片 ${(task.generationSlots?.findIndex((entry) => entry.id === slot.id) ?? 0) + 1} · ${review.verdict === 'passed' ? '已检查' : review.verdict === 'needs-review' ? '需留意' : '未验证'}` });
-            }
-            const readyId = `output-${crypto.randomUUID()}`;
+              const readyId = `output-${crypto.randomUUID()}`;
             await options.saveCheckpoint!(readyId, normalizedImage);
-            checkpoint = { ...checkpoint, id: readyId, stage: 'ready', cost, ...(review ? { review } : {}) };
+            checkpoint = { ...checkpoint, id: readyId, stage: 'ready', cost };
             options.runtime.updateGenerationSlot(task.id, slotId, { checkpoint });
             await options.runtime.flush();
           }
@@ -1259,7 +1079,6 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
             if (!currentAttempt() || !isTaskActive(task.id)) return undefined;
             if (!checkpoint!.assetId) {
               failureStage.value = 'asset-persistence';
-              if (task.agentTurn) options.runtime.appendAgentEvent(task.id, { kind: 'persistence' });
               const image = await options.loadCheckpoint!(checkpoint!.id) as GeneratedImage;
               const ids = options.persistGeneratedImages ? await options.persistGeneratedImages({ projectId: task.source!.id, images: [image] }, controller.signal) : [];
               if (!ids[0]) throw new Error('IMAGE_ASSET_PERSIST_FAILED');
@@ -1273,9 +1092,9 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
               failureStage.value = 'design-persistence';
               await options.persistProjectDesigns({ projectId: task.source!.id, designs: [{
                 id: checkpoint!.designId, projectId: task.source!.id, assetId: checkpoint!.assetId!, sourceTaskId: task.id,
-                ...(task.agentTurn ? { sourceConversationTaskId: task.id } : task.parentConversationTaskId ? { sourceConversationTaskId: task.parentConversationTaskId } : {}),
+                ...(task.parentConversationTaskId ? { sourceConversationTaskId: task.parentConversationTaskId } : {}),
                 width: prepared.context.canvas.width, height: prepared.context.canvas.height,
-                title: task.agentTurn ? `图片 ${(task.generationSlots?.findIndex((entry) => entry.id === slotId) ?? 0) + 1}` : `Design ${new Date().toLocaleString()}`,
+                title: `Design ${new Date().toLocaleString()}`,
                 createdAt: task.createdAt ?? new Date().toISOString(),
               }] }, controller.signal);
             }
@@ -1287,7 +1106,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
             baseRevisionId: task.baseRevisionId ?? null,
             assetIds: [assetId],
             sceneAssetId: assetId,
-            ...(task.agentTurn ? { parentConversationTaskId: task.id } : task.parentConversationTaskId ? { parentConversationTaskId: task.parentConversationTaskId } : {}),
+            ...(task.parentConversationTaskId ? { parentConversationTaskId: task.parentConversationTaskId } : {}),
             ...(task.analysisThreadId ? { analysisThreadId: task.analysisThreadId } : {}),
             ...(task.designerVersionId ? { designerVersionId: task.designerVersionId } : {}),
             createdAt: new Date().toISOString(),
@@ -1297,7 +1116,6 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
             assetId,
             candidateId: candidate.id,
             cost,
-            ...(review ? { review } : {}),
             ...(remoteRequestId ? { remoteRequestId } : {}),
           }, candidate);
         } catch (error) {
@@ -1324,39 +1142,9 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
       await Promise.allSettled(requests);
       if (!currentAttempt() || !isTaskActive(task.id)) return;
       await options.runtime.settleGenerationBatch(task.id);
-      if (task.agentTurn) {
-        const settled = options.runtime.get(task.id);
-        options.runtime.appendAgentEvent(task.id, { kind: settled?.state === 'completed' ? 'completed' : settled?.state === 'cancelled' ? 'cancelled' : 'failed' });
-        await options.runtime.flush();
-      }
     })().finally(async () => { if (currentAttempt()) await finishCancellation(task.id); if (generationControllers.get(task.id) === controllersForTask) generationControllers.delete(task.id); if (controllers.get(task.id) === planningController) controllers.delete(task.id); });
     pending.add(execution);
     void execution.then(() => pending.delete(execution), () => pending.delete(execution));
-  };
-  const preparingProjects = new Set<string>();
-  const submitDrawingTurn = async (input: DrawingTurnInput, retryOf?: TaskRecord): Promise<TaskRecord> => {
-    accepting();
-    if (preparingProjects.has(input.projectId)) throw new Error('CONVERSATION_THREAD_BUSY');
-    preparingProjects.add(input.projectId);
-    const id = `agent-${crypto.randomUUID()}`;
-    const controller = new AbortController();
-    controllers.set(id, controller);
-    const preparation = (async () => {
-      try {
-        const task = await prepareDrawingTurn(options, input, { id, signal: controller.signal, ...(retryOf ? { replay: true, parentTaskId: retryOf.conversationParentTaskId } : {}) });
-        controller.signal.throwIfAborted();
-        await options.runtime.flush();
-        await executeDesignGeneration(task);
-        return task;
-      } catch (error) {
-        if (controller.signal.aborted) { await finishCancellation(id); return options.runtime.get(id)!; }
-        if (options.runtime.get(id)) await failTask(options.runtime, id, error);
-        throw error;
-      } finally { preparingProjects.delete(input.projectId); }
-    })();
-    pending.add(preparation);
-    try { return await preparation; }
-    finally { pending.delete(preparation); if (!options.runtime.get(id) || !['queued', 'running'].includes(options.runtime.get(id)!.state)) { if (controllers.get(id) === controller) controllers.delete(id); } }
   };
   const submitDesignGeneration = async (input: DesignGenerationInput): Promise<TaskRecord> => {
     accepting();
@@ -1474,6 +1262,7 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
     accepting();
     const task = options.runtime.get(input.taskId);
     if (!task || task.capability !== 'design-generation' || !task.generationSlots || task.source?.kind !== 'project') throw new Error('DESIGN_GENERATION_TASK_REQUIRED');
+    if (task.agentTurn || task.preparation?.kind === 'drawing') throw new Error('LEGACY_DRAWING_RETIRED');
     if (task.designContext?.libraryId !== input.libraryId) throw new Error('WORKSPACE_CONTEXT_MISMATCH');
     const slot = task.generationSlots.find((candidate) => candidate.id === input.slotId);
     if (!slot) throw new Error('GENERATION_SLOT_NOT_FOUND');
@@ -1483,10 +1272,9 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
       currentAssetIds: task.contextAssetIds ?? [],
       canvasAssetIds: task.designContext?.canvas.currentImageAssetIds ?? [],
     });
-    if (retryPlan.clarificationRequired && !task.agentTurn) throw new Error('VISUAL_CONTEXT_CLARIFICATION_REQUIRED');
+    if (retryPlan.clarificationRequired) throw new Error('VISUAL_CONTEXT_CLARIFICATION_REQUIRED');
     const retried = options.runtime.retryGenerationSlot(task.id, input.slotId);
     if (!retried) throw new Error('GENERATION_SLOT_NOT_FOUND');
-    if (task.agentTurn) options.runtime.appendAgentEvent(task.id, { kind: 'retry' });
     await executeDesignGeneration(retried, [input.slotId]);
     return retried;
   };
@@ -1596,10 +1384,10 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
     accepting();
     const previous = options.runtime.get(taskId);
     if (!previous?.requestText || !previous.source?.id) return undefined;
+    if (previous.agentTurn || previous.preparation?.kind === 'drawing') throw new Error('LEGACY_DRAWING_RETIRED');
     if (!['failed', 'cancelled', 'unknown'].includes(previous.state)) throw new Error('TASK_NOT_RETRYABLE');
     if (previous.preparation && !previous.preparation.completed) {
       const input = await options.loadCheckpoint!(previous.preparation.inputId);
-      if (previous.preparation.kind === 'drawing') return submitDrawingTurn(input as DrawingTurnInput, previous);
       if (previous.preparation.kind === 'conversation') return submitConversation(input as ConversationInput);
       return submitDesignGeneration(input as DesignGenerationInput);
     }
@@ -1666,15 +1454,6 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
       await executeImageTask(running, input, 'generate');
       return running;
     }
-    if (previous.agentTurn && previous.capability === 'design-generation' && !previous.generationSlots?.length) {
-      const retried = await recovery.retryExplicitly(taskId);
-      if (!retried) return undefined;
-      const running = options.runtime.run(retried.id);
-      if (!running) return undefined;
-      options.runtime.appendAgentEvent(running.id, { kind: 'retry' });
-      await executeDesignGeneration(running);
-      return running;
-    }
     if (previous.capability === 'design-generation') {
       if (!previous.parentConversationTaskId || previous.source.kind !== 'project') return undefined;
       if (previous.generationSlots?.length) return undefined;
@@ -1734,5 +1513,5 @@ export const createAgentTaskService = (options: AgentTaskServiceOptions): AgentT
     };
   };
   const shutdown = async (): Promise<void> => { closing = true; for (const task of options.runtime.list()) cancel(task.id); await flush(); };
-  return { shutdown, hasActiveWork: () => pending.size > 0, getTask, listTasks, repairTasks, submitDrawingTurn, submitConversation, submitDesignGeneration, retryDesignGenerationSlot, submitPortfolioAnalysis, submitImageGeneration, submitDesignerArtworkGeneration, submitImageEdit, detectWatermarks, testConversation, testImageGeneration, retry, cancel, flush };
+  return { shutdown, hasActiveWork: () => pending.size > 0, getTask, listTasks, repairTasks, submitConversation, submitDesignGeneration, retryDesignGenerationSlot, submitPortfolioAnalysis, submitImageGeneration, submitDesignerArtworkGeneration, submitImageEdit, detectWatermarks, testConversation, testImageGeneration, retry, cancel, flush };
 };

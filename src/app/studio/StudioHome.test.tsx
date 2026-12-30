@@ -17,7 +17,7 @@ it('adds the selected designer to the next home conversation only', async () => 
   );
   fireEvent.click(screen.getByRole('combobox', { name: '设计师' }));
   fireEvent.click(screen.getByRole('option', { name: /纸感排版/ }));
-  expect(screen.getByRole('form', { name: 'AI 操作坞' })).toHaveTextContent('纸感排版');
+  expect(screen.getByRole('combobox', { name: '设计师' })).toHaveValue('paper-type');
   expect(screen.queryByLabelText('提示词建议')).toBeNull();
   fireEvent.change(screen.getByRole('textbox', { name: '设计需求' }), { target: { value: '设计海报' } });
   fireEvent.click(screen.getByRole('button', { name: '发送并创建项目' }));

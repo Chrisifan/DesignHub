@@ -6,6 +6,7 @@ export type CreateProjectContainerInput = {
   libraryId: string;
   operationId: string;
   name: string;
+  automaticNamePending?: true;
   generationRatio?: ProjectGenerationRatio;
   brief?: string;
   activeDesignerVersionId?: string;

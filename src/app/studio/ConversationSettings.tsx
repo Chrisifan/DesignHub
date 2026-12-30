@@ -8,6 +8,7 @@ import { getDesktopApi } from '../../platform/runtime';
 import type { Locale } from '../i18n';
 import { Button, Field, Select, t } from './ui';
 import { SettingsHeading } from './SettingsHeading';
+import { LoadingIndicator } from './overlay';
 import './settings-rows.css';
 
 type Props = { locale: Locale; libraryId?: string; readOnly?: boolean; embedded?: boolean };
@@ -184,7 +185,9 @@ export const ConversationSettings = ({ locale, libraryId, readOnly = false, embe
       <div className="provider-profile-actions-row">
         <Button type="submit" variant="primary" icon="save" disabled={disabled}>{t(locale, '保存设置', 'Save settings')}</Button>
         {status === 'load-error' && <Button type="button" onClick={() => setRetry((value) => value + 1)}>{t(locale, '重试', 'Retry')}</Button>}
-        <span role="status">{status === 'loading' ? t(locale, '正在读取设置…', 'Loading settings…') : status === 'saving' ? t(locale, '正在保存…', 'Saving…') : status === 'saved' ? t(locale, '已保存', 'Saved') : ''}</span>
+        {status === 'loading' || status === 'saving' ? <LoadingIndicator>
+          {status === 'loading' ? t(locale, '正在读取设置…', 'Loading settings…') : t(locale, '正在保存…', 'Saving…')}
+        </LoadingIndicator> : <span role="status">{status === 'saved' ? t(locale, '已保存', 'Saved') : ''}</span>}
       </div>
     </form>
   </section>;

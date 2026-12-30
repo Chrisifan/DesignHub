@@ -18,10 +18,51 @@ it.each(['搜索第13号机的图片参考', '查找资料，不要生成三张�
   expect(resolveAgentDelivery(run(text, 3))).toBeUndefined();
 });
 
+it('does not treat a prohibited cutout as a batch edit', () => {
+  const current = run('不要单独抠出这几张图里的猫咪头部。');
+  current.messages![0]!.assetIds = ['logo-a', 'logo-b'];
+  expect(resolveAgentDelivery(current, 'edit-image')).toBeUndefined();
+});
+
 it('does not treat a source or rejected size as the requested output', () => {
   const delivery = resolveAgentDelivery(run('原图尺寸是1280×2005，调整光影，不要用1024×1536'), 'edit-image');
   expect(delivery?.expectedImageCount).toBe(1);
   expect(delivery?.slots[0]?.size).toBeUndefined();
+});
+
+it('maps a separate edit of these photos to the attached photos in order', () => {
+  const current = run('将这几张图的猫咪头部单独抠出来，作为透明底的图片备用。');
+  const attachments = ['logo-a', 'logo-b', 'logo-c', 'logo-d'];
+  current.messages![0]!.assetIds = attachments;
+
+  const delivery = resolveAgentDelivery(current);
+  expect(delivery).toMatchObject({ mode: 'edit', expectedImageCount: 4 });
+  expect(delivery?.slots.map(slot => slot.sourceAssetId)).toEqual(attachments);
+  expect(resolvePlannedAgentDelivery(current, delivery)).toEqual(delivery);
+});
+
+it('keeps only grounded optional visual checks in a usable delivery proposal', () => {
+  const current = run('生成一张海报，使用红色背景。');
+  const delivery = resolvePlannedAgentDelivery(current, { expectedImageCount: 1, slots: [
+    { id: 'image-1', brief: 'Poster', visualChecks: ['使用红色背景', 'The background is red'] },
+  ] });
+  expect(delivery.slots[0]?.visualChecks).toEqual(['使用红色背景']);
+});
+
+it('binds ordered text and dimensions to individual files and includes shared copy', () => {
+  const delivery = resolveAgentDelivery(run('做两张海报，每张都写落款「工作室」，第二张标题「秋日新品」且比例 9:16，第一张标题「春日限定」且比例 16:9'));
+  expect(delivery?.slots).toMatchObject([
+    { ratio: '16:9', requiredText: ['工作室', '春日限定'], scoped: true },
+    { ratio: '9:16', requiredText: ['工作室', '秋日新品'], scoped: true },
+  ]);
+  expect(delivery?.slots[0]?.brief).not.toContain('秋日新品');
+  expect(delivery?.slots[1]?.brief).not.toContain('春日限定');
+  expect(resolveAgentDelivery(run('做两张海报，标题分别写「春日限定」和「秋日新品」'))?.slots.map(slot => slot.requiredText)).toEqual([['春日限定'], ['秋日新品']]);
+  expect(resolveAgentDelivery(run('做三张海报，标题分别写「春日限定」和「秋日新品」'))?.textMappingUnclear).toBe(true);
+  expect(resolveAgentDelivery(run('做两张海报，每张标题都写「春日限定」'))?.slots.map(slot => slot.requiredText)).toEqual([['春日限定'], ['春日限定']]);
+  expect(resolveAgentDelivery(run('Make two posters. First poster title "Spring", second poster title "Autumn"'))?.slots.map(slot => slot.requiredText)).toEqual([['Spring'], ['Autumn']]);
+  expect(resolveAgentDelivery(run('做两张活动海报。第一张用红色背景，标题用《春日，限定》。第二张用蓝色背景，标题用《秋日新品》。'))?.slots.map(slot => slot.requiredText)).toEqual([['春日，限定'], ['秋日新品']]);
+  expect(resolveAgentDelivery(run('做一张四宫格海报'))?.slots).toMatchObject([{ visualChecks: ['做一张四宫格海报'] }]);
 });
 
 it('rejects planner-added variants while respecting selected count and separate edit targets', () => {
@@ -33,6 +74,22 @@ it('rejects planner-added variants while respecting selected count and separate 
   expect(() => resolvePlannedAgentDelivery(run('把图二的颜色用在图一上'), proposed)).toThrow('AGENT_DELIVERY_INVALID');
   expect(resolvePlannedAgentDelivery(run('设计极简海报', 2), proposed).expectedImageCount).toBe(2);
   expect(resolvePlannedAgentDelivery(run('分别调整每张图片的亮度'), proposed).expectedImageCount).toBe(2);
+});
+
+it('requires a distinct conversation attachment for each inferred variation of the same base', () => {
+  const current = run('剩下的也搭配一下。');
+  const [message] = current.messages!;
+  current.messages!.unshift({ ...message!, id: 'prior', text: '这些是参考图', assetIds: ['cat-a', 'cat-b'] });
+  const slots = [
+    { id: 'a', brief: 'First mascot', sourceAssetId: 'logo', referenceAssetIds: ['cat-a'] },
+    { id: 'b', brief: 'Second mascot', sourceAssetId: 'logo', referenceAssetIds: ['cat-b'] },
+  ];
+  expect(resolvePlannedAgentDelivery(current, { expectedImageCount: 2, slots }).slots).toEqual(slots);
+  for (const reference of ['cat-a', 'foreign-cat']) {
+    expect(() => resolvePlannedAgentDelivery(current, { expectedImageCount: 2,
+      slots: [slots[0], { ...slots[1], referenceAssetIds: [reference] }],
+    })).toThrow('AGENT_DELIVERY_INVALID');
+  }
 });
 
 it('replaces an output in its own slot and excludes inspections and reused aliases from the file count', () => {
@@ -54,4 +111,14 @@ it('rejects cross-slot source changes and malformed persisted recovery reference
   expect(() => bindAgentDeliverySlot(current, wrong)).toThrow('AGENT_DELIVERY_SLOT_INVALID');
   current.steps.push({ ...wrong, deliverySlotId: 'image-2', recoveryOf: 'nonexistent' });
   expect(isAgentRun(current)).toBe(false);
+});
+
+it('binds planned operations to the saved source and references', () => {
+  const current = run('Edit the attached design using the color reference');
+  current.delivery = { planned: true, mode: 'edit', messageId: 'message', expectedImageCount: 1,
+    slots: [{ id: 'design', brief: 'Recolor this design', sourceAssetId: 'base', referenceAssetIds: ['color'] }] };
+  const step = { id: 'edit', tool: 'edit-image', deliverySlotId: 'design', dependsOn: [], state: 'pending' as const, attempt: 0 };
+  expect(() => bindAgentDeliverySlot(current, { ...step, params: { sourceAssetId: 'base', referenceAssetIds: ['different-color'] } })).toThrow('AGENT_DELIVERY_SLOT_INVALID');
+  expect(() => bindAgentDeliverySlot(current, { ...step, tool: 'generate-image', params: { prompt: 'Draw a new design' } })).toThrow('AGENT_DELIVERY_SLOT_INVALID');
+  expect(() => bindAgentDeliverySlot(current, { ...step, params: { sourceAssetId: 'base' } })).not.toThrow();
 });

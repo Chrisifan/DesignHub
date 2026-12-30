@@ -28,7 +28,8 @@ export const buildPlan = (run: AgentRun): AgentPlan | undefined => {
       && run.steps.indexOf(s) > outputIndex
       && (outputIndex < 0 || typeof s.params.sourceStepId !== 'string' || s.params.sourceStepId === output?.sourceStepId)
       && run.artifacts.some(a=>a.sourceStepId===s.id && a.assetId === asset && a.acceptance));
-    const accepted = review && run.artifacts.find(a=>a.sourceStepId === review.id && a.assetId===asset)?.acceptance?.status === 'passed';
+    const reviewStatus = review && run.artifacts.find(a=>a.sourceStepId === review.id && a.assetId===asset)?.acceptance?.status;
+    const reviewComplete = reviewStatus === 'passed' || reviewStatus === 'unverified' && !slot.formats;
     const expected = slot.formats ? slot.formats.length ? slot.formats : ['*'] : [];
     const exportIds = expected.flatMap(format=>{
       const saved = exports.find(s=>!used.has(s.id) && asset && agentImageInput(run,s) === asset
@@ -39,14 +40,19 @@ export const buildPlan = (run: AgentRun): AgentPlan | undefined => {
       used.add(saved.id);
       return [run.artifacts.find(a=>a.sourceStepId===saved.id && a.kind==='export')!.exportId!];
     });
-    const needsReview = !slot.retainedArtifactId && (slot.visual || slot.requiredText?.length || output?.acceptance?.status === 'failed') && !accepted;
+    const needsReview = !slot.retainedArtifactId && (slot.visual || slot.transparency !== undefined || slot.visualChecks?.length || slot.requiredText?.length || output?.acceptance?.status === 'failed') && !reviewComplete;
     const state = last?.state === 'running' ? 'running'
       : !asset && delivery.mode !== 'export' ? last?.state === 'failed' || last?.state === 'unknown' || last?.state === 'blocked' ? 'blocked' : 'pending'
       : needsReview && !exportIds.length ? 'review'
       : exportIds.length !== expected.length ? 'export' : 'completed';
     return { id:slot.id, dependsOn, state, artifactId:output?.id, exportIds, errorCode:last?.errorCode };
   });
-  return { version:1, messageId:delivery.messageId, spec:parseRequest(run), items, completed:items.filter(i=>i.state==='completed').length };
+  const spec = parseRequest(run);
+  if (delivery.planned && delivery.mode) {
+    spec.intent = delivery.mode;
+    spec.count = delivery.expectedImageCount;
+  }
+  return { version:1, messageId:delivery.messageId, spec, items, completed:items.filter(i=>i.state==='completed').length };
 };
 
 export const evaluateDelivery = (run: AgentRun): AgentDeliveryReport => {

@@ -59,7 +59,6 @@ export type PortfolioSelectionInput = {
 };
 
 export type ConversationTaskInput = {
-  execution?: 'drawing-agent';
   defaultImageCount?: import('../features/agent/drawing-count').DrawingImageCount;
   generationRatio?: import('../features/projects/size').ProjectGenerationRatio;
   libraryId: string;

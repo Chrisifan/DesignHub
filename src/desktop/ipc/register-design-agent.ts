@@ -1,8 +1,9 @@
 import { diagnosticError, type AgentDiagnostic, type TraceContext } from '../../features/agent/diagnostics';
 import type { BrowserWindow } from 'electron';
 import type { ProjectLibraryHandle } from '../../features/project-library/open-project-library';
+import type { ProjectMetadata } from '../../features/projects/metadata';
 import type { AgentRunRuntime } from '../../features/agent/run-runtime';
-import { isAgentIdentifier, isAgentParams, isAgentCanvasContext, type AgentCanvasContext } from '../../features/agent/run-model';
+import { isAgentIdentifier, isAgentParams, isAgentCanvasContext, isAgentRunPreferences, type AgentCanvasContext } from '../../features/agent/run-model';
 import { isDrawingImageCount } from '../../features/agent/drawing-count';
 import { isProjectGenerationRatio } from '../../features/projects/size';
 import type { AgentExportDirectory, AgentMemoryControl, AgentMessageInput, AgentRunControl, AgentSettings } from '../../platform/agent-contracts';
@@ -18,7 +19,7 @@ export const registerDesignAgentHandlers = (options: {
   getWindow: () => BrowserWindow | null;
   getTrustedUrl: () => string | null;
   getLibrary: () => ProjectLibraryHandle | null;
-  projectExists: (library: ProjectLibraryHandle, id: string) => Promise<boolean>;
+  getProjectMetadata: (library: ProjectLibraryHandle, id: string) => Promise<Pick<ProjectMetadata, 'name' | 'automaticNamePending'> | null>;
   resolveService: (library: ProjectLibraryHandle) => Promise<Service>;
   validateAssets?: (library: ProjectLibraryHandle, scope: ProjectMemoryScope, assetIds: string[]) => Promise<boolean>;
   validateCanvas?: (library: ProjectLibraryHandle, scope: ProjectMemoryScope, canvas: AgentCanvasContext) => Promise<boolean>;
@@ -39,8 +40,9 @@ export const registerDesignAgentHandlers = (options: {
     const value = input as Record<string, unknown>;
     const library = options.getLibrary();
     if (!library || value.libraryId !== library.library.libraryId || !isAgentIdentifier(value.projectId) || write && library.library.openMode !== 'writable') return null;
-    if (!await options.projectExists(library, value.projectId) || options.getLibrary() !== library) return null;
-    return { library, value, scope: { libraryId: library.library.libraryId, projectId: value.projectId } };
+    const project = await options.getProjectMetadata(library, value.projectId);
+    if (!project || options.getLibrary() !== library) return null;
+    return { library, value, project, scope: { libraryId: library.library.libraryId, projectId: value.projectId } };
   };
   options.ipc.handle(channels.settingsLoad, (event) => trusted(event) ? options.loadSettings() : null);
   options.ipc.handle(channels.settingsSave, (event, input) => trusted(event) && isAgentSettings(input) ? options.saveSettings(input) : false);
@@ -107,7 +109,11 @@ export const registerDesignAgentHandlers = (options: {
           if (run && value.canvas) return service.runtime.sendMessage(run.id, value.message, value.assetIds, value.preferences, value.traceId, value.canvas);
           if (run && value.traceId) return service.runtime.sendMessage(run.id, value.message, value.assetIds, value.preferences, value.traceId);
           if (run) return value.preferences ? service.runtime.sendMessage(run.id, value.message, value.assetIds, value.preferences) : service.runtime.sendMessage(run.id, value.message, value.assetIds);
-          return service.runtime.submit({ ...ctx.scope, goal: value.message, ...(value.canvas ? { canvas: value.canvas } : {}), ...(value.traceId ? { messageId: value.traceId } : {}), ...(value.assetIds ? { contextAssetIds: value.assetIds } : {}), ...(value.preferences ? { preferences: value.preferences } : {}) });
+          const namingPreference = { automaticProjectName: verified.project.name };
+          const preferences = verified.project.automaticNamePending && isAgentRunPreferences(namingPreference)
+            ? { ...value.preferences, ...namingPreference }
+            : value.preferences;
+          return service.runtime.submit({ ...ctx.scope, goal: value.message, ...(value.canvas ? { canvas: value.canvas } : {}), ...(value.traceId ? { messageId: value.traceId } : {}), ...(value.assetIds ? { contextAssetIds: value.assetIds } : {}), ...(preferences ? { preferences } : {}) });
         };
         const result = options.withDiagnosticContext ? await options.withDiagnosticContext(trace, dispatch) : await dispatch();
         await emit('ipc.message.accepted', { runId: result.id, messageId: result.messages?.at(-1)?.id });

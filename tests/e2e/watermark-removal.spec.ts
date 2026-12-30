@@ -42,9 +42,9 @@ for (const outcome of ['success', 'detection-failure', 'task-failure'] as const)
         return task;
       };
     }, { result: outcome, sourceBytes });
-    await page.getByRole('button', { name: '春间市集', exact: true }).click();
-    await page.locator('.project-canvas-stage canvas').click({ position: { x: 300, y: 200 } });
-    await page.getByRole('button', { name: '移除水印', exact: true }).click();
+    await page.getByRole('button', { name: '打开项目 春间市集', exact: true }).click();
+    await page.getByTestId('project-canvas-stage').locator('canvas').first().click({ button: 'right', position: { x: 300, y: 200 } });
+    await page.getByRole('menuitem', { name: '移除水印', exact: true }).click();
     await expect(page.getByLabel('正在识别水印')).toBeAttached();
     await expect(page.getByRole('dialog', { name: '移除水印' })).toHaveCount(0);
     if (outcome === 'success') {
@@ -85,11 +85,11 @@ for (const outcome of ['success', 'detection-failure', 'task-failure'] as const)
   });
 }
 
-test('watermark detection hands off one placeholder without shifting siblings twice', async ({ page }, testInfo) => {
+test('watermark detection hands off one placeholder without shifting its sibling', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await gotoTestWorkspace(page, null, { imageConnected: true, conversationConnected: true });
   const bytes = Array.from(await sharp({ create: { width: 800, height: 600, channels: 4, background: '#d8e2dc' } }).png().toBuffer());
-  await page.evaluate(async (sourceBytes) => {
+  await page.addInitScript(async (sourceBytes) => {
     const api = window.designhub;
     const designs = await api.listProjectDesigns!({ libraryId: 'library-e2e', projectId: 'project-e2e' }) ?? [];
     const source = designs[0]!;
@@ -107,6 +107,8 @@ test('watermark detection hands off one placeholder without shifting siblings tw
       },
     };
     Object.assign(window, { __watermarkLifecycle: state });
+    const listProjects = api.listActiveProjects!.bind(api);
+    api.listActiveProjects = async (input) => (await listProjects(input))?.map((project) => ({ ...project, designs, canvasLayout: state.layout })) ?? null;
     api.listProjectDesigns = async () => structuredClone(designs);
     api.readAsset = async () => new Uint8Array(sourceBytes);
     api.loadProjectCanvasLayout = async () => structuredClone(state.layout);
@@ -118,20 +120,26 @@ test('watermark detection hands off one placeholder without shifting siblings tw
       return structuredClone(task);
     };
   }, bytes);
-  await page.getByRole('button', { name: '春间市集', exact: true }).click();
-  await page.getByRole('button', { name: '移除水印', exact: true }).click();
-  const presence = page.getByTestId('project-canvas-analysis-presence');
-  await expect(presence).toHaveAttribute('data-mode', 'working');
-  await expect.poll(() => page.evaluate(() => Reflect.get(window, '__watermarkLifecycle').layout.nodes.sibling.x - Reflect.get(window, '__watermarkLifecycle').layout.nodes['design-e2e-source'].x)).toBe(1648);
+  await page.reload();
+  await page.getByRole('button', { name: '打开项目 春间市集', exact: true }).click();
+  const watermarkAction = page.getByRole('menuitem', { name: '移除水印', exact: true });
+  await expect(async () => {
+    await page.getByTestId('project-canvas-stage').press('Shift+F10');
+    await expect(watermarkAction).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 5000 });
+  await watermarkAction.click();
+  await expect(page.getByRole('status', { name: '正在识别水印' })).toBeVisible();
+  const canvasPositions = () => page.evaluate(() => Reflect.get(window, '__watermarkLifecycle').layout.nodes);
+  const savedPositions = { 'design-e2e-source': { x: 0, y: 0 }, sibling: { x: 824, y: 0 } };
+  expect(await canvasPositions()).toEqual(savedPositions);
   await page.screenshot({ path: testInfo.outputPath('detecting.png') });
   await page.evaluate(() => Reflect.get(window, '__watermarkLifecycle').resolveDetection());
   await expect(page.getByLabel('正在识别水印')).toHaveCount(0);
-  await expect(presence).toHaveAttribute('data-mode', 'working');
-  await expect.poll(() => page.evaluate(() => Reflect.get(window, '__watermarkLifecycle').layout.nodes.sibling.x - Reflect.get(window, '__watermarkLifecycle').layout.nodes['design-e2e-source'].x)).toBe(1648);
+  await expect(page.getByRole('log', { name: '对话记录' }).getByRole('status')).toHaveText(/处理中/);
+  expect(await canvasPositions()).toEqual(savedPositions);
   await page.screenshot({ path: testInfo.outputPath('running.png') });
   await page.evaluate(() => Reflect.get(window, '__watermarkLifecycle').finish());
-  await expect.poll(() => page.evaluate(() => Reflect.get(window, '__watermarkLifecycle').layout.nodes['watermark-result']?.x - Reflect.get(window, '__watermarkLifecycle').layout.nodes['design-e2e-source'].x)).toBe(824);
-  expect(await page.evaluate(() => Reflect.get(window, '__watermarkLifecycle').layout.nodes.sibling.x - Reflect.get(window, '__watermarkLifecycle').layout.nodes['design-e2e-source'].x)).toBe(1648);
+  await expect.poll(canvasPositions).toEqual({ ...savedPositions, 'watermark-result': { x: 0, y: 648 } });
   await expect(page.getByRole('dialog', { name: '移除水印' })).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath('completed.png') });
 });

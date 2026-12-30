@@ -66,6 +66,7 @@ export const expectedImageResultSize = (
   if (!input.tool && input.providerCanvas) return input.projectDesign ?? input.targetSize ?? (
     sourceMetadata?.width && sourceMetadata.height ? { width: sourceMetadata.width, height: sourceMetadata.height } : undefined
   );
+  if (!input.tool && input.projectDesign) return input.projectDesign;
   if (['remove-background', 'replace-background', 'inpaint', 'remove-watermark'].includes(input.tool ?? '')) {
     if (input.projectDesign) return { width: input.projectDesign.width, height: input.projectDesign.height };
     if (sourceMetadata?.width && sourceMetadata.height) return { width: sourceMetadata.width, height: sourceMetadata.height };
@@ -95,7 +96,7 @@ export const normalizeProviderImageResults = async (
   signal?: AbortSignal,
 ): Promise<GeneratedImage[]> => {
   signal?.throwIfAborted();
-  if ((!input.tool && !input.targetSize && !input.providerCanvas && !(input.originalMask ?? input.mask)) || input.tool === 'resize') return [...images];
+  if ((!input.tool && !input.targetSize && !input.projectDesign && !input.providerCanvas && !(input.originalMask ?? input.mask)) || input.tool === 'resize') return [...images];
   const source = input.originalImage ?? input.image;
   const sourceMetadata = source ? await sharp(Buffer.from(await source.arrayBuffer()), { animated: false }).metadata() : undefined;
   const target = expectedImageResultSize(input, sourceMetadata);
@@ -105,11 +106,21 @@ export const normalizeProviderImageResults = async (
     signal?.throwIfAborted();
     let generated = await abortable(signal, () => loadImage(image, signal));
     let metadata = await sharp(Buffer.from(generated.bytes), { animated: false }).metadata();
-    if (!input.tool && metadata.orientation && metadata.orientation !== 1) {
+    if ((!input.tool || input.tool === 'remove-background') && metadata.orientation && metadata.orientation !== 1) {
       generated = { bytes: await sharp(Buffer.from(generated.bytes), { animated: false }).autoOrient().png().toBuffer(), mimeType: 'image/png' };
       metadata = await sharp(Buffer.from(generated.bytes), { animated: false }).metadata();
     }
     if (!metadata.width || !metadata.height) throw new Error('INVALID_PROVIDER_IMAGE');
+    if (input.tool === 'remove-background') {
+      const cutout = sharp(Buffer.from(generated.bytes), { animated: false });
+      const alpha = metadata.hasAlpha ? (await cutout.stats()).channels.at(-1) : undefined;
+      // Verify the returned alpha before padding, which would make an opaque image appear transparent.
+      if (!alpha || alpha.min === 255 || alpha.max === 0) throw new Error('TRANSPARENCY_REQUIRED');
+      const bytes = await cutout.resize(target.width, target.height, {
+        fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 },
+      }).png().toBuffer();
+      return { base64: bytes.toString('base64'), mimeType: 'image/png' };
+    }
     if (input.tool === 'expand') {
       const bytes = await normalizeExpandedImageResult(generated.bytes, target.width, target.height);
       return { base64: Buffer.from(bytes).toString('base64'), mimeType: bytes === generated.bytes ? generated.mimeType : 'image/png' };
@@ -342,11 +353,6 @@ const createLibraryService = async ({
     runtime,
     saveCheckpoint: checkpoints.save,
     loadCheckpoint: checkpoints.load,
-    resolveDrawingReasoner: resolveAdapter,
-    generatedImageForReview: async (image, signal) => {
-      const normalized = await abortable(signal, async () => normalizeImage(await generatedImageBytes(image, signal)));
-      return { base64: Buffer.from(normalized.bytes).toString('base64'), mimeType: normalized.mimeType };
-    },
     loadImageDimensions,
     normalizeDesignGenerationResult: async (size, image, providerCanvas, signal) => {
       const normalized = await abortable(signal, () => normalizeProviderImageResults({ targetSize: size, providerCanvas }, [image], generatedImageBytes, signal));
@@ -466,10 +472,10 @@ const createLibraryService = async ({
       if (!metadata || metadata.workspaceId !== input.libraryId) throw new Error('PROJECT_NOT_FOUND');
       const currentImageAssetIds = (metadata.designs ?? []).map((design) => design.assetId);
       const firstDesign = metadata.designs?.[0];
-      const sourceId = input.execution === 'drawing-agent' ? undefined : attachmentAssetIds[0] ?? input.referencedAssetIds?.[0] ?? firstDesign?.assetId;
+      const sourceId = attachmentAssetIds[0] ?? input.referencedAssetIds?.[0] ?? firstDesign?.assetId;
       const originalSize = sourceId ? await loadImageDimensions({ projectId: input.projectId, assetId: sourceId }, signal) : null;
       const generationRatio = metadata.generationRatio ?? 'original';
-      const size = resolveGenerationRatioSize(generationRatio, originalSize ?? (input.execution === 'drawing-agent' ? { width: 1080, height: 1440 } : { width: firstDesign?.width ?? 1080, height: firstDesign?.height ?? 1440 }));
+      const size = resolveGenerationRatioSize(generationRatio, originalSize ?? { width: firstDesign?.width ?? 1080, height: firstDesign?.height ?? 1440 });
       return {
         version: 1 as const,
         libraryId: input.libraryId,

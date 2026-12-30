@@ -66,7 +66,7 @@ export const canRecoverRemoteImage = (task: TaskRecord): boolean => {
 export type DesignGenerationSlotState = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 export const isGeneratedImageDownloadError = (code?: string): boolean => code === 'GENERATED_IMAGE_DOWNLOAD_TIMEOUT'
   || /^GENERATED_IMAGE_URL_(?:FETCH_FAILED|HTTP_\d{3}|NOT_IMAGE|EMPTY)$/u.test(code ?? '');
-export const canResumeGeneratedOutput = (errorCode?: string): boolean => ![
+export const canResumeGeneratedOutput = (errorCode?: string, tool?: string): boolean => (tool === 'remove-background' && errorCode === 'RESULT_ASPECT_RATIO_INVALID') || ![
   'RESULT_ASPECT_RATIO_INVALID', 'RESULT_DIMENSIONS_INVALID', 'INVALID_PROVIDER_IMAGE',
   'WATERMARK_REMOVAL_INCOMPLETE', 'TRANSPARENCY_REQUIRED', 'IMAGE_RESULT_EMPTY',
 ].includes(errorCode ?? '');
@@ -127,7 +127,6 @@ export const createDesignGenerationSlots = (count: 1 | 3 = 3): DesignGenerationS
   attempt: 1,
 }));
 
-export const createDrawingGenerationSlots = (outputs: readonly { brief: string }[]): DesignGenerationSlot[] => outputs.map((output, index) => ({ id: drawingGenerationSlotIds[index]!, direction: output.brief, state: 'queued', attempt: 1 }));
 
 export const portfolioAnalysisDiagnostics = [
   'payload.invalid_json',
@@ -296,7 +295,7 @@ export const retryTask = (task: TaskRecord, id: string): TaskRecord => {
     errorCode: undefined,
     providerFailure: undefined,
     analysisDiagnostic: undefined,
-    ...(!canResumeGeneratedOutput(task.errorCode) ? {
+    ...(!canResumeGeneratedOutput(task.errorCode, task.tool) ? {
       imageCheckpoint: undefined, imageOperations: undefined, remoteRequestId: undefined,
       remoteSupportsCancellation: undefined, remoteSupportsStatusQuery: undefined,
     } : {}),

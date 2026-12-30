@@ -1,6 +1,7 @@
 // Settings layout and model setup adapted from OneLoop. See THIRD_PARTY_NOTICES.md.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Button, IconButton, Modal, Select, t } from '../../app/studio/ui';
+import { LoadingIndicator, OverlayPresence, PopoverPresence } from '../../app/studio/overlay';
 import { providerCredentialAccount, type ProviderConfig, type ProviderModelConfig, type ImageTransport, type ProviderProfile, type ProviderConnectionId } from './config';
 import type { ProviderSettingsProps } from './ProviderSettings';
 import './provider-model-manager.css';
@@ -54,7 +55,7 @@ export const ProviderModelManager = (props: ProviderSettingsProps) => {
   return <div className="model-settings-page">
     <div className="model-provider-list" aria-label={t(locale, '已配置的服务商', 'Configured providers')}>
       {failure && <p role="alert" className="model-test-error">{failure}</p>}
-      {loading && <p className="model-empty-state" role="status">{t(locale, '正在读取本机设置…', 'Reading local settings…')}</p>}
+      {loading && <LoadingIndicator>{t(locale, '正在读取本机设置…', 'Reading local settings…')}</LoadingIndicator>}
       {configured.map(({ connection, profile, purpose, config }) => {
         const assignments: ProviderModelConfig = config?.[profile].models ?? {};
         const assignedModels = [...new Set(profile === 'image' ? [assignments['image-generation'], assignments['image-editing']] : [assignments[purpose.id]])].filter((id): id is string => Boolean(id));
@@ -80,9 +81,9 @@ export const ProviderModelManager = (props: ProviderSettingsProps) => {
       <Button aria-label={t(locale, '添加模型配置', 'Add model configuration')} className="model-add-provider" disabled={loading || !!editor || busy} onClick={() => setEditor({ id: 'openai', existing: false, profile: 'conversation', purpose: 'conversation', mode: 'catalog' })}>＋ {t(locale, '添加模型配置', 'Add model configuration')}</Button>
     </div>
     {editor && !editor.existing && renderEditor()}
-    {deleteTarget && <Modal title={t(locale, '移除模型配置？', 'Remove model configuration?')} locale={locale} onClose={() => { if (!busy) setDeleteTarget(undefined); }} footer={<div className="dialog-actions"><Button variant="ghost" disabled={busy} onClick={() => setDeleteTarget(undefined)}>{t(locale, '取消', 'Cancel')}</Button><Button disabled={busy} onClick={() => void action(async () => { const removed = await onRemoveProvider?.(deleteTarget.id, deleteTarget.profile, deleteTarget.purpose); if (removed) setDeleteTarget(undefined); return removed ?? false; })}>{t(locale, '移除', 'Remove')}</Button></div>}>
+    <OverlayPresence>{deleteTarget && <Modal size="compact" title={t(locale, '移除模型配置？', 'Remove model configuration?')} locale={locale} onClose={() => { if (!busy) setDeleteTarget(undefined); }} footer={<div className="dialog-actions"><Button variant="ghost" disabled={busy} onClick={() => setDeleteTarget(undefined)}>{t(locale, '取消', 'Cancel')}</Button><Button busy={busy} disabled={busy} onClick={() => void action(async () => { const removed = await onRemoveProvider?.(deleteTarget.id, deleteTarget.profile, deleteTarget.purpose); if (removed) setDeleteTarget(undefined); return removed ?? false; })}>{t(locale, '移除', 'Remove')}</Button></div>}>
       <p>{t(locale, '移除此用途的模型配置和密钥，其他用途的配置会保留。', 'Remove this model profile and key. Other model profiles are kept.')}</p>
-    </Modal>}
+    </Modal>}</OverlayPresence>
   </div>;
 };
 
@@ -328,12 +329,12 @@ const ModelEditor = ({ selection, savedKeys, onClose, onSaved, ...props }: Edito
               }
               if (event.key === 'Enter') { event.preventDefault(); add(menuOpen ? (activeIndex >= 0 ? visible[activeIndex] : visible.find((id) => !models.includes(id))) ?? query : query); }
             }} /><IconButton name="chevron-down" label={t(locale, '显示可用模型', 'Show available models')} disabled={busy !== undefined} onMouseDown={(event) => event.preventDefault()} onClick={() => { setMenuOpen((current) => !current); inputRef.current?.focus(); }} /></div>
-            {menuOpen && <div ref={menu} className="model-combobox-content" style={{ maxHeight: menuPlacement.maxHeight, ...(menuPlacement.above ? { top: 'auto', bottom: 'calc(100% + 5px)' } : {}) }} id={`${formId}-models`} role="listbox" aria-label={t(locale, '可用模型', 'Available models')} onMouseDown={(event) => event.preventDefault()}>
+            <PopoverPresence>{menuOpen && <div ref={menu} className="model-combobox-content" style={{ maxHeight: menuPlacement.maxHeight, ...(menuPlacement.above ? { top: 'auto', bottom: 'calc(100% + 5px)' } : {}) }} id={`${formId}-models`} role="listbox" aria-label={t(locale, '可用模型', 'Available models')} onMouseDown={(event) => event.preventDefault()}>
               {visible.map((id, index) => <button type="button" role="option" id={`${formId}-option-${index}`} aria-label={id} aria-selected={activeIndex === index} disabled={models.includes(id)} key={id} onClick={() => add(id)}><span>{id}</span>{models.includes(id) && <small>{t(locale, '已添加', 'Added')}</small>}</button>)}
               {!visible.length && <p>{t(locale, discovered.length ? '没有匹配模型。' : '获取模型后可在此选择，或输入模型 ID 按 Enter 添加。', discovered.length ? 'No matching models.' : 'Fetch models to choose here, or type a model ID and press Enter.')}</p>}
-            </div>}
+            </div>}</PopoverPresence>
           </div>
-          <div className="model-combobox-actions"><Button variant="secondary" disabled={busy !== undefined || !baseUrl.trim() || !name.trim() || !hasKey && !apiKey.trim() || !onDiscoverModels} onClick={() => void fetchModels()}>{busy === 'fetch' ? t(locale, '正在获取…', 'Fetching…') : t(locale, '获取可用模型', 'Fetch available models')}</Button><IconButton name="plus" label={t(locale, '添加模型', 'Add model')} disabled={busy !== undefined || !query.trim() || models.includes(query.trim())} onClick={() => add(query)} /></div>
+          <div className="model-combobox-actions"><Button variant="secondary" busy={busy === "fetch"} disabled={busy !== undefined || !baseUrl.trim() || !name.trim() || !hasKey && !apiKey.trim() || !onDiscoverModels} onClick={() => void fetchModels()}>{busy === 'fetch' ? t(locale, '正在获取…', 'Fetching…') : t(locale, '获取可用模型', 'Fetch available models')}</Button><IconButton name="plus" label={t(locale, '添加模型', 'Add model')} disabled={busy !== undefined || !query.trim() || models.includes(query.trim())} onClick={() => add(query)} /></div>
         </div><fieldset className="configured-model-list" aria-label={t(locale, '已添加的模型', 'Added models')}>
           {models.map((id) => <div className="configured-model-row" key={id}><label><input type="radio" name={`${formId}-default`} checked={defaultModel === id} disabled={locked} onChange={() => setDefaultModel(id)} /><code>{id}</code>{profile === 'image' && <span>{t(locale, '生图', 'Generate')}</span>}</label>{profile === 'image' && <label className="model-purpose-choice"><input type="checkbox" aria-label={t(locale, `${id} 用于${'图片编辑'}`, `Use ${id} for ${'image editing'}`)} checked={visionModel === id} disabled={locked} onChange={event => setVisionModel(event.target.checked ? id : '')} /><span>{t(locale, profile === 'image' ? '编辑' : '视觉', profile === 'image' ? 'Edit' : 'Vision')}</span></label>}<IconButton name="trash-2" label={t(locale, `移除 ${id}`, `Remove ${id}`)} disabled={locked} onClick={() => { setModels((current) => current.filter((item) => item !== id)); if (defaultModel === id) setDefaultModel(''); if (visionModel === id) setVisionModel(''); }} /></div>)}
           {!models.length && <p className="model-empty-state">{t(locale, '还没有模型。可以手动添加，或从服务读取。', 'No models yet. Add one manually or fetch from the provider.')}</p>}
@@ -348,10 +349,10 @@ const ModelEditor = ({ selection, savedKeys, onClose, onSaved, ...props }: Edito
           {canTest && <Button variant="secondary" disabled={testDisabled} title={testDisabled && !busy ? t(locale, '保存修改后可测试', 'Save changes before testing') : undefined} onClick={() => void testConnection()}>{busy === 'test' ? t(locale, '正在测试…', 'Testing…') : t(locale, profile === 'image' ? '测试生成' : '测试连接', profile === 'image' ? 'Test generation' : 'Test connection')}</Button>}
           {canProbe && <Button variant="secondary" disabled={testDisabled} title={t(locale, '使用已保存的模型发送固定搜索查询', 'Send a fixed search query with the saved model')} onClick={() => void probeSearch()}>{busy === 'probe' ? t(locale, '正在测试…', 'Testing…') : t(locale, '测试联网搜索', 'Test web search')}</Button>}
           <Button variant="ghost" disabled={locked} onClick={onClose}>{t(locale, '取消', 'Cancel')}</Button>
-          <Button variant="primary" disabled={duplicate || busy !== undefined || !name.trim() || !baseUrl.trim() || (!models.includes(defaultModel) && !models.includes(visionModel)) || !hasKey && !apiKey.trim()} onClick={() => void save()}>{busy === 'save' ? t(locale, '正在保存…', 'Saving…') : t(locale, '保存', 'Save')}</Button>
+          <Button variant="primary" busy={busy === "save"} disabled={duplicate || busy !== undefined || !name.trim() || !baseUrl.trim() || (!models.includes(defaultModel) && !models.includes(visionModel)) || !hasKey && !apiKey.trim()} onClick={() => void save()}>{busy === 'save' ? t(locale, '正在保存…', 'Saving…') : t(locale, '保存', 'Save')}</Button>
         </div>
       </div>
-      {previewOpen && preview && <Modal title={t(locale, '测试生成结果', 'Image test result')} locale={locale} onClose={() => setPreviewOpen(false)}><img className="model-test-preview" src={preview} alt={t(locale, '连接测试结果', 'Connection test result')} /></Modal>}
+      <OverlayPresence>{previewOpen && preview ? <Modal size="large" title={t(locale, '测试生成结果', 'Image test result')} locale={locale} onClose={() => setPreviewOpen(false)}><img className="model-test-preview" src={preview} alt={t(locale, '连接测试结果', 'Connection test result')} /></Modal> : null}</OverlayPresence>
     </div>
   </section>;
 };

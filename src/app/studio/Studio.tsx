@@ -6,16 +6,18 @@ import { type Locale } from '../i18n';
 import { LibraryPages } from './LibraryPages';
 import { NewProjectForm } from './NewDesignPage';
 import { Drawer } from './Drawer';
+import { OverlayPresence } from './overlay';
 import { PageToolbarHost, PageToolbarProvider } from './PageToolbar';
 import { ProjectCanvas } from './ProjectCanvas';
 import { StudioHome } from './StudioHome';
-import { StudioSidebar } from './StudioSidebar';
+import { StudioFrame } from './StudioFrame';
 import { useProjectActivity } from './use-project-activity';
 import { ProjectDirectory } from './ProjectDirectory';
-import { readPaneWidth, savePaneWidth } from './use-pane-resize';
 import { StudioUserMenu } from './StudioUserMenu';
 import { EnvironmentRepairDialog } from './EnvironmentRepairDialog';
 import { buildAssetCanvasAction, type AssetCanvasActionMode } from './asset-canvas-action';
+import { importCanvasReferences } from './canvas-references';
+import { canvasMentionToken } from './canvas-mentions';
 import { createAutomaticProjectName } from './auto-project-name';
 import { localize, type PersonaProfile } from './personas';
 import { legacySeededDesignerIds } from '../../features/designers/persistence';
@@ -187,11 +189,6 @@ export const Studio = ({
     setView(target.view); setSurface(target.view); setSelected(project ?? null); setDirectoryOpen(target.directory);
     setLastProjectId(target.contextProjectId);
   };
-  const [homeSidebarCollapsed, setHomeSidebarCollapsed] = useState(() => { try { return localStorage.getItem('designhub.sidebar.collapsed') === 'true'; } catch { return false; } });
-  const [projectSidebarCollapsed, setProjectSidebarCollapsed] = useState(true);
-  const [sidebarWidth, setSidebarWidth] = useState(() => readPaneWidth('designhub.sidebar.width', 232, 200, 360));
-  useEffect(() => { setProjectSidebarCollapsed(true); }, [selected?.id]);
-  const sidebarCollapsed = selected ? projectSidebarCollapsed : homeSidebarCollapsed;
   const [connectionsDialogOpen, setConnectionsDialogOpen] = useState(false);
   const [settingsDialogOpen, setSettingsDialogOpen] = useState(false);
   const [taskRepairOpen, setTaskRepairOpen] = useState(false);
@@ -527,9 +524,6 @@ export const Studio = ({
     return () => window.clearTimeout(timeout);
   }, [notice]);
   const title = destinations.find((item) => item.view === view)!;
-  const nativeControlSide = navigator.userAgent.includes('Mac')
-    ? 'left'
-    : 'right';
   const openProject = (project: Project) => {
     setDirectoryOpen(false);
     setSelected(project);
@@ -539,8 +533,8 @@ export const Studio = ({
   };
   const createProjectFromHome = async (request: HomeConversationRequest, submitConversation = true): Promise<boolean> => {
     if (!workspace || workspace.openMode !== 'writable') return false;
-    if (submitConversation && !getDesktopApi().sendAgentMessage && !imageConnectionId) {
-      notify(t(locale, '请先配置生图模型连接。', 'Configure an image model connection first.'));
+    if (submitConversation && !getDesktopApi().sendAgentMessage) {
+      notify(t(locale, '项目对话暂不可用。', 'Project conversation is unavailable.'));
       return false;
     }
     setHomeCreationBusy(true);
@@ -554,6 +548,7 @@ export const Studio = ({
         libraryId: workspace.libraryId,
         operationId: crypto.randomUUID(),
         name,
+        automaticNamePending: true,
         generationRatio: request.generationRatio,
         ...(selectedDesigner ? {
           activeDesignerVersionId: selectedDesigner.id,
@@ -593,7 +588,7 @@ export const Studio = ({
       setTransitionDirection('forward');
       setView('projects');
       setSurface('projects');
-      if (submitConversation) void submitProjectConversation(project, request.message, request.attachments, { defaultImageCount: request.defaultImageCount ?? defaultImageCount, automaticProjectName: name });
+      if (submitConversation) void sendHomeProjectMessage(project, request, name);
       else setHomeCreationBusy(false);
       return true;
     } catch {
@@ -719,49 +714,30 @@ export const Studio = ({
       ),
     );
   };
-  const submitProjectConversation = async (project: Project, message: string, attachments: import('../../features/agent/task-service').ConversationImageAttachment[] = [], context: { analysisThreadId?: string; conversationParentTaskId?: string; referencedAssetIds?: string[]; defaultImageCount?: DrawingImageCount; automaticProjectName?: string } = {}): Promise<import('../../features/tasks/state').TaskRecord | null> => {
-    if (!workspace || workspace.openMode !== 'writable' || !project.libraryId) {
-      notify(t(locale, '请先打开可写工作区。', 'Open a writable workspace first.'));
-      return null;
-    }
-    const { automaticProjectName, ...conversationContext } = context;
-    if (getDesktopApi().sendAgentMessage) {
-      try {
-        const fresh = attachments.length ? await getDesktopApi().importAssets?.({ libraryId: workspace.libraryId, projectId: project.id, items: attachments.map(({ name, mimeType, bytes }) => ({ name, mimeType, data: bytes })) }) : [];
-        if (!fresh || fresh.length !== attachments.length || fresh.some((item) => item.status !== 'success')) throw new Error('CONVERSATION_ATTACHMENT_FAILED');
-        if (activeWorkspaceRef.current?.libraryId !== workspace.libraryId) return null;
-        const result = await getDesktopApi().sendAgentMessage!({ libraryId: workspace.libraryId, projectId: project.id, message, assetIds: [...new Set([...(conversationContext.referencedAssetIds ?? []), ...fresh.flatMap((item) => item.status === 'success' ? [item.asset.id] : [])])], preferences: { imageCount: conversationContext.defaultImageCount ?? defaultImageCount, generationRatio: project.generationRatio ?? 'original', ...(automaticProjectName ? { automaticProjectName } : {}) } });
-        if (!result) throw new Error('CONVERSATION_SEND_FAILED');
-      } catch (error) { notify(taskSubmissionErrorMessage(locale, error)); }
-      finally { setHomeCreationBusy(false); }
-      return null;
-    }
-    if (!imageConnectionId) {
-      notify(t(locale, '请先配置生图模型连接。', 'Configure an image model connection first.'));
-      return null;
+  const sendHomeProjectMessage = async (project: Project, request: HomeConversationRequest, automaticProjectName: string) => {
+    const api = getDesktopApi();
+    if (!workspace || workspace.openMode !== 'writable' || !project.libraryId || !api.sendAgentMessage) {
+      setHomeCreationBusy(false);
+      return;
     }
     try {
-      const task = await getDesktopApi().submitConversation?.({
+      const imported = request.attachments.length
+        ? await importCanvasReferences({ libraryId: workspace.libraryId, projectId: project.id }, request.attachments, () => project.designs ?? [])
+        : undefined;
+      if (imported?.failed) throw new Error('CONVERSATION_ATTACHMENT_FAILED');
+      if (activeWorkspaceRef.current?.libraryId !== workspace.libraryId) return;
+      const mentions = new Map<string, string>();
+      const references = imported?.references.map((design) => canvasMentionToken(design.title, design.assetId, mentions)) ?? [];
+      const result = await api.sendAgentMessage({
         libraryId: workspace.libraryId,
         projectId: project.id,
-        connectionId: imageConnectionId,
-        execution: 'drawing-agent',
-        defaultImageCount,
-        generationRatio: project.generationRatio ?? 'original',
-        message,
-        ...conversationContext,
-        ...(attachments.length ? { attachments } : {}),
+        message: [request.message, ...references].join(' '),
+        assetIds: [...mentions.values()],
+        preferences: { imageCount: request.defaultImageCount ?? defaultImageCount, generationRatio: project.generationRatio ?? 'original', automaticProjectName },
       });
-      if (!task) {
-        notify(t(locale, '模型连接不可用，任务未提交。', 'Model connection unavailable; task was not submitted.'));
-        return null;
-      }
-      notify(t(locale, '任务已排队。', 'Task queued.'));
-      return task;
-    } catch (error) {
-      notify(taskSubmissionErrorMessage(locale, error));
-      return null;
-    }
+      if (!result) throw new Error('CONVERSATION_SEND_FAILED');
+    } catch (error) { notify(taskSubmissionErrorMessage(locale, error)); }
+    finally { setHomeCreationBusy(false); }
   };
   const submitProjectImageTask = async (project: Project, input: { tool: ImageTool; prompt: string; params: ToolParams; baseRevisionId: string | null; targetLayerId?: string; region?: { x: number; y: number; width: number; height: number }; regions?: Array<{ x: number; y: number; width: number; height: number }>; commitToCanvas?: boolean; beforeScene?: import('../../features/canvas/scene').DesignScene }): Promise<import('../../features/tasks/state').TaskRecord | null> => {
     if (!workspace || workspace.openMode !== 'writable' || !project.libraryId) {
@@ -877,23 +853,13 @@ export const Studio = ({
     ) : null;
   return (
     <>
-      <div className={`studio studio-frame${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}${selected ? ' is-project-open' : ''}`} data-native-controls={nativeControlSide} style={{ '--sidebar-width': `${sidebarWidth}px` } as import('react').CSSProperties}>
-        <StudioSidebar
+      <StudioFrame
           activities={projectActivity.activities}
           locale={locale} projects={projects} selected={selected} view={view}
-          directoryOpen={directoryOpen} mac={nativeControlSide === 'left'}
+          directoryOpen={directoryOpen} mac={navigator.userAgent.includes('Mac')}
           canGoBack={navigationHistory.index > 0} canGoForward={navigationHistory.index < navigationHistory.entries.length - 1}
           onBack={() => moveNavigation(-1)} onForward={() => moveNavigation(1)}
           loadFailed={projectsLoadFailed} onRetry={() => setProjectsReloadKey((key) => key + 1)}
-          collapsed={sidebarCollapsed} width={sidebarWidth}
-          onWidthChange={(width) => { setSidebarWidth(width); savePaneWidth('designhub.sidebar.width', width); }}
-          onCollapsedChange={(next) => {
-            if (selected) setProjectSidebarCollapsed(next);
-            else {
-              setHomeSidebarCollapsed(next);
-              try { localStorage.setItem('designhub.sidebar.collapsed', String(next)); } catch { /* Keep the local preference. */ }
-            }
-          }}
           onHome={() => { setDirectoryOpen(false); setSelected(null); navigate('projects'); }}
           onProjects={() => { navigate('projects'); setDirectoryOpen(true); }}
           onNavigate={navigate} onOpenProject={openProject}
@@ -911,7 +877,7 @@ export const Studio = ({
             onOpenTaskRepair={() => setTaskRepairOpen(true)}
           />
           )}
-        />
+      >
         <div className="studio-main" data-drawer-host>
         <PageToolbarProvider>
         {!(surface === 'projects' && view === 'projects') ? <header
@@ -1007,7 +973,6 @@ export const Studio = ({
               categories={[...new Set(projects.flatMap((project) => project.category ? [project.category] : []))].sort((left, right) => left.localeCompare(right, locale))}
               onSetCategory={(category) => { void updateProject({ category }); }}
                 onConnections={() => navigate('connections')}
-                onSubmitConversation={(message, attachments, context) => submitProjectConversation(selected, message, attachments, context)}
               />
             </div>
           )}
@@ -1051,7 +1016,7 @@ export const Studio = ({
         </div>
         </PageToolbarProvider>
         </div>
-      </div>
+      </StudioFrame>
       {notice && (
         <div role="status" className="studio-toast">
           <Icon name="circle-help" size={18} />
@@ -1063,18 +1028,18 @@ export const Studio = ({
           />
         </div>
       )}
-      {taskRepairOpen && <EnvironmentRepairDialog
+      <OverlayPresence>{taskRepairOpen && <EnvironmentRepairDialog
         key={workspace?.libraryId ?? 'no-library'}
         locale={locale}
         libraryId={workspace?.libraryId}
+        projects={projects}
         readOnly={workspace?.openMode !== 'writable'}
         inspectEnvironment={getDesktopApi().inspectEnvironment}
         repairTasks={getDesktopApi().repairTasks}
         onRepaired={() => { setProjectsReloadKey((key) => key + 1); setProviderRefreshKey((key) => key + 1); }}
-        onOpenConnections={() => { setTaskRepairOpen(false); setSettingsDialogOpen(true); }}
         onClose={() => setTaskRepairOpen(false)}
         onViewTasks={() => { setTaskRepairOpen(false); navigate('tasks'); }}
-      />}
+      />}</OverlayPresence>
       <Drawer
         open={newProjectDrawerOpen}
         title={t(locale, '新建项目', 'New project')}
@@ -1106,8 +1071,8 @@ export const Studio = ({
           persisted={workspace?.openMode === 'writable'}
         />
       </Drawer>
-      {projectDialog === 'rename' && selected && (
-        <Modal title={t(locale, '重命名项目', 'Rename project')} locale={locale} onClose={() => setProjectDialog(null)}>
+      <OverlayPresence>{projectDialog === 'rename' && selected && (
+        <Modal size="compact" title={t(locale, '重命名项目', 'Rename project')} locale={locale} onClose={() => setProjectDialog(null)}>
           <Field label={t(locale, '项目名称', 'Project name')}>
             <input autoFocus value={projectNameDraft} onChange={(event) => setProjectNameDraft(event.target.value)} />
           </Field>
@@ -1116,8 +1081,8 @@ export const Studio = ({
             <Button variant="primary" icon="check" disabled={!projectNameDraft.trim()} onClick={() => { setProjectDialog(null); void updateProject({ name: projectNameDraft }); }}>{t(locale, '保存', 'Save')}</Button>
           </div>
         </Modal>
-      )}
-      {settingsDialogOpen && <Modal title={t(locale, '设置', 'Settings')} locale={locale} wide className="settings-dialog" onClose={() => setSettingsDialogOpen(false)}>
+      )}</OverlayPresence>
+      <OverlayPresence>{settingsDialogOpen && <Modal title={t(locale, '设置', 'Settings')} locale={locale} wide className="settings-dialog" onClose={() => setSettingsDialogOpen(false)}>
         <LibraryPages
           locale={locale}
           view="settings"
@@ -1132,7 +1097,7 @@ export const Studio = ({
           onOperatorNameChange={updateOperatorName}
           active
         />
-      </Modal>}
+      </Modal>}</OverlayPresence>
     </>
   );
 };

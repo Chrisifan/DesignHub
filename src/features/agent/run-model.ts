@@ -32,12 +32,12 @@ export type AgentRequestSpec = {
   forbidsImages: boolean; target?: number; count?: number; ratios: string[]; sizes: Array<{width:number; height:number}>;
   series: boolean; exporting: boolean; formats: string[]; requiredText: string[]; constraints: string[]; visual: boolean;
 };
-export type AgentDeliverySlot = { id: string; brief: string; sourceAssetId?: string; referenceAssetIds?: string[]; ratio?: string; size?: {width:number; height:number}; requiredText?: string[]; visual?: boolean; formats?: string[]; retainedArtifactId?: string; deferred?: boolean };
+export type AgentDeliverySlot = { id: string; brief: string; sourceAssetId?: string; referenceAssetIds?: string[]; ratio?: string; size?: {width:number; height:number}; requiredText?: string[]; visualChecks?: string[]; transparency?: boolean; scoped?: boolean; visual?: boolean; formats?: string[]; retainedArtifactId?: string; deferred?: boolean };
 export type AgentPlanItem = { id: string; dependsOn: string[]; state: 'pending'|'running'|'blocked'|'review'|'export'|'completed'|'deferred'; artifactId?: string; errorCode?: string; exportIds: string[] };
 export type AgentPlan = { version: 1; messageId: string; items: AgentPlanItem[]; completed: number; spec: AgentRequestSpec };
 export type AgentDeliveryReport = { missing: string[]; unchecked: string[]; unexported: string[]; complete: boolean };
 export type AgentExecutionRecord = { messageId:string; startedAt:string; elapsedMs:number; attempts:number; interventions:number; imageCalls:number; reasoningCalls:number; searches:number; extracts:number; cost:number|null; reservedCostMicros?: number };
-export type AgentDelivery = { mode?: 'create' | 'edit' | 'review' | 'export'; series?: boolean; revisionTargetId?: string; messageId: string; expectedImageCount: number; slots: AgentDeliverySlot[]; completionAttempts?: { count: number; outputCount: number } };
+export type AgentDelivery = { mode?: 'create' | 'edit' | 'review' | 'export'; planned?: true; series?: boolean; textMappingUnclear?: boolean; revisionTargetId?: string; messageId: string; expectedImageCount: number; slots: AgentDeliverySlot[]; completionAttempts?: { count: number; outputCount: number } };
 export type AgentStepInput = { id: string; tool: string; params: Record<string, unknown>; dependsOn?: string[]; correctionOf?: string; deliverySlotId?: string; logicalActionId?: string; recoveryOf?: string };
 export type AgentImageResultStage = 'retrieving' | 'saving';
 export type AgentStep = Omit<AgentStepInput, 'dependsOn'> & { dependsOn: string[]; messageId?: string; state: AgentStepState; imageResultStage?: AgentImageResultStage; providerReportedCost?: number; callId?: string; attempt: number; paid?: boolean; unknownRetryAuthorized?: boolean; summary?: string; errorCode?: string; reusedFrom?: string; taskIds?: string[]; artifactIds?: string[]; acceptance?: AcceptanceReport; startedAt?: string; finishedAt?: string };
@@ -48,6 +48,17 @@ export type AgentCanvasContext = {
   selection?: { designId: string; regions: Region[] };
 };
 export type AgentRunMessage = { id: string; role: 'user'; text: string; createdAt: string; assetIds?: string[]; canvas?: AgentCanvasContext };
+export const isAgentRetryCommand = (text: string): boolean => /^(?:重试|再试一次|retry|try again)[。.!！]?$/iu.test(text.trim());
+
+export const agentRequestMessage = (run: Pick<AgentRun, 'messages'>, messageId?: string): AgentRunMessage | undefined => {
+  const messages = run.messages ?? [];
+  const index = messageId ? messages.findIndex(message => message.id === messageId) : messages.length - 1;
+  const message = messages[index];
+  if (!message || message.assetIds?.length || !isAgentRetryCommand(message.text)) return message;
+  // Older runs stored a bare retry as a new message. Keep its step and history ID.
+  const original = messages.slice(0, index).reverse().find(entry => entry.assetIds?.length || !isAgentRetryCommand(entry.text));
+  return original ? { ...original, id: message.id } : message;
+};
 export type AgentRunActivity = Pick<AgentRun, 'id' | 'libraryId' | 'projectId' | 'state' | 'revision' | 'updatedAt'> & {
   childTaskIds: string[];
 };
@@ -63,7 +74,7 @@ export const agentRunActivity = (run: AgentRun): AgentRunActivity => ({
 export type AgentRunProgress = { text: string; messageId?: string; kind?: 'thinking' | 'reply'; stepId?: string };
 export type AgentContextSummary = { text: string; coveredThroughMessageId: string; revision: number; createdAt: string };
 export type AgentContextUsage = { inputTokens: number; inputBudget?: number; capacitySource?: 'provider' | 'catalog' | 'manual' | 'fallback'; outputTokens?: number; totalTokens?: number; contextWindow: number; source: 'provider' | 'estimated'; model?: string; requestId?: string; plannerCallId?: string; timestamp: string };
-export type AgentContextCompaction = { id: string; status: 'running' | 'completed' | 'failed'; messageIds: string[]; beforeTokens: number; afterTokens?: number; summaryRequestInputTokens?: number; summaryRequestOutputTokens?: number; summaryRequestTotalTokens?: number; summaryRequestId?: string; summaryModel?: string; summary?: string; errorCode?: string; startedAt: string; finishedAt?: string };
+export type AgentContextCompaction = { id: string; status: 'running' | 'completed' | 'failed'; triggerMessageId?: string; messageIds: string[]; beforeTokens: number; afterTokens?: number; summaryRequestInputTokens?: number; summaryRequestOutputTokens?: number; summaryRequestTotalTokens?: number; summaryRequestId?: string; summaryModel?: string; summary?: string; errorCode?: string; startedAt: string; finishedAt?: string };
 export type AgentRun = { version: 1; id: string; libraryId: string; projectId: string; goal: string; progress?: AgentRunProgress; messages?: AgentRunMessage[]; contextSummary?: AgentContextSummary; contextUsage?: AgentContextUsage; contextCompactions?: AgentContextCompaction[]; pendingGuidance?: boolean; contextAssetIds?: string[]; preferences?: AgentRunPreferences; generatedProjectName?: string; state: AgentRunState; steps: AgentStep[]; artifacts: AgentArtifact[]; acceptance: AcceptanceReport; budget: AgentBudget; executionLimits?: AgentExecutionLimits; approvals: ApprovalRequest[]; corrections?: Record<string, number>; createdAt: string; updatedAt: string; pauseReason?: string; delivery?: AgentDelivery; plan?: AgentPlan; execution?: AgentExecutionRecord; consecutivePlanFailures?: number; planningComplete: boolean; revision: number };
 /** Legacy steps without a message ID belong only to the first request. */
 export const agentRequestSteps = (run: AgentRun): AgentStep[] => run.steps.filter((step) => step.messageId === run.messages?.at(-1)?.id || step.messageId === undefined && (run.messages?.length ?? 0) <= 1);
@@ -112,12 +123,15 @@ const imageSize = (value: unknown) => record(value) && [value.width, value.heigh
 const textList = (value: unknown, count: number, size: number) => Array.isArray(value) && value.length <= count && value.every(item => boundedText(item, size));
 const exportFormats = (value: unknown) => Array.isArray(value) && value.length <= 5 && value.every(format => ['png', 'jpeg', 'webp', 'pdf', 'psd'].includes(format));
 const outputRatio = (value: unknown) => typeof value === 'string' && /^[1-9]\d?:[1-9]\d?$/u.test(value);
-const isAgentDeliverySlot = (value: unknown) => record(value) && isAgentIdentifier(value.id) && boundedText(value.brief, 2000) &&
+export const isAgentDeliverySlot = (value: unknown): value is AgentDeliverySlot => record(value) && isAgentIdentifier(value.id) && boundedText(value.brief, 2000) &&
   [value.sourceAssetId, value.retainedArtifactId].every(id => id === undefined || isAgentIdentifier(id)) &&
   (value.referenceAssetIds === undefined || stringList(value.referenceAssetIds) && value.referenceAssetIds.length <= 8) &&
   (value.ratio === undefined || outputRatio(value.ratio)) && (value.size === undefined || imageSize(value.size)) &&
   (value.deferred === undefined || typeof value.deferred === 'boolean') && (value.visual === undefined || typeof value.visual === 'boolean') && (value.formats === undefined || exportFormats(value.formats)) &&
-  (value.requiredText === undefined || textList(value.requiredText, 24, 2000));
+  (value.scoped === undefined || typeof value.scoped === 'boolean') &&
+  (value.requiredText === undefined || textList(value.requiredText, 24, 2000)) &&
+  (value.visualChecks === undefined || textList(value.visualChecks, 6, 500)) &&
+  (value.transparency === undefined || typeof value.transparency === 'boolean');
 const isAgentRequestSpec = (value: unknown) => record(value) && ['create', 'edit', 'review', 'export', 'discuss'].includes(String(value.intent)) &&
   ['forbidsImages', 'series', 'exporting', 'visual'].every(key => typeof value[key] === 'boolean') &&
   [value.count, value.target].every(n => n === undefined || finiteCount(n) && Number(n) <= 999) &&
@@ -144,7 +158,7 @@ const isAgentExecution = (value: unknown) => record(value) && isAgentIdentifier(
   (value.cost === null || typeof value.cost === 'number' && Number.isFinite(value.cost) && value.cost >= 0);
 const isAgentContextSummary = (value: unknown): value is AgentContextSummary => record(value) && boundedText(value.text) && Boolean(value.text.trim()) && isAgentIdentifier(value.coveredThroughMessageId) && finiteCount(value.revision) && timestamp(value.createdAt);
 const isAgentContextUsage = (value: unknown): value is AgentContextUsage => record(value) && finiteTokenCount(value.inputTokens) && (value.inputBudget === undefined || finiteTokenCount(value.inputBudget) && value.inputBudget > 0) && (value.capacitySource === undefined || ['provider', 'catalog', 'manual', 'fallback'].includes(String(value.capacitySource))) && (value.outputTokens === undefined || finiteTokenCount(value.outputTokens)) && (value.totalTokens === undefined || finiteTokenCount(value.totalTokens)) && finiteTokenCount(value.contextWindow) && value.contextWindow > 0 && ['provider', 'estimated'].includes(String(value.source)) && (value.model === undefined || boundedText(value.model, 200)) && (value.requestId === undefined || isAgentIdentifier(value.requestId)) && (value.plannerCallId === undefined || isAgentIdentifier(value.plannerCallId)) && timestamp(value.timestamp);
-const isAgentContextCompaction = (value: unknown): value is AgentContextCompaction => record(value) && isAgentIdentifier(value.id) && ['running', 'completed', 'failed'].includes(String(value.status)) && Array.isArray(value.messageIds) && value.messageIds.length > 0 && value.messageIds.length <= 512 && value.messageIds.every(isAgentIdentifier) && finiteTokenCount(value.beforeTokens) && (value.afterTokens === undefined || finiteTokenCount(value.afterTokens)) && ['summaryRequestInputTokens', 'summaryRequestOutputTokens', 'summaryRequestTotalTokens'].every((key) => value[key] === undefined || finiteTokenCount(value[key])) && (value.summaryRequestId === undefined || isAgentIdentifier(value.summaryRequestId)) && (value.summaryModel === undefined || boundedText(value.summaryModel, 200)) && (value.summary === undefined || boundedText(value.summary)) && (value.errorCode === undefined || boundedText(value.errorCode, 200)) && timestamp(value.startedAt) && (value.finishedAt === undefined || timestamp(value.finishedAt));
+const isAgentContextCompaction = (value: unknown): value is AgentContextCompaction => record(value) && isAgentIdentifier(value.id) && ['running', 'completed', 'failed'].includes(String(value.status)) && (value.triggerMessageId === undefined || isAgentIdentifier(value.triggerMessageId)) && Array.isArray(value.messageIds) && value.messageIds.length > 0 && value.messageIds.length <= 512 && value.messageIds.every(isAgentIdentifier) && finiteTokenCount(value.beforeTokens) && (value.afterTokens === undefined || finiteTokenCount(value.afterTokens)) && ['summaryRequestInputTokens', 'summaryRequestOutputTokens', 'summaryRequestTotalTokens'].every((key) => value[key] === undefined || finiteTokenCount(value[key])) && (value.summaryRequestId === undefined || isAgentIdentifier(value.summaryRequestId)) && (value.summaryModel === undefined || boundedText(value.summaryModel, 200)) && (value.summary === undefined || boundedText(value.summary)) && (value.errorCode === undefined || boundedText(value.errorCode, 200)) && timestamp(value.startedAt) && (value.finishedAt === undefined || timestamp(value.finishedAt));
 export const isAgentRun = (value: unknown): value is AgentRun => {
   if (!record(value) || value.version !== 1 || !isAgentIdentifier(value.id) || !isAgentIdentifier(value.libraryId) || !isAgentIdentifier(value.projectId) || !boundedText(value.goal) || !value.goal.trim() || !['running', 'paused', 'waiting-input', 'waiting-approval', 'completed', 'partial', 'failed', 'stopped'].includes(String(value.state)) || !timestamp(value.createdAt) || !timestamp(value.updatedAt) || !finiteCount(value.revision) || typeof value.planningComplete !== 'boolean' || !isAcceptanceReport(value.acceptance) || value.pauseReason !== undefined && !boundedText(value.pauseReason) || value.generatedProjectName !== undefined && (typeof value.generatedProjectName !== 'string' || !value.generatedProjectName.trim() || value.generatedProjectName.length > 80 || /[\u0000-\u001f\u007f]/u.test(value.generatedProjectName))) return false;
   if (value.progress !== undefined && (!record(value.progress) || !boundedText(value.progress.text, 12_000) || value.progress.kind !== undefined && !['thinking', 'reply'].includes(String(value.progress.kind)) || value.progress.stepId !== undefined && !isAgentIdentifier(value.progress.stepId) || value.progress.messageId !== undefined && !isAgentIdentifier(value.progress.messageId))) return false;
@@ -170,6 +184,8 @@ export const isAgentRun = (value: unknown): value is AgentRun => {
   if (value.delivery !== undefined) {
     const delivery = value.delivery;
     if (!record(delivery) || delivery.mode !== undefined && !['create', 'edit', 'review', 'export'].includes(String(delivery.mode)) || !isAgentIdentifier(delivery.messageId) || !finiteCount(delivery.expectedImageCount) || Number(delivery.expectedImageCount) > 999 || !Array.isArray(delivery.slots) || delivery.slots.length > 64 || !delivery.slots.every(isAgentDeliverySlot) || delivery.series !== undefined && typeof delivery.series !== 'boolean' || new Set(delivery.slots.map((slot) => slot.id)).size !== delivery.slots.length || Number(delivery.expectedImageCount) > 0 && Number(delivery.expectedImageCount) <= 64 && (delivery.slots.length > 0 || Number(delivery.expectedImageCount) <= 8) && delivery.slots.length !== delivery.expectedImageCount || delivery.completionAttempts !== undefined && (!record(delivery.completionAttempts) || !finiteCount(delivery.completionAttempts.count) || !finiteCount(delivery.completionAttempts.outputCount))) return false;
+    if (delivery.textMappingUnclear !== undefined && typeof delivery.textMappingUnclear !== 'boolean') return false;
+    if (delivery.planned !== undefined && delivery.planned !== true) return false;
     if (delivery.revisionTargetId !== undefined && (!isAgentIdentifier(delivery.revisionTargetId) || !delivery.slots.some(slot => slot.id === delivery.revisionTargetId && !slot.deferred))) return false;
     if (!Array.isArray(value.messages) || !value.messages.some((message: unknown) => record(message) && message.id === delivery.messageId)) return false;
   }

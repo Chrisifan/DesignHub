@@ -43,6 +43,30 @@ describe('image task result dimensions', () => {
     const bytes = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#336699' } }).png().toBuffer();
     await expect(taskServiceFactory.normalizeProviderImageResults({ targetSize: { width: 1611, height: 603 } }, [{ base64: bytes.toString('base64') }], async () => ({ bytes, mimeType: 'image/png' }))).rejects.toMatchObject({ message: 'RESULT_ASPECT_RATIO_INVALID', diagnostic: { expectedWidth: 1611, expectedHeight: 603, actualWidth: 1024, actualHeight: 1024 } });
   });
+
+  it('fits a transparent cutout to the output canvas without cropping its foreground', async () => {
+    const bytes = await sharp({ create: { width: 12, height: 6, channels: 4, background: '#00000000' } })
+      .composite([{ input: { create: { width: 10, height: 4, channels: 4, background: '#336699' } }, left: 1, top: 1 }]).png().toBuffer();
+    const [result] = await taskServiceFactory.normalizeProviderImageResults({ tool: 'remove-background', projectDesign: { width: 12, height: 12 } },
+      [{}], async () => ({ bytes, mimeType: 'image/png' }));
+    const { data, info } = await sharp(Buffer.from(result!.base64!, 'base64')).raw().toBuffer({ resolveWithObject: true });
+    expect(info).toMatchObject({ width: 12, height: 12, channels: 4 });
+    expect(data.filter((_, index) => index % 4 === 3 && data[index] === 255)).toHaveLength(40);
+    expect(data[3]).toBe(0);
+  });
+
+  it('normalizes a general edit to its saved project canvas dimensions', async () => {
+    const bytes = await sharp({ create: { width: 14, height: 14, channels: 4, background: '#33669980' } }).png().toBuffer();
+    const [result] = await taskServiceFactory.normalizeProviderImageResults({ projectDesign: { width: 12, height: 12 } },
+      [{}], async () => ({ bytes, mimeType: 'image/png' }));
+    expect(await sharp(Buffer.from(result!.base64!, 'base64')).metadata()).toMatchObject({ width: 12, height: 12, hasAlpha: true });
+  });
+
+  it.each([3, 4] as const)('rejects an opaque cutout before adding transparent padding (%s channels)', async (channels) => {
+    const bytes = await sharp({ create: { width: 12, height: 6, channels, background: '#336699' } }).png().toBuffer();
+    await expect(taskServiceFactory.normalizeProviderImageResults({ tool: 'remove-background', projectDesign: { width: 12, height: 12 } },
+      [{}], async () => ({ bytes, mimeType: 'image/png' }))).rejects.toThrow('TRANSPARENCY_REQUIRED');
+  });
   it.each([
     { width: 633, height: 1125, valid: true },
     { width: 1125, height: 633, valid: false },
@@ -154,15 +178,7 @@ describe('image task result dimensions', () => {
     expect(metadata).toMatchObject({ width: 4, height: 8, hasAlpha: true });
   });
 
-  it('rejects a background removal result with a different aspect ratio', async () => {
-    const normalize = (taskServiceFactory as unknown as {
-      normalizeProviderImageResults?: (
-        input: { tool: string; image: Blob },
-        images: Array<{ base64: string; mimeType: string }>,
-        loader: (image: { base64: string; mimeType: string }) => Promise<{ bytes: Uint8Array; mimeType: string }>,
-      ) => Promise<Array<{ base64?: string; mimeType?: string }>>;
-    }).normalizeProviderImageResults;
-    if (!normalize) return;
+  it('uses the source canvas when a transparent cutout has no explicit target size', async () => {
     const source = new Uint8Array(await sharp({
       create: { width: 4, height: 8, channels: 3, background: '#336699' },
     }).png().toBuffer());
@@ -172,11 +188,12 @@ describe('image task result dimensions', () => {
     }).png().toBuffer());
     const original = { base64: Buffer.from(result).toString('base64'), mimeType: 'image/png' };
 
-    await expect(normalize(
+    const [normalized] = await taskServiceFactory.normalizeProviderImageResults(
       { tool: 'remove-background', image: sourceBlob },
       [original],
       async () => ({ bytes: result, mimeType: 'image/png' }),
-    )).rejects.toThrow('RESULT_ASPECT_RATIO_INVALID');
+    );
+    expect(await sharp(Buffer.from(normalized!.base64!, 'base64')).metadata()).toMatchObject({ width: 4, height: 8, hasAlpha: true });
   });
 
   it('uses the frozen expansion size when retry input no longer has project design metadata', () => {

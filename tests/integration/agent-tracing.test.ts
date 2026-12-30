@@ -33,7 +33,7 @@ it('traces a received message through a failed HTTP stream and a fresh successfu
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const sender = { mainFrame: { url: 'http://localhost/' }, getURL: () => 'http://localhost/' };
   const library = { library: { libraryId: 'library', openMode: 'writable' } };
-  registerDesignAgentHandlers({ ipc: { handle: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, projectExists: async () => true,
+  registerDesignAgentHandlers({ ipc: { handle: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, getProjectMetadata: async () => ({ name: 'Project' }),
     resolveService: async () => ({ runtime }), loadSettings: async () => ({ enabled: true }), saveSettings: async () => true, chooseExport: async () => null,
     onDiagnostic: writer, withDiagnosticContext: withTraceContext,
   } as never);

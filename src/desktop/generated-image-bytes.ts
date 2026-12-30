@@ -1,4 +1,5 @@
 import type { GeneratedImage } from '../features/providers/adapter';
+import sharp from 'sharp';
 import { abortable } from '../features/tasks/cancellation';
 import { withDeadline } from '../features/agent/execution-policy';
 
@@ -36,6 +37,9 @@ const downloadDiagnostic = (url: string, cause: unknown): GeneratedImageDownload
 
 const timeoutCode = 'GENERATED_IMAGE_DOWNLOAD_TIMEOUT';
 const maxTransferWindows = 5;
+const binaryImageTypes: Partial<Record<string, string>> = {
+  png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', heif: 'image/heif',
+};
 
 const downloadGeneratedImage = async (
   image: GeneratedImage,
@@ -68,7 +72,8 @@ const downloadGeneratedImage = async (
   const response = await download(() => fetcher(image.url!, { signal }));
   recordActivity();
   const mimeType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
-  if (!response.ok || !mimeType?.startsWith('image/')) {
+  const genericBinary = !mimeType || mimeType === 'application/octet-stream';
+  if (!response.ok || !genericBinary && !mimeType.startsWith('image/')) {
     void response.body?.cancel().catch(() => undefined);
     throw new Error(response.ok ? 'GENERATED_IMAGE_URL_NOT_IMAGE' : `GENERATED_IMAGE_URL_HTTP_${response.status}`);
   }
@@ -99,7 +104,11 @@ const downloadGeneratedImage = async (
     }
   });
   if (bytes.byteLength === 0) throw new Error('GENERATED_IMAGE_URL_EMPTY');
-  return { bytes, mimeType };
+  if (!genericBinary) return { bytes, mimeType };
+  const metadata = await sharp(bytes).metadata().catch(() => undefined);
+  const detectedType = metadata?.format && binaryImageTypes[metadata.format];
+  if (!detectedType) throw new Error('GENERATED_IMAGE_URL_NOT_IMAGE');
+  return { bytes, mimeType: detectedType };
 };
 
 export const generatedImageBytes = async (image: GeneratedImage, fetcher: typeof fetch = fetch, signal?: AbortSignal, idleMs = 120_000): Promise<{ bytes: Uint8Array; mimeType: string }> => {

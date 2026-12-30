@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { createPortal } from 'react-dom';
 import type { Locale } from '../i18n';
 import { Icon, IconButton, t } from './ui';
+import { PopoverPresence } from './overlay';
 
 export type QuickAccessCount = 5 | 8 | 12 | 'all';
 const counts: QuickAccessCount[] = [5, 8, 12, 'all'];
@@ -73,11 +74,11 @@ export const QuickAccessMenu = ({ locale, value, collapsed, onChange }: {
     if (event.target === trigger() && event.key === 'ArrowDown') { event.preventDefault(); setOpen(true); }
   }}>
     <IconButton name="sliders-horizontal" iconSize={16} label={t(locale, '快速访问设置', 'Quick access settings')} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((current) => !current)} />
-    {open && createPortal(<div ref={menu} className="ui-menu-surface quick-access-menu__popover" role="menu" aria-label={t(locale, '显示项目数量', 'Projects shown')} style={position} onKeyDown={onKeyDown}>
+    {createPortal(<PopoverPresence>{open && <div ref={menu} className="ui-menu-surface quick-access-menu__popover" role="menu" aria-label={t(locale, '显示项目数量', 'Projects shown')} style={position} onKeyDown={onKeyDown}>
       <p>{t(locale, '显示项目数量', 'Projects shown')}</p>
       {counts.map((count) => <button type="button" role="menuitemradio" key={count} aria-checked={value === count} onClick={() => { onChange(count); close(true); }}>
         <span>{count === 'all' ? t(locale, '全部', 'All') : t(locale, `${count} 个项目`, `${count} projects`)}</span>{value === count && <Icon name="check" size={14} />}
       </button>)}
-    </div>, document.body)}
+    </div>}</PopoverPresence>, document.body)}
   </div>;
 };

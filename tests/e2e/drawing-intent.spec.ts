@@ -13,19 +13,30 @@ test('default count is selectable beside style, persists, and reaches home and p
   await page.reload();
   await expect(select).toHaveValue('3');
   await page.evaluate(() => {
-    window.designhub!.submitConversation = async (input) => { localStorage.setItem('intent-last-input', JSON.stringify(input)); return { id: 'home-turn', requestId: 'home-request', state: 'completed', cancelRequested: false, attempt: 1, agentTurn: true, requestText: input.message, source: { kind: 'project', id: input.projectId! }, capability: 'design-generation', analysisThreadId: 'intent-thread' }; };
+    window.designhub!.listAgentRuns = async () => [];
+    window.designhub!.sendAgentMessage = async (input) => {
+      localStorage.setItem('intent-last-input', JSON.stringify(input));
+      const timestamp = new Date().toISOString();
+      return {
+        version: 1, id: 'intent-run', libraryId: input.libraryId, projectId: input.projectId, goal: input.message,
+        state: 'completed', planningComplete: true, revision: 0, steps: [], artifacts: [], approvals: [],
+        acceptance: { status: 'unverified', checks: [] },
+        budget: { limits: { toolExecutions: 10, imageCalls: 10, reasoningCalls: 10, searches: 0, extracts: 0, correctionsPerImage: 1 }, used: { toolExecutions: 0, imageCalls: 0, reasoningCalls: 0, searches: 0, extracts: 0, correctionsPerImage: 0 }, actualCost: null, estimatedCost: null },
+        createdAt: timestamp, updatedAt: timestamp,
+      };
+    };
   });
   await page.getByRole('textbox', { name: '设计需求' }).fill('生成一些海报');
   await page.getByRole('button', { name: '发送并创建项目' }).click();
   await expect(page.getByRole('region', { name: '项目对话', exact: true })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('intent-last-input') ?? '{}').defaultImageCount)).toBe(3);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('intent-last-input') ?? '{}').preferences?.imageCount)).toBe(3);
   await expect(select).toHaveValue('3');
   await select.click();
   await page.getByRole('option', { name: '2 张', exact: true }).click();
   await page.getByRole('textbox', { name: '设计需求' }).fill('另外画一些新的海报');
   await page.getByRole('button', { name: '发送', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('intent-last-input') ?? '{}').defaultImageCount)).toBe(2);
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('intent-last-input')!).referencedAssetIds ?? [])).toEqual([]);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('intent-last-input') ?? '{}').preferences?.imageCount)).toBe(2);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('intent-last-input')!).assetIds ?? [])).toEqual([]);
   await page.screenshot({ path: '/tmp/designhub-intent-count.png', animations: 'disabled' });
 });
 

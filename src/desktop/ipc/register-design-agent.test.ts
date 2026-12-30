@@ -13,7 +13,7 @@ const messageFixture = (onDiagnostic?: (event: unknown) => void | Promise<void>)
   const sendMessage = vi.fn(async (id, message, assetIds) => ({ id, message, assetIds }));
   const validateAssets = vi.fn(async (_library, _scope, ids: string[]) => ids.every((id) => id === 'asset'));
   const resolveService = vi.fn(async () => ({ runtime: { list: () => runs, get: (id: string) => runs.find((run) => run.id === id), submit, sendMessage } }));
-  registerDesignAgentHandlers({ onDiagnostic, ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, projectExists: async (_library: unknown, id: string) => id === 'project', resolveService, validateAssets, loadSettings: async () => ({ enabled: false }), saveSettings: vi.fn(), chooseExport: vi.fn() } as never);
+  registerDesignAgentHandlers({ onDiagnostic, ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, getProjectMetadata: async (_library: unknown, id: string) => id === 'project' ? { name: 'Project' } : null, resolveService, validateAssets, loadSettings: async () => ({ enabled: false }), saveSettings: vi.fn(), chooseExport: vi.fn() } as never);
   const event = { sender, senderFrame: sender.mainFrame };
   const scope = { libraryId: 'library', projectId: 'project' };
   const post = (input: unknown, request = event) => handlers.get('design-agent:message')!(request, input);
@@ -77,7 +77,7 @@ it('checks trusted frame and project ownership before resolving the agent servic
   const library = { library: { libraryId: 'library', openMode: 'writable' } };
   const service = { runtime: { list: vi.fn(() => []) }, listMemory: vi.fn() };
   const resolveService = vi.fn(async () => service);
-  const options = { ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, projectExists: async (_library: unknown, id: string) => id === 'project', resolveService, loadSettings: async () => ({ enabled: true }), saveSettings: vi.fn(), chooseExport: vi.fn() };
+  const options = { ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, getProjectMetadata: async (_library: unknown, id: string) => id === 'project' ? { name: 'Project' } : null, resolveService, loadSettings: async () => ({ enabled: true }), saveSettings: vi.fn(), chooseExport: vi.fn() };
   registerDesignAgentHandlers(options as never);
   expect(await handlers.get(designAgentChannels.list)!({ sender, senderFrame: {} }, scope)).toBeNull();
   expect(await handlers.get(designAgentChannels.list)!({ sender, senderFrame: sender.mainFrame }, { ...scope, projectId: 'foreign' })).toBeNull();
@@ -103,12 +103,12 @@ it('serves a library-scoped runtime activity snapshot without reading project me
       artifacts: [], approvals: [], acceptance: { status: 'unverified', checks: [] },
     }],
   });
-  const projectExists = vi.fn(async () => true);
+  const getProjectMetadata = vi.fn(async () => ({ name: 'Project' }));
   const resolveService = vi.fn(async () => ({ runtime }));
   registerDesignAgentHandlers({
     ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) },
     getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library,
-    projectExists, resolveService, loadSettings: vi.fn(), saveSettings: vi.fn(), chooseExport: vi.fn(),
+    getProjectMetadata, resolveService, loadSettings: vi.fn(), saveSettings: vi.fn(), chooseExport: vi.fn(),
   } as never);
   const handler = handlers.get('design-agent:list-activity');
   expect(handler).toBeTypeOf('function');
@@ -120,14 +120,14 @@ it('serves a library-scoped runtime activity snapshot without reading project me
     id: 'run', libraryId: 'library', projectId: 'project', state: 'completed', revision: 1,
     updatedAt: timestamp, childTaskIds: ['child'],
   }]);
-  expect(projectExists).not.toHaveBeenCalled();
+  expect(getProjectMetadata).not.toHaveBeenCalled();
 });
 
 it('rejects foreign run controls and disabled submissions before execution', async () => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const sender = { mainFrame: { url: 'http://localhost:5173/' }, getURL: () => 'http://localhost:5173/' };
   const submit = vi.fn(); const pause = vi.fn();
-  registerDesignAgentHandlers({ ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => ({ library: { libraryId: 'library', openMode: 'writable' } }), projectExists: async () => true, resolveService: async () => ({ runtime: { get: () => ({ libraryId: 'library', projectId: 'foreign' }), submit, pause } }), loadSettings: async () => ({ enabled: false }), saveSettings: vi.fn(), chooseExport: vi.fn() } as never);
+  registerDesignAgentHandlers({ ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => ({ library: { libraryId: 'library', openMode: 'writable' } }), getProjectMetadata: async () => ({ name: 'Project' }), resolveService: async () => ({ runtime: { get: () => ({ libraryId: 'library', projectId: 'foreign' }), submit, pause } }), loadSettings: async () => ({ enabled: false }), saveSettings: vi.fn(), chooseExport: vi.fn() } as never);
   const event = { sender, senderFrame: sender.mainFrame };
   expect(await handlers.get(designAgentChannels.submit)!(event, { libraryId: 'library', projectId: 'project', goal: 'draw' })).toBeNull();
   expect(await handlers.get(designAgentChannels.control)!(event, { libraryId: 'library', projectId: 'project', runId: 'run', action: 'pause' })).toBeNull();
@@ -139,13 +139,13 @@ it('returns no activity for unsupported old project metadata without starting an
   const sender = { mainFrame: { url: 'http://localhost:5173/' }, getURL: () => 'http://localhost:5173/' };
   const library = { library: { libraryId: 'library', openMode: 'writable' } };
   const scope = { libraryId: 'library', projectId: 'legacy' };
-  const projectExists = vi.fn(async (_library: unknown, id: string) => {
+  const getProjectMetadata = vi.fn(async (_library: unknown, id: string) => {
     if (id === 'legacy') throw new Error('DOCUMENT_SCHEMA_REMOVED');
     if (id === 'broken') throw new Error('EIO');
-    return id === 'project';
+    return id === 'project' ? { name: 'Project' } : null;
   });
   const resolveService = vi.fn(async () => ({ runtime: { list: () => [{ id: 'current' }] } }));
-  registerDesignAgentHandlers({ ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, projectExists, resolveService, loadSettings: async () => ({ enabled: true }), saveSettings: vi.fn(), chooseExport: vi.fn() } as never);
+  registerDesignAgentHandlers({ ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, getProjectMetadata, resolveService, loadSettings: async () => ({ enabled: true }), saveSettings: vi.fn(), chooseExport: vi.fn() } as never);
   const event = { sender, senderFrame: sender.mainFrame };
   const list = (projectId: string) => handlers.get(designAgentChannels.list)!(event, { ...scope, projectId });
   await expect(list('legacy')).resolves.toEqual([]);
@@ -201,7 +201,7 @@ it('returns persisted delivery and recovery metadata through the trusted agent I
     { name: 'discuss', validate: () => true, execute: async () => ({ summary: 'Delivered.', acceptance: { status: 'passed', checks: [] } }) },
   ], planner: async run => run.steps.length < 2 ? { type: 'tool', step: { id: `search-${run.steps.length}`, tool: 'search-web', params: { query: 'official reference' } } }
     : run.steps.length === 2 ? { type: 'tool', step: { id: 'draw', tool: 'generate-image', params: { prompt: 'Poster' } } } : { type: 'final', text: 'Delivered.' } });
-  registerDesignAgentHandlers({ ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, projectExists: async () => true, resolveService: async () => ({ runtime }), loadSettings: async () => ({ enabled: true }), saveSettings: vi.fn(), chooseExport: vi.fn() } as never);
+  registerDesignAgentHandlers({ ipc: { handle: (channel: string, listener: (...args: unknown[]) => unknown) => handlers.set(channel, listener) }, getWindow: () => ({ webContents: sender }), getTrustedUrl: () => sender.mainFrame.url, getLibrary: () => library, getProjectMetadata: async () => ({ name: 'Project' }), resolveService: async () => ({ runtime }), loadSettings: async () => ({ enabled: true }), saveSettings: vi.fn(), chooseExport: vi.fn() } as never);
   try {
     const event = { sender, senderFrame: sender.mainFrame };
     await handlers.get('design-agent:message')!(event, { libraryId: 'library', projectId: 'project', message: 'Create one poster' }); await runtime.flush();

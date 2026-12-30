@@ -45,6 +45,7 @@ const isCreateInput = (value: unknown): value is CreateProjectContainerInput => 
     && input.operationId.trim().length > 0
     && typeof input.name === 'string'
     && input.name.trim().length > 0
+    && (input.automaticNamePending === undefined || input.automaticNamePending === true)
     && (input.generationRatio === undefined || isProjectGenerationRatio(input.generationRatio));
 };
 
